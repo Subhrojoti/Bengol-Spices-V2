@@ -17,7 +17,7 @@ const integer = (query, key, fallback, max) => {
 };
 const literal = value => new RegExp(value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i");
 
-export const billsPipeline = query => {
+export const billsPipeline = (query, warehouseId = null) => {
   const q = text(query, "q"), agentId = text(query, "agentId"), consumerId = text(query, "consumerId");
   const from = text(query, "from", 10), to = text(query, "to", 10), basis = text(query, "dateBasis", 12) || "INVOICE";
   const balance = text(query, "balance", 8) || "ALL";
@@ -27,7 +27,8 @@ export const billsPipeline = query => {
   if (basis === "INVOICE" && (from || to)) pipeline.push({ $match: { invoiceDate: { ...(from && { $gte: dayRange(from).start }), ...(to && { $lt: dayRange(to).end }) } } });
   const orderMatch = { ...(agentId && { agentId }), ...(consumerId && { consumerId }), ...(basis !== "INVOICE" ? orderDateFilter({ dateBasis: basis, from, to }) : {}) };
   pipeline.push({ $lookup: { from: "orders", localField: "orderId", foreignField: "orderId", as: "order", pipeline: [{ $match: orderMatch }] } },
-    { $unwind: { path: "$order", preserveNullAndEmptyArrays: !agentId && !consumerId && basis === "INVOICE" } },
+    { $unwind: { path: "$order", preserveNullAndEmptyArrays: !warehouseId && !agentId && !consumerId && basis === "INVOICE" } },
+    { $match: { "order.warehouseId": warehouseId } },
     // Never expose a pre-confirmation draft as an issued bill, including an
     // inconsistent legacy import carrying the new explicit draft marker.
     { $match: { $or: [{ "order.invoicePolicy": { $ne: "ON_CONFIRMATION" } }, { "order.statusHistory.status": "CONFIRMED" }] } },
@@ -45,8 +46,8 @@ const publicBill = row => ({
   invoiceDate: row.invoiceDate || row.createdAt, orderDate: row.order?.createdAt || null, dueDate: row.order?.dueDate || row.dueDate || null,
   status: row.order?.status || "NOT_RECORDED", billAmount: row.billAmount, paidAmount: row.recordedPaid, dueAmount: row.remaining,
 });
-export const listBills = async query => {
-  const pipeline = billsPipeline(query), wanted = integer(query, "page", 1, 1000000), pageSize = integer(query, "pageSize", 25, 50);
+export const listBills = async (query, warehouseId) => {
+  const pipeline = billsPipeline(query, warehouseId), wanted = integer(query, "page", 1, 1000000), pageSize = integer(query, "pageSize", 25, 50);
   const fields = { $project: { invoiceNumber: 1, orderId: 1, "buyer.name": 1, invoiceDate: 1, createdAt: 1, dueDate: 1, billAmount: 1, recordedPaid: 1, remaining: 1, "order.consumerId": 1, "order.agentId": 1, "order.deliveryAddress.storeName": 1, "order.createdAt": 1, "order.dueDate": 1, "order.status": 1 } };
   const pageStages = page => [
     { $sort: { invoiceDate: -1, _id: -1 } }, { $skip: (page - 1) * pageSize }, { $limit: pageSize },
@@ -66,9 +67,9 @@ export const listBills = async query => {
   return { success: true, bills: rows.map(publicBill), total: summary.total, page, pages, pageSize,
     summary: { billAmount: Math.round(summary.billAmount * 100) / 100, dueAmount: Math.round(summary.dueAmount * 100) / 100 } };
 };
-export const billDetail = async id => {
+export const billDetail = async (id, warehouseId) => {
   if (!mongoose.isValidObjectId(id)) bad("Invalid bill ID");
-  const [row] = await Invoice.aggregate([{ $match: { _id: new mongoose.Types.ObjectId(id) } }, ...billsPipeline({})]);
+  const [row] = await Invoice.aggregate([{ $match: { _id: new mongoose.Types.ObjectId(id) } }, ...billsPipeline({}, warehouseId)]);
   if (!row) throw Object.assign(new Error("Bill not found"), { status: 404 });
   return { success: true, bill: { ...publicBill(row), items: (row.items || []).map(item => ({ name: item.name, quantity: item.quantity, unitPrice: item.unitPrice, totalAmount: item.totalAmount })) } };
 };

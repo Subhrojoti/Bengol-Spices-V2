@@ -6,7 +6,7 @@ import { ReceiptText, Download, ChevronDown, ChevronUp, Store as StoreIcon, Pack
 import { Badge } from "@/components/ui/Badge";
 import { SegmentedControl } from "@/components/ui/SegmentedControl";
 import { LoadingState, ErrorState, EmptyState } from "@/components/ui/States";
-import { useDueOrders, useMyOrders } from "@/hooks/useOrders";
+import { useDueOrders, useCompletedOrders } from "@/hooks/useOrders";
 import { useMyStores } from "@/hooks/useStores";
 import { useInvoiceDownload } from "@/hooks/useInvoiceDownload";
 import { formatCurrency } from "@/utils/currency";
@@ -15,7 +15,7 @@ import { paymentStateOf } from "@/utils/paymentState";
 import { sizedImage } from "@/utils/image";
 import { getErrorMessage } from "@/api/client";
 import { colors } from "@/theme/colors";
-import type { Order } from "@/types/api";
+import type { OrderListEntry } from "@/types/api";
 import { usePullToRefresh } from "@/hooks/usePullToRefresh";
 import { useVisibleClock } from "@/hooks/useVisibleClock";
 import { groupPaymentStores, paymentBuckets, paymentListRows, type PaymentStoreGroup } from "@/utils/paymentList";
@@ -28,18 +28,18 @@ const EMPTY_COPY: Record<Tab, { title: string; subtitle: string }> = {
   COMPLETED: { title: "No completed payments yet", subtitle: "Fully paid orders will be listed here." },
 };
 
-const EMPTY_ORDERS: Order[] = [];
+const EMPTY_ORDERS: OrderListEntry[] = [];
 
 export default function PaymentsScreen() {
   const [tab, setTab] = useState<Tab>("DUE");
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
-  const now = useVisibleClock();
+  const now = useVisibleClock(tab !== "COMPLETED");
   const dueQuery = useDueOrders({ enabled: tab !== "COMPLETED" });
-  const myOrdersQuery = useMyOrders({ enabled: tab === "COMPLETED" });
+  const completedQuery = useCompletedOrders({ enabled: tab === "COMPLETED" });
   const { data: stores } = useMyStores();
   const { downloadInvoice, downloading } = useInvoiceDownload();
   // Dues and payments change while the agent is elsewhere in the app
-  const { pulling, onPull } = usePullToRefresh(tab === "COMPLETED" ? myOrdersQuery.refetch : dueQuery.refetch);
+  const { pulling, onPull } = usePullToRefresh(tab === "COMPLETED" ? completedQuery.refetch : dueQuery.refetch);
 
   const imagesByConsumerId = useMemo(() => {
     const map = new Map<string, string>();
@@ -49,12 +49,13 @@ export default function PaymentsScreen() {
     return map;
   }, [stores]);
 
-  const { due, overdue, completed } = useMemo(() => paymentBuckets(dueQuery.data ?? EMPTY_ORDERS, myOrdersQuery.data ?? EMPTY_ORDERS, now), [dueQuery.data, myOrdersQuery.data, now]);
+  const { due, overdue } = useMemo(() => paymentBuckets(dueQuery.data ?? EMPTY_ORDERS, now), [dueQuery.data, now]);
+  const completed = completedQuery.data ?? EMPTY_ORDERS;
 
-  const isLoading = tab === "COMPLETED" ? myOrdersQuery.isLoading : dueQuery.isLoading;
-  const isError = tab === "COMPLETED" ? myOrdersQuery.isError : dueQuery.isError;
-  const error = tab === "COMPLETED" ? myOrdersQuery.error : dueQuery.error;
-  const refetch = tab === "COMPLETED" ? myOrdersQuery.refetch : dueQuery.refetch;
+  const isLoading = tab === "COMPLETED" ? completedQuery.isLoading : dueQuery.isLoading;
+  const isError = tab === "COMPLETED" ? completedQuery.isError : dueQuery.isError;
+  const error = tab === "COMPLETED" ? completedQuery.error : dueQuery.error;
+  const refetch = tab === "COMPLETED" ? completedQuery.refetch : dueQuery.refetch;
 
   const list = tab === "DUE" ? due : tab === "OVERDUE" ? overdue : completed;
   const groups = useMemo(() => groupPaymentStores(list, imagesByConsumerId), [list, imagesByConsumerId]);
@@ -79,7 +80,7 @@ export default function PaymentsScreen() {
           segments={[
             { value: "DUE", label: "Due", count: due.length },
             { value: "OVERDUE", label: "Overdue", count: overdue.length },
-            { value: "COMPLETED", label: "Completed", count: myOrdersQuery.data ? completed.length : undefined },
+            { value: "COMPLETED", label: "Completed", count: completedQuery.data ? completed.length : undefined },
           ]}
           value={tab}
           onChange={setTab}
@@ -158,7 +159,7 @@ function StoreGroupCard({
   );
 }
 
-function OrderLine({ order, onDownload, downloading, showDue, last }: { order: Order; onDownload: () => void; downloading: boolean; showDue: boolean; last: boolean }) {
+function OrderLine({ order, onDownload, downloading, showDue, last }: { order: OrderListEntry; onDownload: () => void; downloading: boolean; showDue: boolean; last: boolean }) {
   const router = useRouter();
   const firstProduct = order.products[0];
   const extraCount = order.products.length - 1;

@@ -10,7 +10,7 @@ import { DeliveryTrendChart } from "@/components/charts/DeliveryTrendChart";
 import { YearlyComparisonChart } from "@/components/charts/YearlyComparisonChart";
 import { useDashboard } from "@/hooks/useProfile";
 import { useProfile } from "@/hooks/useProfile";
-import { useNotifications } from "@/hooks/useNotifications";
+import { useUnreadNotificationCount } from "@/hooks/useNotifications";
 import { colors, gradients } from "@/theme/colors";
 import { getErrorMessage } from "@/api/client";
 
@@ -18,9 +18,8 @@ export default function DashboardScreen() {
   const router = useRouter();
   const { data, isLoading, isError, isFetching, refetch, error } = useDashboard();
   const { data: partner } = useProfile();
-  const { data: notifications } = useNotifications();
+  const { data: unreadCount = 0 } = useUnreadNotificationCount();
   const firstName = partner?.name?.split(" ")[0];
-  const unreadCount = notifications?.filter((n) => !n.isRead).length ?? 0;
 
   return (
     <Screen onRefresh={refetch} refreshing={isFetching && !isLoading}>
@@ -35,7 +34,7 @@ export default function DashboardScreen() {
         <Image source={require("../../assets/images/logo.png")} style={{ width: 68, height: 45 }} resizeMode="contain" />
 
         <View className="flex-row items-center gap-2.5">
-          <IconButton onPress={() => router.push("/notifications")} className="bg-white">
+          <IconButton accessibilityLabel="Notifications" onPress={() => router.push("/notifications")} className="bg-white">
             <View>
               <Bell size={19} color={colors.ink[700]} />
               {unreadCount > 0 ? (
@@ -45,7 +44,7 @@ export default function DashboardScreen() {
               ) : null}
             </View>
           </IconButton>
-          <IconButton onPress={() => router.push("/profile")} className="overflow-hidden bg-maroon-700">
+          <IconButton accessibilityLabel="Profile" onPress={() => router.push("/profile")} className="overflow-hidden bg-maroon-700">
             <Text className="font-sans-bold text-xs text-white">
               {partner?.name?.split(" ").map((p) => p[0]).slice(0, 2).join("").toUpperCase()}
             </Text>

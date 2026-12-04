@@ -22,6 +22,19 @@ export interface Agent {
   } | null;
 }
 
+export type DashboardPeriod = "day" | "week" | "month";
+
+export interface DashboardBucket {
+  from: string;
+  through: string;
+  partial: boolean;
+  ordersPlaced: number;
+  ordersDelivered: number;
+  sales: number;
+  collected: number;
+  due: number;
+}
+
 export interface AgentDashboardData {
   summary: {
     totalStoresCreated: number;
@@ -33,8 +46,10 @@ export interface AgentDashboardData {
     totalOrdersDelivered: number;
     totalCancelled: number;
     totalReturns: number;
+    totalOrdersPlaced?: number;
   };
-  monthly: { month: string; sales: number }[];
+  monthly: { month: string; year?: number; sales: number }[];
+  performance?: { unit: DashboardPeriod; from: string; through: string; buckets: DashboardBucket[] };
   // Month-over-month sales change in percent. The backend sends it as a
   // string from toFixed(), or a bare number for the 0 / 100 edge cases.
   growth?: { salesGrowth?: number | string };
@@ -50,7 +65,8 @@ export interface LeaderboardEntry {
   ordersDelivered: number;
   completedTargets: number;
   // Extra fields the backend already returns; optional so older responses still fit.
-  rank?: number;
+  rank?: number | null;
+  tied?: boolean;
   collected?: number;
   returns?: number;
   storesCreated?: number;
@@ -61,6 +77,7 @@ export interface LeaderboardReport {
   data: LeaderboardEntry[];
   metric: LeaderboardMetric;
   totalAgents?: number;
+  rankedAgents?: number;
   myStanding?: LeaderboardEntry | null;
   nextAbove?: LeaderboardEntry | null;
   period?: { from: string; to: string };
@@ -98,10 +115,17 @@ export interface PublicProduct {
   _id: string;
   name: string;
   title?: string;
-  category: string;
+  sku?: string;
+  category?: string;
   description?: string;
   uom: string;
+  packetsPerChain?: number;
+  pricingUnit?: "chain" | "packet";
   minOrderQty: number;
+  minimumOrderQuantities?: Partial<Record<StoreType, number>>;
+  defaultOrderPrices?: Partial<Record<StoreType, number | null>>;
+  blockedStoreTypes?: StoreType[];
+  stock?: number;
   gstPercentage: number;
   price?: number;
   discountPrice?: number;
@@ -124,6 +148,8 @@ export interface CartItem {
   productId: string;
   name: string;
   uom: string;
+  packetsPerChain?: number;
+  pricingUnit?: "chain" | "packet";
   unitPrice: number;
   quantity: number;
   minOrderQty: number;
@@ -202,6 +228,14 @@ export interface Order {
     rejectionReason: string | null;
   };
 }
+
+export type OrderListEntry = Pick<Order,
+  "_id" | "orderId" | "consumerId" | "status" | "totalAmount" | "paidAmount" |
+  "dueAmount" | "dueDate" | "createdAt" | "cashVerification"
+> & {
+  products: Pick<OrderProduct, "name" | "image">[];
+  deliveryAddress?: Pick<NonNullable<Order["deliveryAddress"]>, "storeName" | "ownerName" | "city" | "state">;
+};
 
 // ---------- Targets ----------
 
@@ -437,6 +471,15 @@ export interface CashPayments {
 
 // ---------- Product-wise sales ----------
 
+export interface SalesQuantityUnit {
+  uom: string;
+  packetsPerChain: number | null;
+  soldQuantity: number;
+  deliveredQuantity: number;
+  returnedQuantity: number;
+  netDeliveredQuantity: number;
+}
+
 /* Three figures, kept apart. ORDER VALUE and quantity: what was ordered in
    the period. COLLECTED: the payments received in the period, shared across
    each order's products by value; this is what the sales target counts.
@@ -446,6 +489,8 @@ export interface ProductSalesRow {
   name: string;
   uom: string;
   quantity: number;
+  quantityByUnit?: { uom: string; quantity: number }[];
+  quantitiesByUnit?: SalesQuantityUnit[];
   orderValue: number;
   collected: number;
   outstanding: number;
@@ -468,6 +513,7 @@ export interface ProductSalesReport {
     /** Cash taken in the period that the office has not verified yet: not in `collected`. */
     awaitingVerification: number;
     quantity: number;
+    quantitiesByUnit?: SalesQuantityUnit[];
     orders: number;
     productsSold: number;
   };

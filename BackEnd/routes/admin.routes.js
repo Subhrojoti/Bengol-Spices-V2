@@ -32,24 +32,40 @@ import {
 import { protect } from "../middleware/auth.js";
 import { isAdmin } from "../middleware/role.js";
 import { checkPermission } from "../middleware/permission.js";
-import { getWorkspaceOrders, getWorkspaceOrder, getWorkspaceOptions, exportWorkspace, getActiveDeliveryCodes, revealActiveOrderDeliveryCode } from "../controllers/orderWorkspace.controller.js";
+import { getWorkspaceOrders, getWorkspaceOrder, getWorkspaceOptions, getNearestOrderStores, exportWorkspace } from "../controllers/orderWorkspace.controller.js";
+import { getActiveDeliveryCodes, getDeliveryCodeOptions, revealActiveOrderDeliveryCode, revealFilteredDeliveryCodes, exportDeliveryCodes } from "../controllers/deliveryCodes.controller.js";
+import { previewBulkConfirmation, advanceBulkConfirmation, readBulkConfirmation } from "../controllers/bulkOrderConfirmation.controller.js";
 import { getDispatchMappings, saveDispatchMapping, revokeDispatchMapping } from "../controllers/dispatchMapping.controller.js";
 import { getDeliveryPerformance, getPartnerOrders } from "../controllers/deliveryPerformance.controller.js";
 import { getPartnerCollections } from "../controllers/partnerCollections.controller.js";
 import { getBills, getBill, getBillOptions, downloadBills } from "../controllers/bills.controller.js";
 import { getStoreDues, getStoreDueOrders, getOfficeOrderPayments, recordOfficeCollection } from "../controllers/storeDues.controller.js";
+import { getAggregateMinimumSettings, updateAggregateMinimum } from "../controllers/aggregateOrderMinimum.controller.js";
+import { listOfficeStores, officeStoreOptions, updateOfficeStore } from "../controllers/officeStores.controller.js";
+import { upload } from "../middleware/upload.js";
+import { getOfficeAgentDuty, getOfficeAgentDutyTrack } from "../controllers/agentDuty.controller.js";
 
 const router = express.Router();
+const canUploadStorePhoto = checkPermission("canEditStores");
+const requireStorePhotoPermission = (req, res, next) => req.is("multipart/form-data")
+  ? canUploadStorePhoto(req, res, next) : next();
 import { getDeliveryPartnerPurgePreview, executeDeliveryPartnerPurge } from "../controllers/adminManagement.controller.js";
 import { setAgentAccess, getTransferPreview, executeTransfer, getRemovalPreview, executeRemoval, getManagedStores, getManagementAudit, getAgentPurgePreview, executeAgentPurge, getStorePurgePreview, executeStorePurge, getCleanupStatus, retryCleanup } from "../controllers/adminManagement.controller.js";
 
 // 🔒 All routes require login
 router.use(protect);
+router.get("/agent-duty", checkPermission("canViewAgentAttendance"), getOfficeAgentDuty);
+router.get("/agent-duty/:shiftId/track", checkPermission("canViewAgentAttendance"), checkPermission("canTrackAgentLocations"), getOfficeAgentDutyTrack);
+router.get("/order-minimum", checkPermission("canManageOrderMinimum"), getAggregateMinimumSettings);
+router.put("/order-minimum", checkPermission("canManageOrderMinimum"), updateAggregateMinimum);
 router.get("/store-dues", checkPermission("canVerifyPayments"), getStoreDues);
 router.get("/store-dues/stores/:consumerId/orders", checkPermission("canVerifyPayments"), getStoreDueOrders);
 router.get("/store-dues/orders/:orderId/payments", checkPermission("canVerifyPayments"), getOfficeOrderPayments);
 router.post("/store-dues/orders/:orderId/payments", checkPermission("canVerifyPayments"), recordOfficeCollection);
 router.get("/delivery-codes", checkPermission("canGetAllOrders"), checkPermission("canViewDeliveryCodes"), getActiveDeliveryCodes);
+router.get("/delivery-codes/options", checkPermission("canGetAllOrders"), checkPermission("canViewDeliveryCodes"), getDeliveryCodeOptions);
+router.post("/delivery-codes/reveal-all", checkPermission("canGetAllOrders"), checkPermission("canViewDeliveryCodes"), checkPermission("canBulkRevealDeliveryCodes"), revealFilteredDeliveryCodes);
+router.post("/delivery-codes/export", checkPermission("canGetAllOrders"), checkPermission("canViewDeliveryCodes"), exportDeliveryCodes);
 router.post("/delivery-codes/:orderId/reveal", checkPermission("canGetAllOrders"), checkPermission("canViewDeliveryCodes"), revealActiveOrderDeliveryCode);
 router.get("/bills", checkPermission("canViewBills"), getBills);
 router.get("/bills/options", checkPermission("canViewBills"), getBillOptions);
@@ -66,10 +82,17 @@ router.delete("/dispatch-mappings/:agentId", checkPermission("canAssignDelivery"
 router.get("/order-workspace", checkPermission("canGetAllOrders"), getWorkspaceOrders);
 router.get("/order-workspace/options", checkPermission("canGetAllOrders"), getWorkspaceOptions);
 router.get("/order-workspace/export", checkPermission("canGetAllOrders"), exportWorkspace);
+router.get("/order-workspace/nearest", checkPermission("canGetAllOrders"), getNearestOrderStores);
+router.post("/order-workspace/bulk-confirmation/preview", checkPermission("canGetAllOrders"), checkPermission("canConfirmOrders"), previewBulkConfirmation);
+router.get("/order-workspace/bulk-confirmation/:batchId", checkPermission("canGetAllOrders"), checkPermission("canConfirmOrders"), readBulkConfirmation);
+router.post("/order-workspace/bulk-confirmation/:batchId/advance", checkPermission("canGetAllOrders"), checkPermission("canConfirmOrders"), advanceBulkConfirmation);
 router.get("/order-workspace/:orderId", checkPermission("canGetAllOrders"), getWorkspaceOrder);
 router.get("/store-management", checkPermission("canManageAgents"), getManagedStores);
-router.post("/store-transfers/preview", checkPermission("canManageAgents"), getTransferPreview);
-router.post("/store-transfers", checkPermission("canManageAgents"), executeTransfer);
+router.get("/stores", checkPermission("canViewStores"), listOfficeStores);
+router.get("/stores/options", checkPermission("canViewStores"), officeStoreOptions);
+router.patch("/stores/:consumerId", checkPermission(["canEditStores", "canChangeStoreType"]), requireStorePhotoPermission, upload.single("image"), updateOfficeStore);
+router.post("/store-transfers/preview", checkPermission("canTransferStores"), getTransferPreview);
+router.post("/store-transfers", checkPermission("canTransferStores"), executeTransfer);
 router.get("/store-management/:consumerId/removal-preview", checkPermission("canManageAgents"), getRemovalPreview);
 router.post("/store-management/:consumerId/remove", checkPermission("canManageAgents"), executeRemoval);
 router.get("/store-management/:consumerId/purge-preview", checkPermission("canManageAgents"), getStorePurgePreview);

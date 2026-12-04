@@ -20,7 +20,7 @@ const ACCOUNTS = {
   AGENT: {
     model: Agent,
     activeStatus: "APPROVED",
-    fields: "status passwordChangedAt accessStatus sessionVersion",
+    fields: "status passwordChangedAt accessStatus sessionVersion +warehouseId",
   },
   EMPLOYEE: {
     model: Employee,
@@ -30,7 +30,7 @@ const ACCOUNTS = {
   DELIVERY_PARTNER: {
     model: DeliveryPartner,
     activeStatus: "ACTIVE",
-    fields: "status passwordChangedAt sessionVersion",
+    fields: "status passwordChangedAt sessionVersion +warehouseId",
   },
 };
 
@@ -82,6 +82,7 @@ export const authenticatedUser = async (token) => {
     user.permissions = record.permissions || {};
     user.name = record.name;
   }
+  if (decoded.role === "AGENT" || decoded.role === "DELIVERY_PARTNER") user.warehouseId = record.warehouseId ?? null;
   return user;
 };
 

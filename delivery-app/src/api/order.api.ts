@@ -6,9 +6,9 @@ import { orderList } from "@/utils/responseData";
 export const orderApi = {
   /* The partner's active orders, with the rules the app follows when one is
      delivered (must the partner be at the store, and how close). */
-  getMyAssignedOrders: (signal?: AbortSignal) =>
+  getMyAssignedOrders: (signal?: AbortSignal, orderId?: string) =>
     api
-      .get<{ success: true; count: number; data: AssignedOrder[]; rules?: DeliveryRules }>("/delivery-partner/orders", { signal })
+      .get<{ success: true; count: number; data: AssignedOrder[]; rules?: DeliveryRules }>("/delivery-partner/orders", { params: { view: "mobile-planning", orderId }, signal })
       .then((r) => ({ orders: orderList(r.data.data), rules: r.data.rules ?? null })),
 
   // NOTE: this route lives under /agent/orders in the backend's routing

@@ -12,6 +12,13 @@ test("return recovery preserves the exact reference, selected line and quantity 
   assert.notEqual(returnAttemptKey("agent-one", "ORD2026-0001"), returnAttemptKey("agent-one", "ORD2026-0002"));
 });
 
+test("version two preserves measured whole-return quantities during a retry", () => {
+  const record = saved();
+  record.version = 2;
+  record.input.items[0].quantity = 1.5;
+  assert.deepEqual(parse(record), record.input);
+});
+
 test("corrupt, mismatched or incomplete saved returns fail closed rather than generating another return", () => {
   assert.throws(() => parseReturnAttempt("bad json", "agent-one", "ORD2026-0001"), /saved return needs review/);
   for (const alter of [r => r.actorId = "other", r => r.orderId = "OTHER", r => r.version = 99, r => r.input.requestId = "bad", r => r.input.reason = "", r => r.input.items = [], r => r.input.items.push(r.input.items[0]), r => r.input.items[0].quantity = -1, r => r.input.items[0].quantity = 1.5, r => r.input.items[0].lineIndex = "1", r => r.input.items[0].orderLineId = {}]) {

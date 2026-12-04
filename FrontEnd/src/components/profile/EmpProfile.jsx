@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   AlertCircle,
   BadgeCheck,
@@ -24,15 +24,6 @@ const day = (value) =>
         year: "numeric",
       })
     : "—";
-
-const initialsOf = (name) =>
-  (name || "")
-    .trim()
-    .split(/\s+/)
-    .map((p) => p[0])
-    .slice(0, 2)
-    .join("")
-    .toUpperCase() || "E";
 
 const Card = ({ className = "", children }) => (
   <div
@@ -77,26 +68,16 @@ const EmpProfile = () => {
   const [profile, setProfile] = useState(null);
   const [status, setStatus] = useState("loading");
 
-  const load = useCallback(async () => {
-    setStatus("loading");
-    try {
-      const res = await getEmployeeProfile();
-
-      if (res?.employee) {
-        setProfile(res.employee);
-        setStatus("ready");
-      } else {
-        setStatus("error");
-      }
-    } catch (error) {
-      console.error("Failed to fetch employee profile", error);
-      setStatus("error");
-    }
-  }, []);
-
+  const [attempt, setAttempt] = useState(0);
   useEffect(() => {
-    load();
-  }, [load]);
+    let active = true;
+    getEmployeeProfile().then(res => {
+      if (!active) return;
+      setProfile(res?.employee || null);
+      setStatus(res?.employee ? "ready" : "error");
+    }).catch(() => { if (active) setStatus("error"); });
+    return () => { active = false; };
+  }, [attempt]);
 
   const granted = useMemo(() => {
     const perms = profile?.permissions || {};
@@ -117,7 +98,7 @@ const EmpProfile = () => {
             Check your connection and try again.
           </p>
           <button
-            onClick={load}
+            onClick={() => { setStatus("loading"); setAttempt(value => value + 1); }}
             className="mt-5 inline-flex items-center gap-2 rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white transition hover:bg-slate-800">
             <RefreshCcw size={14} />
             Retry

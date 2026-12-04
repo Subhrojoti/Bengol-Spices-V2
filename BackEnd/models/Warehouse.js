@@ -1,0 +1,13 @@
+import mongoose from "mongoose";
+
+const schema = new mongoose.Schema({
+  warehouseId: { type: String, required: true, unique: true, immutable: true },
+  name: { type: String, required: true },
+  address: { street: String, state: String, city: String, pincode: String },
+  location: { latitude: Number, longitude: Number },
+  contact: { name: String, phone: String, email: String },
+  status: { type: String, enum: ["ACTIVE", "INACTIVE"], default: "ACTIVE" },
+  revision: { type: Number, default: 0 },
+}, { timestamps: true });
+
+export default mongoose.model("Warehouse", schema);

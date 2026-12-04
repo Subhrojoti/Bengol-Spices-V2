@@ -2,15 +2,14 @@ import { View, Text } from "react-native";
 import { useRouter } from "expo-router";
 import { Bell, ChevronLeft } from "lucide-react-native";
 import { IconButton } from "@/components/ui/Button";
-import { useNotifications } from "@/hooks/useNotifications";
+import { useUnreadNotificationCount } from "@/hooks/useNotifications";
 import { useProfile } from "@/hooks/useProfile";
 import { colors } from "@/theme/colors";
 
 export function AppHeader({ title, showBack = false }: { title: string; showBack?: boolean }) {
   const router = useRouter();
-  const { data: notifications } = useNotifications();
+  const { data: unreadCount = 0 } = useUnreadNotificationCount();
   const { data: partner } = useProfile();
-  const unreadCount = notifications?.filter((n) => !n.isRead).length ?? 0;
   const initials = partner?.name
     ? partner.name
         .split(" ")
@@ -24,7 +23,7 @@ export function AppHeader({ title, showBack = false }: { title: string; showBack
     <View className="flex-row items-center justify-between px-5 pb-3 pt-2">
       <View className="flex-1 flex-row items-center gap-2">
         {showBack ? (
-          <IconButton accessibilityLabel="Back" onPress={() => router.back()} className="mr-1 bg-transparent">
+          <IconButton accessibilityLabel="Back" onPress={() => router.canGoBack() ? router.back() : router.replace("/(tabs)")} className="mr-1 bg-transparent">
             <ChevronLeft size={24} color={colors.ink.DEFAULT} />
           </IconButton>
         ) : null}

@@ -23,7 +23,15 @@ export const PERMISSION_GROUPS = [
     items: [
       { key: "canManageAgents", label: "Manage Agents" },
       { key: "canViewStoreReports", label: "View Store Reports" },
+      { key: "canViewAgentAttendance", label: "View Agent Attendance" },
+      { key: "canTrackAgentLocations", label: "View Precise Agent Locations" },
+      { key: "canViewStores", label: "View Stores" },
+      { key: "canEditStores", label: "Edit Store Details" },
+      { key: "canChangeStoreType", label: "Change Store Type" },
+      { key: "canTransferStores", label: "Transfer Stores" },
       { key: "canViewDeliveryCodes", label: "View Delivery Verification Codes" },
+      { key: "canBulkRevealDeliveryCodes", label: "Reveal All Filtered Delivery Codes" },
+      { key: "canExportUnmaskedDeliveryCodes", label: "Export Unmasked Delivery Codes" },
       { key: "canReviewStoreChanges", label: "Review Store Change Requests" },
       { key: "canAssignLocations", label: "Assign Locations" },
       { key: "canPayoutIncentives", label: "Manage Incentives" },
@@ -33,7 +41,11 @@ export const PERMISSION_GROUPS = [
   },
   {
     group: "Catalog",
-    items: [{ key: "canManageProducts", label: "Manage Products" }],
+    items: [
+      { key: "canManageProducts", label: "Manage Products" },
+      { key: "canViewCatalogue", label: "View Catalogue Preview" },
+      { key: "canManageOrderMinimum", label: "Manage Aggregate Order Minimum" },
+    ],
   },
   {
     group: "Performance",

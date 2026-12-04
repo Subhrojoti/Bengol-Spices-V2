@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { isAxiosError } from "axios";
 import { View, Text, ScrollView, TextInput } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useLocalSearchParams, useRouter } from "expo-router";
@@ -44,27 +45,47 @@ export default function CollectPaymentRoute() {
 function CollectPaymentScreen({ orderId }: { orderId: string }) {
   const router = useRouter();
   const refreshAfterOrderActivity = useRefreshAfterOrderActivity();
-  // The one order, from the copy a list already holds or read on its own
+  // Reuse the order detail query, with the full order and payment fields.
   const { data: order, isLoading, isError, error, refetch } = useOrder(orderId);
   const profile = useProfile();
 
   const [method, setMethod] = useState<PaymentMethod>("CASH");
   const [amountText, setAmountText] = useState("");
   const cashAttempt = useRef<OfflineCollection | null>(null);
-  const cashRunning = useRef(false), mounted = useRef(true);
+  const startingPayment = useRef(false), mounted = useRef(true);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const [recoveryReady, setRecoveryReady] = useState(false);
   const [recoveryError, setRecoveryError] = useState("");
+  const [recoveryVersion, retryRecovery] = useState(0);
+  const [qrBlocked, setQrBlocked] = useState(false);
   useEffect(() => {
-    let live = true;
+    const controller = new AbortController();
     setRecoveryReady(false); cashAttempt.current = null; setRecoveryError("");
     if (!profile.data?._id) return;
-    readOfflineCollection(profile.data._id, orderId).then(attempt => {
+    const qrRecovery = orderApi.recoverDuePaymentQr(orderId, controller.signal).catch(error => {
+      // Existing deployments may ignore the new capability until rollout.
+      if (isAxiosError(error) && error.response?.status === 404 && error.response.data?.message === "Route not found") {
+        return { qr: null, blocked: false };
+      }
+      throw error;
+    });
+    Promise.all([readOfflineCollection(profile.data._id, orderId), qrRecovery]).then(([attempt, result]) => {
       if (attempt && attempt.method !== "CASH") throw new Error("Unsupported saved payment method");
-      if (live) { cashAttempt.current = attempt; if (attempt) { setAmountText(String(attempt.amount)); setMethod("CASH"); } setRecoveryReady(true); }
-    }).catch(() => { if (live) setRecoveryError("Could not read saved payment attempts. Please retry before collecting."); });
-    return () => { live = false; };
-  }, [profile.data?._id, orderId]);
+      if (typeof result?.blocked !== "boolean" || (result.qr !== null &&
+        (!result.qr || !/^qr_[A-Za-z0-9_]{5,57}$/.test(result.qr.qrCodeId) ||
+          typeof result.qr.imageUrl !== "string" || !result.qr.imageUrl.startsWith("https://") ||
+          !Number.isFinite(result.qr.amount) || result.qr.amount < 1))) throw new Error("Invalid QR recovery response");
+      if (controller.signal.aborted) return;
+      cashAttempt.current = attempt;
+      if (attempt) { setAmountText(String(attempt.amount)); setMethod("CASH"); }
+      setQrSession(result.qr);
+      setQrBlocked(result.blocked);
+      setRecoveryReady(true);
+    }).catch(() => {
+      if (!controller.signal.aborted) setRecoveryError("Could not read saved payment attempts. Please retry before collecting.");
+    });
+    return () => controller.abort();
+  }, [profile.data?._id, orderId, recoveryVersion]);
   const enteredAmount = explicitPaymentAmount(amountText, Number(order?.dueAmount || 0), method === "CASH");
   const paymentAmount = cashAttempt.current?.amount ?? enteredAmount ?? 0;
   const validAmount = Boolean(cashAttempt.current) || enteredAmount !== null;
@@ -83,8 +104,8 @@ function CollectPaymentScreen({ orderId }: { orderId: string }) {
   const close = () => (router.canGoBack() ? router.back() : router.replace(`/orders/${orderId}`));
 
   const handleCashSubmit = async () => {
-    if (!order || !profile.data?._id || !recoveryReady || !validAmount || submitting || cashRunning.current) return;
-    cashRunning.current = true;
+    if (!order || !profile.data?._id || !recoveryReady || qrSession || qrBlocked || !validAmount || submitting || startingPayment.current) return;
+    startingPayment.current = true;
     let completed = false;
     const attempt: OfflineCollection = cashAttempt.current || { id: newRequestId(), amount: paymentAmount, method: "CASH" };
     cashAttempt.current = attempt;
@@ -109,14 +130,19 @@ function CollectPaymentScreen({ orderId }: { orderId: string }) {
       // Retain the same request identity for an uncertain reply. A changed
       // balance alone cannot prove which collector recorded a payment.
       if (!isRetryableFailure(e)) { await clearOfflineCollection(profile.data._id, orderId).catch(() => {}); cashAttempt.current = null; }
+      if (mounted.current && isAxiosError(e) && e.response?.status === 409) {
+        setRecoveryReady(false);
+        retryRecovery(version => version + 1);
+      }
       if (mounted.current) toast.error("Couldn't record payment", getErrorMessage(e));
     } finally {
-      if (!completed) { cashRunning.current = false; if (mounted.current) setSubmitting(false); }
+      if (!completed) { startingPayment.current = false; if (mounted.current) setSubmitting(false); }
     }
   };
 
   const handleOnlineSubmit = async () => {
-    if (!order || !recoveryReady || cashAttempt.current || !validAmount || submitting) return;
+    if (!order || !recoveryReady || qrSession || qrBlocked || cashAttempt.current || !validAmount || submitting || startingPayment.current) return;
+    startingPayment.current = true;
     setSubmitting(true);
     try {
       const session = await orderApi.createDuePayment(order.orderId, paymentAmount);
@@ -125,6 +151,7 @@ function CollectPaymentScreen({ orderId }: { orderId: string }) {
     } catch (e) {
       toast.error("Couldn't start payment", getErrorMessage(e));
     } finally {
+      startingPayment.current = false;
       setSubmitting(false);
     }
   };
@@ -183,7 +210,8 @@ function CollectPaymentScreen({ orderId }: { orderId: string }) {
   };
 
   const handleGenerateQr = async () => {
-    if (!order || !recoveryReady || cashAttempt.current || !validAmount || submitting) return;
+    if (!order || !recoveryReady || qrSession || qrBlocked || cashAttempt.current || !validAmount || submitting || startingPayment.current) return;
+    startingPayment.current = true;
     setSubmitting(true);
     try {
       const session = await orderApi.createDuePaymentQr(order.orderId, paymentAmount);
@@ -191,7 +219,30 @@ function CollectPaymentScreen({ orderId }: { orderId: string }) {
       setQrVisible(true);
     } catch (e) {
       toast.error("Couldn't generate QR code", getErrorMessage(e));
+      setRecoveryReady(false);
+      retryRecovery(version => version + 1);
     } finally {
+      startingPayment.current = false;
+      setSubmitting(false);
+    }
+  };
+
+  const closeUnpaidQr = async () => {
+    if (!qrSession || !recoveryReady || startingPayment.current) return;
+    startingPayment.current = true;
+    setSubmitting(true);
+    try {
+      const result = await orderApi.closeDuePaymentQr(orderId, qrSession.qrCodeId);
+      if (result.closed && !result.paid) {
+        setQrSession(null);
+        refreshAfterOrderActivity();
+      } else {
+        toast.error("QR still needs confirmation", "Resume the saved QR and wait for Razorpay before collecting again.");
+      }
+    } catch (error) {
+      toast.error("Couldn't close QR", getErrorMessage(error));
+    } finally {
+      startingPayment.current = false;
       setSubmitting(false);
     }
   };
@@ -213,6 +264,8 @@ function CollectPaymentScreen({ orderId }: { orderId: string }) {
       // Refunded, or passed to the office: a retry cannot record it, so close
       if (isSettledPaymentFailure(e)) {
         setQrVisible(false);
+        setRecoveryReady(false);
+        retryRecovery(version => version + 1);
         return true;
       }
       return false;
@@ -284,7 +337,27 @@ function CollectPaymentScreen({ orderId }: { orderId: string }) {
           ) : null}
         </View>
 
-        {(!recoveryReady || recoveryError || profile.isError) && <Text className="mt-4 font-sans text-sm text-chili-600">{recoveryError || (profile.isError ? "Could not verify your collector profile. Reload before collecting." : "Checking for a previous payment attempt…")}</Text>}
+        {recoveryError || profile.isError ? (
+          <View className="mt-4 gap-2">
+            <Text className="font-sans text-sm text-chili-600">{recoveryError || "Couldn't load your collector profile."}</Text>
+            <Button label="Retry payment check" variant="outline" size="sm" onPress={() => { retryRecovery(version => version + 1); if (profile.isError) void profile.refetch(); }} />
+          </View>
+        ) : !recoveryReady ? (
+          <Text className="mt-4 font-sans text-sm text-ink-500">Checking for a previous payment attempt…</Text>
+        ) : null}
+        {recoveryReady && (qrSession || qrBlocked) ? (
+          <View className="mt-5 gap-3 rounded-xl border border-sand bg-white p-4">
+            <Text className="font-sans-bold text-sm text-ink">UPI QR pending</Text>
+            {qrSession ? <>
+              <Text className="font-sans text-sm text-ink-500">Finish or close this QR before collecting another payment.</Text>
+              <Button label={`Resume ${formatCurrency(qrSession.amount)} QR`} onPress={() => setQrVisible(true)} disabled={submitting} />
+              <Button label="Close unpaid QR" variant="outline" onPress={closeUnpaidQr} loading={submitting} />
+            </> : <>
+              <Text className="font-sans text-sm text-ink-500">Another collector has a pending QR for this order. Ask the office to resolve it.</Text>
+              <Button label="Check again" variant="outline" onPress={() => retryRecovery(version => version + 1)} />
+            </>}
+          </View>
+        ) : <>
         <View className="mt-5 rounded-xl border border-sand bg-white p-4">
           <Text className="font-sans-semibold text-sm text-ink">Amount to collect (required)</Text>
           <TextInput accessibilityLabel="Payment amount" keyboardType="decimal-pad" value={amountText} editable={!submitting && !cashAttempt.current && recoveryReady} onChangeText={setAmountText} placeholder="Enter the amount actually received" className="mt-2 rounded-lg border border-sand px-3 py-3 font-sans text-ink" />
@@ -325,7 +398,7 @@ function CollectPaymentScreen({ orderId }: { orderId: string }) {
               </View>
               <Text className="font-display-bold text-lg text-ink">{formatCurrency(paymentAmount)}</Text>
             </View>
-            <Button label="Pay via Razorpay" onPress={handleOnlineSubmit} disabled={!validAmount} loading={submitting} fullWidth size="lg" />
+            <Button label="Pay via Razorpay" onPress={handleOnlineSubmit} disabled={!validAmount || !recoveryReady} loading={submitting} fullWidth size="lg" />
           </View>
         ) : (
           <View className="mt-5">
@@ -335,9 +408,10 @@ function CollectPaymentScreen({ orderId }: { orderId: string }) {
                 This QR collects {formatCurrency(paymentAmount)} in one scan. You can collect another instalment later.
               </Text>
             </View>
-            <Button label="Generate QR Code" icon={<QrCodeIcon size={16} color={colors.white} />} onPress={handleGenerateQr} disabled={!validAmount} loading={submitting} fullWidth size="lg" />
+            <Button label="Generate QR Code" icon={<QrCodeIcon size={16} color={colors.white} />} onPress={handleGenerateQr} disabled={!validAmount || !recoveryReady} loading={submitting} fullWidth size="lg" />
           </View>
         )}
+        </>}
       </ScrollView>
 
       {razorpaySession ? (
@@ -357,6 +431,7 @@ function CollectPaymentScreen({ orderId }: { orderId: string }) {
         imageUrl={qrSession?.imageUrl ?? null}
         amount={qrSession?.amount ?? 0}
         subtitle="Remaining balance for this order"
+        checkBeforeShowing
         onClose={() => setQrVisible(false)}
         onPaid={handleQrPaid}
       />

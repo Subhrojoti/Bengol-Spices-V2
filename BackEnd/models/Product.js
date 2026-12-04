@@ -32,7 +32,7 @@ const productSchema = new mongoose.Schema(
 
     category: {
       type: String,
-      required: true,
+      // Legacy products can be saved without categorizing them first.
       index: true,
     },
 
@@ -49,6 +49,8 @@ const productSchema = new mongoose.Schema(
     },
     packetsPerChain: Number,
     pricingUnit: { type: String, enum: ["chain", "packet"] },
+    packetToChainConvertedAt: Date,
+    catalogueWriteVersion: Number,
 
     /* =============================
        PRICING
@@ -102,6 +104,7 @@ const productSchema = new mongoose.Schema(
        STOCK & ORDER RULES
        ============================= */
 
+    warehouseStockActivityVersion: { type: Number, default: 0, select: false },
     stock: {
       type: Number,
       required: true,
@@ -117,6 +120,7 @@ const productSchema = new mongoose.Schema(
     wholesalerMinOrderQty: { type: Number, min: 1 },
     distributorMinOrderQty: { type: Number, min: 1 },
     horecaMinOrderQty: { type: Number, min: 1 },
+    blockedStoreTypes: { type: [{ type: String, enum: ["RETAILER", "WHOLESALER", "DISTRIBUTOR", "HORECA"] }], default: [] },
 
     /* =============================
        CERTIFICATIONS

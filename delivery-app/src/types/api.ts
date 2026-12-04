@@ -1,12 +1,5 @@
 // Hand-mirrored from the backend — keep in sync if the backend changes.
 
-export interface BankDetails {
-  accountHolderName: string;
-  accountNumber: string;
-  ifscCode: string;
-  bankName: string;
-}
-
 export interface DeliveryPartner {
   _id: string;
   name: string;
@@ -20,13 +13,9 @@ export interface DeliveryPartner {
   };
   documents: {
     idType: "AADHAAR" | "DRIVING_LICENSE";
-    idNumber: string;
-    documentUrl: string;
-  };
-  isOnline: boolean;
+    idLast4: string;
+  } | null;
   status: "PENDING" | "ACTIVE" | "REJECTED";
-  role: "DELIVERY_PARTNER";
-  bankDetails: BankDetails | null;
 }
 
 export type OrderStatus =
@@ -42,6 +31,10 @@ export type OrderStatus =
 // delivery partner nothing about money.
 export interface OrderProduct {
   _id?: string;
+  productId?: string;
+  sku?: string;
+  packetsPerChain?: number;
+  remainingDeliveryQuantity?: number;
   name: string;
   quantity: number;
   uom: string;
@@ -75,6 +68,8 @@ export interface AssignedOrder {
   _id: string;
   orderId: string;
   consumerId: string;
+  agentId?: string;
+  agentName?: string;
   // Missing on a few older orders, and null if the store record was removed
   store?: PopulatedStore | null;
   products: OrderProduct[];
@@ -136,6 +131,13 @@ export type ReturnStatus =
   | "REFUND_PROCESSED"
   | "CANCELLED";
 
+export interface PickupStoreDetails {
+  storeName?: string;
+  ownerName?: string;
+  phone?: string;
+  address?: string;
+}
+
 export interface ReturnStatusHistoryEntry {
   status: ReturnStatus;
   changedAt: string;
@@ -158,13 +160,11 @@ export interface AssignedReturn {
     pickedUpAt?: string;
   };
   createdAt: string;
-  storeDetails: { storeName: string; ownerName: string; phone: string } | null;
+  storeDetails: PickupStoreDetails | null;
   pickupLocation: { latitude: number; longitude: number; address: string } | null;
   items: OrderProduct[];
 }
 
-/* A finished pickup, as the history lists it: the return record itself,
-   without the store and item details an assigned pickup carries. */
 export interface CompletedReturn {
   _id: string;
   returnId: string;
@@ -172,6 +172,7 @@ export interface CompletedReturn {
   reason: string;
   status: ReturnStatus;
   updatedAt: string;
+  storeDetails?: PickupStoreDetails | null;
 }
 
 export interface AppNotification {

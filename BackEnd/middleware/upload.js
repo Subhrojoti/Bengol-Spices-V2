@@ -50,7 +50,8 @@ const storage = cloudinaryStorage({
 
     return {
       folder,
-      allowed_formats: ["jpg", "jpeg", "png", "pdf"],
+      allowed_formats: req.method === "PATCH" && req.route?.path === "/stores/:consumerId"
+        ? ["jpg", "jpeg", "png"] : ["jpg", "jpeg", "png", "pdf"],
       public_id: `${Date.now()}-${random}-${baseName || "file"}`,
     };
   },

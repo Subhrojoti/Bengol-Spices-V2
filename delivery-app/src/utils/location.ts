@@ -1,4 +1,6 @@
 import * as Location from "expo-location";
+import { distanceInMetres } from "./geo";
+export { distanceInMetres } from "./geo";
 
 /* Where the phone is, read once, at the moment the partner presses a
    button. Nothing here runs in the background or follows anyone around:
@@ -79,16 +81,6 @@ export const LOCATION_HELP: Record<Exclude<FixResult, { ok: true }>["reason"], s
   off: "Your phone's location is switched off. Turn it on, then try again.",
   unavailable: "Your phone could not find its location. Step outside or near a window, wait a few seconds, then try again.",
 };
-
-const toRadians = (degrees: number) => (degrees * Math.PI) / 180;
-
-/** Metres between two points on the ground. */
-export function distanceInMetres(from: { latitude: number; longitude: number }, to: { latitude: number; longitude: number }): number {
-  const dLat = toRadians(to.latitude - from.latitude);
-  const dLng = toRadians(to.longitude - from.longitude);
-  const a = Math.sin(dLat / 2) ** 2 + Math.cos(toRadians(from.latitude)) * Math.cos(toRadians(to.latitude)) * Math.sin(dLng / 2) ** 2;
-  return 2 * 6371000 * Math.asin(Math.min(1, Math.sqrt(a)));
-}
 
 /** Is this reading close enough to the store to confirm a delivery there? */
 export function isAtStore(fix: Fix, store: { latitude: number; longitude: number }, radiusMetres: number): { near: boolean; distance: number } {

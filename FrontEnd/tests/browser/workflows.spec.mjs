@@ -1,4 +1,6 @@
 import { test, expect } from "@playwright/test";
+import fs from "node:fs/promises";
+import { PERMISSION_KEYS } from "../../src/config/permissions.js";
 import { installFixtures, tokenFor, orders, cash, agents, employees, fixtureResponse } from "./admin-fixtures.mjs";
 
 const success = (route) => route.fulfill({ json: { success: true, message: "Synthetic action saved" } });
@@ -91,12 +93,15 @@ test("employee permission cancellation resets draft and saving preserves all per
   dialog = page.getByRole("dialog");
   await expect(dialog.getByRole("switch", { name: "View All Orders", exact: true })).toBeChecked();
   await dialog.getByRole("switch", { name: "Confirm Orders", exact: true }).click();
+  await dialog.getByRole("switch", { name: "View Catalogue Preview", exact: true }).click();
   await dialog.getByRole("button", { name: "Save changes", exact: true }).click();
   await expect(dialog).not.toBeVisible();
   const payload = JSON.parse(mutations(network)[0].body);
   expect(payload.permissions.canGetAllOrders).toBe(true);
   expect(payload.permissions.canConfirmOrders).toBe(true);
-  expect(Object.keys(payload.permissions)).toHaveLength(22);
+  expect(payload.permissions.canViewCatalogue).toBe(true);
+  expect(payload.permissions.canManageProducts).toBe(false);
+  expect(Object.keys(payload.permissions).sort()).toEqual([...PERMISSION_KEYS].sort());
   for (const key of ["canResolvePaymentIssues", "canViewBills", "canViewStoreReports", "canViewDeliveryCodes", "canReviewStoreChanges", "canExtendDueDates"]) expect(payload.permissions[key]).toBe(false);
   expect(network.unknown).toEqual([]);
 });
@@ -187,6 +192,44 @@ test("product sales agent drilldown and returning to all agents preserve the rep
   await expect(page).toHaveURL(/\/admin\/product-sales$/);
   await expect(page.getByRole("heading", { name: "By agent", exact: true })).toBeVisible();
   expect(network.unknown).toEqual([]);
+});
+
+test("product sales separates delivered, returned and net quantities in the report and filtered CSV", async ({ context, page }) => {
+  const fixture = fixtureResponse("/admin/analytics/product-sales");
+  const portion = [
+    { uom: "packet", packetsPerChain: null, soldQuantity: 100, deliveredQuantity: 80, returnedQuantity: 5, netDeliveredQuantity: 75 },
+    { uom: "chain", packetsPerChain: 10, soldQuantity: 2, deliveredQuantity: 2, returnedQuantity: 1, netDeliveredQuantity: 1 },
+    { uom: "chain", packetsPerChain: null, soldQuantity: 3, deliveredQuantity: 3, returnedQuantity: 0, netDeliveredQuantity: 3 },
+  ];
+  const selected = { ...fixture.data.products[0], name: "Preview delivery product", quantitiesByUnit: portion };
+  const other = { ...fixture.data.products[1], name: "Other preview product" };
+  const network = await installFixtures(context, { overrides: { "/admin/analytics/product-sales": (route, entry) => {
+    const body = { ...fixture, data: { ...fixture.data, totals: { ...fixture.data.totals, quantitiesByUnit: portion }, products: [selected, other] } };
+    return route.fulfill({ json: { ...body, productId: new URLSearchParams(entry.query).get("productId") } });
+  } } });
+  await page.setViewportSize({ width: 390, height: 920 });
+  await page.goto("/admin/product-sales");
+  const row = page.locator("tbody tr").filter({ hasText: selected.name });
+  await expect(row.getByText("80 packets", { exact: true })).toBeVisible();
+  await expect(row.getByText("1 chain (10 packets/chain)", { exact: true }).first()).toBeVisible();
+  await expect(page.getByText("100 packet-equivalent", { exact: true }).first()).toBeVisible();
+  await expect(page.getByText("3 chains (size unrecorded)", { exact: true }).first()).toBeVisible();
+  await page.getByRole("combobox", { name: "Product", exact: true }).selectOption(selected.productId);
+  await expect.poll(() => network.requests.some(r => new URLSearchParams(r.query).get("productId") === selected.productId)).toBe(true);
+  const exportButton = page.getByRole("button", { name: "Export", exact: true });
+  await expect(exportButton).toBeEnabled();
+  const downloading = page.waitForEvent("download");
+  await exportButton.click();
+  const download = await downloading;
+  const csv = await fs.readFile(await download.path(), "utf8");
+  expect(csv).toContain("Sold quantity,Delivered quantity,Returned quantity,Net delivered quantity");
+  expect(csv).toContain("80 packets");
+  expect(csv).toContain("5 packets");
+  expect(csv).toContain("75 packets");
+  expect(csv).toContain("2 chains (10 packets/chain)");
+  expect(csv).toContain(selected.name);
+  expect(csv).not.toContain(other.name);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(391);
 });
 
 test("a late unauthorized response cannot sign out a newer Admin session", async ({ context, page }) => {

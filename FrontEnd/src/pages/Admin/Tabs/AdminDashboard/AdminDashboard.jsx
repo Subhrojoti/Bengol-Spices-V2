@@ -1,18 +1,6 @@
 import reportAdminError from "../../../../utils/reportAdminError";
 import React, { useCallback, useEffect, useState } from "react";
 import {
-  ResponsiveContainer,
-  AreaChart,
-  Area,
-  XAxis,
-  YAxis,
-  CartesianGrid,
-  Tooltip,
-  BarChart,
-  Bar,
-  Cell,
-} from "recharts";
-import {
   IndianRupee,
   TrendingUp,
   AlertCircle,
@@ -32,23 +20,9 @@ import {
 import { getDashboardSummary } from "../../../../api/services";
 import NeedsAttention from "./NeedsAttention";
 import useLatestRequest from "../../../../hooks/useLatestRequest";
-import { useChartChrome } from "../../../../theme/useChartChrome";
+import OrderActivityPanel from "./OrderActivityPanel";
 
-/* ------------------------------------------------------------------ *
- * Chart palette.
- *
- * Series colours are the validated categorical slots 1 and 2 (blue,
- * orange): worst-pair CVD ΔE 24.7, normal-vision ΔE 33.6, both clear of
- * the floors on a white card.
- *
- * Order status uses the reserved status palette. Those three fail CVD
- * separation as a colour-only set (good vs critical is ΔE 4.1, the classic
- * red/green collision), which is why the breakdown below is a labelled bar
- * list with an icon and a count on every row rather than a pie. Colour
- * reinforces the label there; it never carries the meaning alone.
- * ------------------------------------------------------------------ */
-const SERIES = { sales: "#2a78d6", profit: "#eb6834" };
-const SINGLE = { product: "#2a78d6", agent: "#eb6834", state: "#2a78d6" };
+const CHART_BLUE = "#2a78d6";
 const STATUS = {
   inProgress: "#2a78d6",
   delivered: "#0ca30c",
@@ -59,17 +33,8 @@ const STATUS = {
 
 const n = (value) => Number(value || 0);
 
-const inr = (value) => `₹${n(value).toLocaleString("en-IN")}`;
-
-/** Indian short scale — lakh and crore, which is how these figures are read. */
-const inrCompact = (value) => {
-  const v = n(value);
-  const abs = Math.abs(v);
-  if (abs >= 1e7) return `₹${(v / 1e7).toFixed(2)}Cr`;
-  if (abs >= 1e5) return `₹${(v / 1e5).toFixed(2)}L`;
-  if (abs >= 1e3) return `₹${(v / 1e3).toFixed(1)}K`;
-  return `₹${v}`;
-};
+const currency = new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", minimumFractionDigits: 0, maximumFractionDigits: 2 });
+const inr = value => currency.format(n(value));
 
 /* ------------------------------------------------------------------ *
  * Small building blocks
@@ -82,21 +47,20 @@ const Card = ({ className = "", children }) => (
   </div>
 );
 
-const Panel = ({ title, subtitle, icon, action, children, className = "" }) => (
+const Panel = ({ title, subtitle, icon, children, className = "" }) => (
   <Card className={`p-5 ${className}`}>
     <div className="flex items-start justify-between gap-3 mb-4">
       <div className="flex items-center gap-2 min-w-0">
         {icon}
         <div className="min-w-0">
-          <h2 className="font-semibold text-slate-800 text-[16px] leading-tight truncate">
+          <h2 className="font-semibold text-slate-800 text-[16px] leading-tight">
             {title}
           </h2>
           {subtitle && (
-            <p className="text-xs text-slate-400 mt-0.5 truncate">{subtitle}</p>
+            <p className="text-xs text-slate-500 mt-0.5">{subtitle}</p>
           )}
         </div>
       </div>
-      {action}
     </div>
     {children}
   </Card>
@@ -153,7 +117,7 @@ const BarList = ({ rows, color, format }) => {
       {rows.map((row, i) => (
         <div key={`${row.label}-${i}`}>
           <div className="flex justify-between items-baseline gap-3 mb-1.5">
-            <span className="text-[14px] text-slate-600 truncate">{row.label}</span>
+            <span className="min-w-0 break-words text-[14px] text-slate-600">{row.label}</span>
             <span className="text-[14px] font-semibold text-slate-900 tabular-nums shrink-0">
               {format(row.value)}
             </span>
@@ -162,35 +126,11 @@ const BarList = ({ rows, color, format }) => {
             <div
               className="h-1.5 rounded-full transition-all"
               style={{
-                width: `${Math.max((n(row.value) / max) * 100, 2)}%`,
+                width: `${(Math.max(0, n(row.value)) / max) * 100}%`,
                 backgroundColor: color,
               }}
             />
           </div>
-        </div>
-      ))}
-    </div>
-  );
-};
-
-const ChartTooltip = ({ active, payload, label, format }) => {
-  if (!active || !payload?.length) return null;
-
-  return (
-    <div className="rounded-xl bg-white border border-slate-200 shadow-lg px-3 py-2">
-      <p className="text-[12px] font-semibold uppercase tracking-wide text-slate-400 mb-1.5">
-        {label}
-      </p>
-      {payload.map((entry) => (
-        <div key={entry.dataKey} className="flex items-center gap-2 text-[14px]">
-          <span
-            className="w-2.5 h-2.5 rounded-sm shrink-0"
-            style={{ backgroundColor: entry.color }}
-          />
-          <span className="text-slate-500 capitalize">{entry.name}</span>
-          <span className="ml-auto font-semibold text-slate-900 tabular-nums">
-            {format(entry.value)}
-          </span>
         </div>
       ))}
     </div>
@@ -228,8 +168,6 @@ export default function AdminDashboard() {
   // Bumped by Refresh, so the "needs attention" block reloads with the rest
   const [refreshKey, setRefreshKey] = useState(0);
   const [salesPeriod, setSalesPeriod] = useState("daily");
-  // Grid lines, axis labels and hover highlight, for light or dark
-  const CHROME = useChartChrome();
 
   const load = useCallback(async (isRefresh = false) => {
     const request = beginRequest();
@@ -302,8 +240,8 @@ export default function AdminDashboard() {
   const salesOverview = data?.salesOverview;
   const periodSales = salesOverview?.[salesPeriod] || {};
 
-  const revenue = charts.revenue || [];
 
+  const yearLabel = meta?.year || "Reporting year";
   const generatedAt = meta?.generatedAt ? new Date(meta.generatedAt) : null;
 
   const totalOrders = n(counts.orders);
@@ -334,7 +272,6 @@ export default function AdminDashboard() {
       icon: <XCircle size={15} />,
     },
   ];
-  const breakdownMax = Math.max(...breakdown.map((b) => b.value), 1);
 
   const countMeta = {
     orders: { label: "Orders", icon: <Package size={17} />, tint: "#eaf1fc", ink: "#2a78d6" },
@@ -354,7 +291,7 @@ export default function AdminDashboard() {
             Dashboard
           </h1>
           <p className="text-sm text-slate-500 mt-1">
-            Business performance{meta?.year ? ` for ${meta.year}` : ""}
+            Main Operations
           </p>
         </div>
 
@@ -364,6 +301,7 @@ export default function AdminDashboard() {
               Updated {generatedAt.toLocaleTimeString("en-IN", {
                 hour: "2-digit",
                 minute: "2-digit",
+                timeZone: "Asia/Kolkata",
               })}
             </span>
           )}
@@ -440,90 +378,13 @@ export default function AdminDashboard() {
 
       {/* ===== REVENUE + ORDER BREAKDOWN ===== */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
-        <Panel
-          className="lg:col-span-2"
-          title="Order Value & Recorded Payments"
-          subtitle="Monthly by order date; recorded payments may include unverified cash"
-          action={
-            <div className="flex items-center gap-4 shrink-0">
-              {[
-                { name: "Order value", color: SERIES.sales },
-                { name: "Recorded payments", color: SERIES.profit },
-              ].map((s) => (
-                <span key={s.name} className="flex items-center gap-1.5 text-xs text-slate-500">
-                  <span
-                    className="w-2.5 h-2.5 rounded-sm"
-                    style={{ backgroundColor: s.color }}
-                  />
-                  {s.name}
-                </span>
-              ))}
-            </div>
-          }>
-          {revenue.length ? (
-            <ResponsiveContainer width="100%" height={320}>
-              <AreaChart data={revenue} margin={{ top: 4, right: 8, left: 0, bottom: 0 }}>
-                <defs>
-                  <linearGradient id="fillSales" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="0%" stopColor={SERIES.sales} stopOpacity={0.22} />
-                    <stop offset="100%" stopColor={SERIES.sales} stopOpacity={0} />
-                  </linearGradient>
-                  <linearGradient id="fillProfit" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="0%" stopColor={SERIES.profit} stopOpacity={0.22} />
-                    <stop offset="100%" stopColor={SERIES.profit} stopOpacity={0} />
-                  </linearGradient>
-                </defs>
-
-                <CartesianGrid vertical={false} stroke={CHROME.grid} />
-                <XAxis
-                  dataKey="month"
-                  tickLine={false}
-                  axisLine={false}
-                  tick={{ fontSize: 12, fill: CHROME.axis }}
-                  dy={6}
-                />
-                <YAxis
-                  tickLine={false}
-                  axisLine={false}
-                  width={64}
-                  tick={{ fontSize: 12, fill: CHROME.axis }}
-                  tickFormatter={inrCompact}
-                />
-                <Tooltip
-                  content={<ChartTooltip format={inr} />}
-                  cursor={{ stroke: CHROME.axis, strokeWidth: 1, strokeDasharray: "4 4" }}
-                />
-
-                <Area
-                  type="monotone"
-                  dataKey="sales"
-                  name="Order value"
-                  stroke={SERIES.sales}
-                  strokeWidth={2}
-                  fill="url(#fillSales)"
-                  activeDot={{ r: 4, strokeWidth: 2, stroke: CHROME.dotStroke }}
-                />
-                <Area
-                  type="monotone"
-                  dataKey="profit"
-                  name="Recorded payments"
-                  stroke={SERIES.profit}
-                  strokeWidth={2}
-                  fill="url(#fillProfit)"
-                  activeDot={{ r: 4, strokeWidth: 2, stroke: CHROME.dotStroke }}
-                />
-              </AreaChart>
-            </ResponsiveContainer>
-          ) : (
-            <p className="text-sm text-slate-400 py-20 text-center">
-              No revenue recorded yet
-            </p>
-          )}
-        </Panel>
+        <div className="min-w-0 lg:col-span-2">
+          <OrderActivityPanel initial={charts.activity} refreshing={refreshing} />
+        </div>
 
         {/* Labelled bars rather than a pie: the three order statuses map to
             red/amber/green, which colourblind readers cannot separate. */}
-        <Panel title="Order Breakdown" subtitle={`${totalOrders.toLocaleString("en-IN")} orders total`}>
+        <Panel title="Order Breakdown" subtitle={`${totalOrders.toLocaleString("en-IN")} orders · All time`}>
           <div className="space-y-4">
             {breakdown.map((row) => {
               const share = totalOrders ? (row.value / totalOrders) * 100 : 0;
@@ -546,7 +407,7 @@ export default function AdminDashboard() {
                     <div
                       className="h-1.5 rounded-full"
                       style={{
-                        width: `${Math.max((row.value / breakdownMax) * 100, 2)}%`,
+                        width: `${share}%`,
                         backgroundColor: row.color,
                       }}
                     />
@@ -584,7 +445,7 @@ export default function AdminDashboard() {
               </span>
             </div>
             <p className="text-xs text-slate-400">
-              Returns as a share of delivered orders.
+              Return requests as a share of delivered orders.
             </p>
           </div>
         </Panel>
@@ -594,67 +455,35 @@ export default function AdminDashboard() {
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
         <Panel
           title="Top Products"
-          subtitle="By revenue"
+          subtitle={`By product line value · ${yearLabel}`}
           icon={<Package size={16} className="text-slate-400 shrink-0" />}>
           <BarList
             rows={(insights.topProducts || []).map((p) => ({
               label: p._id,
               value: p.revenue,
             }))}
-            color={SINGLE.product}
+            color={CHART_BLUE}
             format={inr}
           />
         </Panel>
 
         <Panel
           title="Top Agents"
-          subtitle="By sales"
+          subtitle={`By delivered order value · ${yearLabel}`}
           icon={<Trophy size={16} className="text-slate-400 shrink-0" />}>
           <BarList
             rows={(insights.topAgents || []).map((a) => ({
               label: a._id,
               value: a.sales,
             }))}
-            color={SINGLE.agent}
+            color={CHART_BLUE}
             format={inr}
           />
         </Panel>
 
-        <Panel title="Sales by State" subtitle="Total value">
-          {insights.stateSales?.length ? (
-            <ResponsiveContainer width="100%" height={248}>
-              <BarChart
-                data={insights.stateSales}
-                margin={{ top: 4, right: 8, left: 0, bottom: 0 }}>
-                <CartesianGrid vertical={false} stroke={CHROME.grid} />
-                <XAxis
-                  dataKey="_id"
-                  tickLine={false}
-                  axisLine={false}
-                  tick={{ fontSize: 11, fill: CHROME.axis }}
-                  dy={6}
-                />
-                <YAxis
-                  tickLine={false}
-                  axisLine={false}
-                  width={58}
-                  tick={{ fontSize: 11, fill: CHROME.axis }}
-                  tickFormatter={inrCompact}
-                />
-                <Tooltip
-                  content={<ChartTooltip format={inr} />}
-                  cursor={{ fill: CHROME.cursor }}
-                />
-                <Bar dataKey="sales" name="Sales" radius={[4, 4, 0, 0]} maxBarSize={44}>
-                  {insights.stateSales.map((entry, i) => (
-                    <Cell key={i} fill={SINGLE.state} />
-                  ))}
-                </Bar>
-              </BarChart>
-            </ResponsiveContainer>
-          ) : (
-            <p className="text-sm text-slate-400 py-16 text-center">No data yet</p>
-          )}
+        <Panel title="Sales by State" subtitle={`Non-cancelled order value · ${yearLabel}`}>
+          <BarList rows={(insights.stateSales || []).map(row => ({ label: row._id || "State not recorded", value: row.sales }))}
+            color={CHART_BLUE} format={inr} />
         </Panel>
       </div>
     </div>

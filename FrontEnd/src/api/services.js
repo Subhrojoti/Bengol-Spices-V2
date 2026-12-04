@@ -16,16 +16,29 @@ const get = (url, config = {}) => {
 
 const API_BASE_URL = "http://localhost:8000";
 
+export const getAggregateOrderMinimum = async (options) => (await get("/admin/order-minimum", options)).data.settings;
+export const saveAggregateOrderMinimum = async (body) => (await axiosInstance.put("/admin/order-minimum", body)).data.settings;
+
 export const getBills = async (params, options = {}) => (await get("/admin/bills", { ...options, params })).data;
 export const getBill = async (id, options) => (await get(`/admin/bills/${encodeURIComponent(id)}`, options)).data;
 export const getBillOptions = async (params, options = {}) => (await get("/admin/bills/options", { ...options, params })).data;
-export const downloadBills = async (params, options = {}) => get("/admin/bills/download", { ...options, params, responseType: "blob", timeout: 300000 });
+export const downloadBills = (params, options = {}, warehouseId) => get(
+  warehouseId ? `/api/warehouses/${encodeURIComponent(warehouseId)}/bills/download` : "/admin/bills/download",
+  { ...options, params, responseType: "blob", timeout: 300000 },
+);
 
 export const getStoreReport = async (params, options = {}) => (await get("/agent/store/reports", { ...options, params })).data;
 export const getStoreReportAgents = async (options) => (await get("/agent/store/reports/agents", options)).data;
 export const revealStoreDeliveryCode = async (consumerId, options) => (await axiosInstance.post(`/agent/store/${encodeURIComponent(consumerId)}/delivery-code`, undefined, options)).data;
-export const getActiveDeliveryCodes = async (params, options = {}) => (await get("/admin/delivery-codes", { ...options, params })).data;
-export const revealActiveOrderDeliveryCode = async (orderId, options) => (await axiosInstance.post(`/admin/delivery-codes/${encodeURIComponent(orderId)}/reveal`, undefined, options)).data;
+const deliveryCodePath = warehouseId => warehouseId ? `/api/warehouses/${encodeURIComponent(warehouseId)}/delivery-codes` : "/admin/delivery-codes";
+export const getActiveDeliveryCodes = async (params, options, warehouseId) => (await get(deliveryCodePath(warehouseId), { ...options, params })).data;
+export const getDeliveryCodeOptions = async (params, options, warehouseId) => (await get(`${deliveryCodePath(warehouseId)}/options`, { ...options, params })).data;
+export const revealActiveOrderDeliveryCode = async (orderId, options, warehouseId) =>
+  (await axiosInstance.post(`${deliveryCodePath(warehouseId)}/${encodeURIComponent(orderId)}/reveal`, undefined, options)).data;
+export const revealFilteredDeliveryCodes = async (body, options, warehouseId) =>
+  (await axiosInstance.post(`${deliveryCodePath(warehouseId)}/reveal-all`, body, options)).data;
+export const exportActiveDeliveryCodes = (body, options, warehouseId) =>
+  axiosInstance.post(`${deliveryCodePath(warehouseId)}/export`, body, { ...options, responseType: "blob", timeout: 90_000 });
 export const extendOrderDueDate = async (orderId, body) => (await axiosInstance.put(`/agent/orders/${encodeURIComponent(orderId)}/due-date`, body)).data;
 export const getDispatchMappings = async (options) => (await get("/admin/dispatch-mappings", options)).data;
 export const saveDispatchMapping = async (body) => (await axiosInstance.put("/admin/dispatch-mappings", body)).data;
@@ -91,6 +104,10 @@ export const rejectAgent = (agentId, reason) => {
 
 // Admin-only lifecycle/assignment operations. Mutations require an explicit UI confirmation.
 export const getManagedStores = async (params, options) => (await get("/admin/store-management", { ...options, params })).data;
+export const getOfficeStores = async (params, options) => (await get("/admin/stores", { ...options, params })).data;
+export const getOfficeStoreOptions = async (options) => (await get("/admin/stores/options", options)).data;
+export const updateOfficeStore = async (id, body) =>
+  (await axiosInstance.patch(`/admin/stores/${encodeURIComponent(id)}`, body)).data;
 export const previewStoreTransfer = async (body) => (await axiosInstance.post("/admin/store-transfers/preview", body)).data;
 export const transferStores = async (body) => (await axiosInstance.post("/admin/store-transfers", body)).data;
 export const previewStoreRemoval = async (consumerId) => (await get(`/admin/store-management/${encodeURIComponent(consumerId)}/removal-preview`)).data;
@@ -223,6 +240,14 @@ export const getAllProducts = async (options) => {
   const response = await get("/products/all", options);
   return response.data;
 };
+
+export const getProductCategories = async (options) => (await get("/products/categories", options)).data.categories;
+export const getCataloguePreview = async (options) => (await get("/products/catalogue-preview", options)).data;
+export const previewPacketToChain = async (id, input) =>
+  (await axiosInstance.post(`/products/${encodeURIComponent(id)}/packet-to-chain/preview`, input)).data;
+export const convertPacketToChain = async (id, input) =>
+  (await axiosInstance.post(`/products/${encodeURIComponent(id)}/packet-to-chain`, input)).data;
+export const addProductCategory = async (name) => (await axiosInstance.post("/products/categories", { name })).data.category;
 
 // UPDATE PRODUCT (multipart)
 export const updateProduct = async (productId, formData) => {
@@ -985,8 +1010,9 @@ export const getSalesTargetChanges = async (agentId) => {
    ===================================================================== */
 
 /** { from, to, agentId, productId, groupBy } — dates as YYYY-MM-DD. */
-export const getProductSales = async (params, options) => {
-  const response = await get("/admin/analytics/product-sales", {
+export const getProductSales = async (params, options, warehouseId) => {
+  const path = warehouseId ? `/api/warehouses/${encodeURIComponent(warehouseId)}/product-sales` : "/admin/analytics/product-sales";
+  const response = await get(path, {
     ...options,
     params,
   });

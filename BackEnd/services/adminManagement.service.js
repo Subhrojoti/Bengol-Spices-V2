@@ -18,6 +18,8 @@ import { mediaAssetOf, processMediaCleanup, getMediaCleanup } from "./mediaClean
 import { assignmentFilter, managerOf } from "./storeAccess.service.js";
 import { agentMaySignIn } from "../utils/agentAccess.js";
 import { withStoreLocks } from "./storeOperation.service.js";
+import { storeDirectoryFilter } from "./storeDirectory.service.js";
+import { storeCoverage } from "./storeCoverage.service.js";
 
 export const refuse = (message, status = 400) => { throw Object.assign(new Error(message), { status }); };
 export const hash = (value) => crypto.createHash("sha256").update(JSON.stringify(value)).digest("hex");
@@ -64,23 +66,32 @@ export const readConfirmation = (token) => {
 };
 
 export const previewTransfer = async (body, session = null) => {
-  const sourceAgentId = text(body.sourceAgentId, "Source agent ID");
+  const sourceAgentId = body.sourceAgentId == null ? null : text(body.sourceAgentId, "Source agent ID");
   const destinationAgentId = text(body.destinationAgentId, "Destination agent ID");
   if (sourceAgentId === destinationAgentId) refuse("Choose a different destination agent");
-  const source = await q(Agent.findOne({ agentId: sourceAgentId }).select("agentId name"), session).lean();
+  const source = sourceAgentId ? await q(Agent.findOne({ agentId: sourceAgentId }).select("agentId name"), session).lean() : null;
   const destination = await q(Agent.findOne({ agentId: destinationAgentId }).select("agentId name status accessStatus"), session).lean();
-  if (!source || !agentMaySignIn(destination)) refuse("Source must exist and destination must be an approved, active agent", 409);
+  if ((sourceAgentId && !source) || !agentMaySignIn(destination)) refuse("Source must exist and destination must be an approved, active agent", 409);
   const all = body.all === true;
   const ids = body.consumerIds;
   if (!all && (!Array.isArray(ids) || !ids.length || ids.length > 1000 || ids.some((id) => typeof id !== "string"))) refuse("Choose 1 to 1000 stores, or all eligible stores");
-  const stores = await q(Store.find({ ...assignmentFilter(sourceAgentId), status: "ACTIVE", ...(!all && { consumerId: { $in: ids } }) })
+  if (all && !sourceAgentId && (!body.filters || typeof body.filters !== "object" || Array.isArray(body.filters))) {
+    refuse("Supply the current store filters to transfer all matching stores.");
+  }
+  const scope = sourceAgentId ? { ...assignmentFilter(sourceAgentId), status: "ACTIVE" }
+    : all ? await storeDirectoryFilter(body.filters, session) : {};
+  const stores = await q(Store.find({ ...scope, $nor: [assignmentFilter(destinationAgentId)], ...(!all && { consumerId: { $in: ids } }) })
     .sort({ consumerId: 1 }).limit(1001), session).lean();
-  if (!stores.length) refuse("No eligible stores remain with this agent", 409);
+  if (!stores.length) refuse("No matching stores need to be transferred to this agent.", 409);
   if (stores.length > 1000) refuse("Transfer at most 1000 stores at a time. Select a batch.");
   if (!all && stores.length !== new Set(ids).size) refuse("A selected store is unavailable or has changed assignment", 409);
+  const uncovered = await storeCoverage(destinationAgentId, stores, session, Boolean(session));
+  if (uncovered.length) refuse(`Destination agent does not cover ${uncovered.length} store(s), including ${uncovered.slice(0, 4).map(store => store.consumerId).join(", ")}. Review Assign Location or choose another agent.`, 409);
   const counts = await relatedCounts(stores, session);
-  const payload = { kind: "TRANSFER", sourceAgentId, destinationAgentId, consumerIds: stores.map((s) => s.consumerId), stamp: hash(stamp(stores)), counts };
-  return { source, destination, count: stores.length, counts, stores: stores.map((s) => ({ consumerId: s.consumerId, storeName: s.storeName, registeredBy: s.registeredBy })), confirmationToken: confirmation(payload), payload };
+  const payload = { kind: "TRANSFER", sourceAgentId, destinationAgentId, consumerIds: stores.map(s => s.consumerId),
+    stamp: hash([stamp(stores), stores.map(s => [s.address?.state, s.address?.pincode, s.detailsVersion || 0])]), counts };
+  return { source, destination, count: stores.length, counts, stores: stores.map(s => ({ consumerId: s.consumerId,
+    storeName: s.storeName, registeredBy: s.registeredBy, currentAgentId: managerOf(s) })), confirmationToken: confirmation(payload), payload };
 };
 
 export const previewRemoval = async (consumerId, session = null) => {
@@ -150,9 +161,13 @@ export const transferStores = async (body, actor) => {
       // Conflicts with a concurrent access-status change on the destination.
       const destination = await Agent.updateOne({ agentId: signed.destinationAgentId, status: "APPROVED", accessStatus: { $in: [null, "ACTIVE"] } }, { $inc: { managementVersion: 1 } }, { session });
       if (destination.matchedCount !== 1) refuse("Destination agent is no longer active", 409);
-      const changed = await Store.updateMany({ consumerId: { $in: signed.consumerIds }, ...assignmentFilter(signed.sourceAgentId), status: "ACTIVE" }, { $set: { currentAgentId: signed.destinationAgentId }, $inc: { ownershipVersion: 1 } }, { session });
+      const changed = await Store.updateMany({ consumerId: { $in: signed.consumerIds },
+        ...(signed.sourceAgentId && { ...assignmentFilter(signed.sourceAgentId), status: "ACTIVE" }),
+      }, { $set: { currentAgentId: signed.destinationAgentId }, $inc: { ownershipVersion: 1 } }, { session });
       if (changed.modifiedCount !== signed.consumerIds.length) refuse("Assignment changed. Nothing was transferred.", 409);
-      return { sourceAgentId: signed.sourceAgentId, destinationAgentId: signed.destinationAgentId, consumerIds: signed.consumerIds, details: { preserved: signed.counts }, result: { success: true, count: changed.modifiedCount, message: "Stores transferred. Historical transaction attribution is unchanged." } };
+      return { sourceAgentId: signed.sourceAgentId, destinationAgentId: signed.destinationAgentId, consumerIds: signed.consumerIds,
+        details: { previousAssignments: fresh.stores.map(({ consumerId, currentAgentId }) => ({ consumerId, currentAgentId })), preserved: signed.counts },
+        result: { success: true, count: changed.modifiedCount, message: "Stores transferred. Historical transaction attribution is unchanged." } };
     } }));
 };
 

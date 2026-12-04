@@ -26,6 +26,7 @@ import Payment from "../models/Payment.js";
 import { paymentsNeedingAttention } from "./payment.service.js";
 import { LATE_AFTER_DAYS } from "./cashVerification.service.js";
 import { deliveryAlertCounts } from "./deliveryTrail.service.js";
+import { mainOrderLink, warehouseFilter } from "./warehouseAccess.service.js";
 
 // An order that has not moved for this long while out for delivery
 const STALLED_AFTER_MS = 3 * 24 * 60 * 60 * 1000;
@@ -36,12 +37,14 @@ const LOW_STOCK = 10;
 const roundRupees = (value) => Math.round(Number(value || 0) * 100) / 100;
 
 const IN_TRANSIT = ["ASSIGNED", "SHIPPED", "OUT_FOR_DELIVERY"];
+const main = warehouseFilter(null);
 
 /* count + the oldest date, for records matching a filter */
-const countAndOldest = async (Model, filter, dateField = "createdAt") => {
+const countAndOldest = async (Model, filter, linkedOrder = []) => {
   const [row] = await Model.aggregate([
     { $match: filter },
-    { $group: { _id: null, count: { $sum: 1 }, oldest: { $min: `$${dateField}` } } },
+    ...linkedOrder,
+    { $group: { _id: null, count: { $sum: 1 }, oldest: { $min: "$createdAt" } } },
   ]);
 
   return { count: row?.count || 0, oldest: row?.oldest || null };
@@ -51,13 +54,13 @@ const sections = {
   /* Placed by an agent, not yet confirmed by the office */
   ordersToConfirm: {
     permissions: ["canGetAllOrders", "canConfirmOrders"],
-    load: () => countAndOldest(Order, { status: "PLACED" }),
+    load: () => countAndOldest(Order, { ...main, status: "PLACED" }),
   },
 
   /* Confirmed, with no delivery partner yet */
   ordersToAssign: {
     permissions: ["canGetAllOrders", "canAssignDelivery"],
-    load: () => countAndOldest(Order, { status: "CONFIRMED" }),
+    load: () => countAndOldest(Order, { ...main, status: "CONFIRMED" }),
   },
 
   /* With a delivery partner, and no movement for three days */
@@ -65,7 +68,7 @@ const sections = {
     permissions: ["canGetAllOrders", "canAssignDelivery"],
     load: async () => {
       const [row] = await Order.aggregate([
-        { $match: { status: { $in: IN_TRANSIT } } },
+        { $match: { ...main, status: { $in: IN_TRANSIT } } },
         { $project: { lastMove: { $max: "$statusHistory.changedAt" } } },
         { $match: { lastMove: { $lt: new Date(Date.now() - STALLED_AFTER_MS) } } },
         { $group: { _id: null, count: { $sum: 1 }, oldest: { $min: "$lastMove" } } },
@@ -102,6 +105,7 @@ const sections = {
       const [row] = await Order.aggregate([
         {
           $match: {
+            ...main,
             status: { $ne: "CANCELLED" },
             dueAmount: { $gt: 0 },
             dueDate: { $lt: new Date() },
@@ -131,6 +135,7 @@ const sections = {
     load: async () => {
       const [row] = await GatewayPayment.aggregate([
         { $match: paymentsNeedingAttention() },
+        ...mainOrderLink({ retainUnlinked: true }),
         {
           $group: {
             _id: null,
@@ -159,6 +164,7 @@ const sections = {
 
       const [row] = await Payment.aggregate([
         { $match: { "verification.status": "PENDING" } },
+        ...mainOrderLink(),
         {
           $group: {
             _id: null,
@@ -183,7 +189,7 @@ const sections = {
   /* A return an agent raised, with nobody sent to collect it */
   returnsToAssign: {
     permissions: ["canAssignReturn"],
-    load: () => countAndOldest(Return, { status: "INITIATED" }),
+    load: () => countAndOldest(Return, { status: "INITIATED" }, mainOrderLink()),
   },
 
   /* People who applied to be agents and have had no answer */

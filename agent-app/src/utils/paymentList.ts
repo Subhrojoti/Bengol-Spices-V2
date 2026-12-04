@@ -1,23 +1,23 @@
-import type { Order } from "@/types/api";
+import type { OrderListEntry } from "@/types/api";
 
 export interface PaymentStoreGroup {
   consumerId: string; storeName: string; ownerName: string; city: string;
-  state: string; imageUrl?: string; orders: Order[];
+  state: string; imageUrl?: string; orders: OrderListEntry[];
 }
 export type PaymentListRow =
   | { kind: "store"; key: string; group: PaymentStoreGroup; expanded: boolean }
-  | { kind: "order"; key: string; order: Order; last: boolean };
+  | { kind: "order"; key: string; order: OrderListEntry; last: boolean };
 
-export function paymentBuckets(dueOrders: Order[], allOrders: Order[], now: number) {
-  const due: Order[] = [], overdue: Order[] = [];
+export function paymentBuckets(dueOrders: OrderListEntry[], now: number) {
+  const due: OrderListEntry[] = [], overdue: OrderListEntry[] = [];
   for (const order of dueOrders) {
     const deadline = order.dueDate ? new Date(order.dueDate).getTime() : NaN;
     (Number.isFinite(deadline) && deadline < now ? overdue : due).push(order);
   }
-  return { due, overdue, completed: allOrders.filter(order => order.dueAmount === 0 && order.status !== "CANCELLED") };
+  return { due, overdue };
 }
 
-export function groupPaymentStores(orders: Order[], images: Map<string, string>): PaymentStoreGroup[] {
+export function groupPaymentStores(orders: OrderListEntry[], images: Map<string, string>): PaymentStoreGroup[] {
   const groups = new Map<string, PaymentStoreGroup>();
   for (const order of orders) {
     const group = groups.get(order.consumerId);

@@ -4,6 +4,7 @@ import Agent from "../models/Agent.js";
 import Invoice from "../models/Invoice.js";
 import DeliveryPartner from "../models/DeliveryPartner.js";
 import { orderDateFilter, orderDateOf } from "../utils/orderReportDates.js";
+import { warehouseFilter } from "./warehouseAccess.service.js";
 
 export const ORDER_STATUSES = ["PLACED", "CONFIRMED", "ASSIGNED", "SHIPPED", "OUT_FOR_DELIVERY", "DELIVERED", "CANCELLED"];
 export const ACTIVE_ORDER_STATUSES = ORDER_STATUSES.filter(status => !["DELIVERED", "CANCELLED"].includes(status));
@@ -22,19 +23,19 @@ const integer = (query, key, fallback, max) => {
   return Number(value);
 };
 
-export const workspaceFilter = async (query) => {
+export const workspaceFilter = async (query, warehouseId = null) => {
   const search = string(query, "q"), agentId = string(query, "agentId"), consumerId = string(query, "consumerId");
   const from = string(query, "from", 10), to = string(query, "to", 10), status = string(query, "status", 24) || "ALL";
   const dateBasis = string(query, "dateBasis", 12) || "PLACED";
   const dateMatch = orderDateFilter({ dateBasis, from, to });
   if (!["ALL", "IN_TRANSIT", ...ORDER_STATUSES].includes(status)) bad("Invalid order status");
-  const filter = { ...(agentId && { agentId }), ...(consumerId && { consumerId }),
+  const filter = { ...warehouseFilter(warehouseId), ...(agentId && { agentId }), ...(consumerId && { consumerId }),
     ...(Object.keys(dateMatch).length && { $and: [dateMatch] }) };
   if (search) {
     const re = literal(search);
     const [agents, stores] = await Promise.all([
       Agent.find({ name: re }).select("agentId").lean(),
-      Store.find({ $or: [{ storeName: re }, { ownerName: re }, { phone: re }] }).select("consumerId").lean(),
+      warehouseId ? [] : Store.find({ $or: [{ storeName: re }, { ownerName: re }, { phone: re }] }).select("consumerId").lean(),
     ]);
     filter.$or = ["orderId", "consumerId", "agentId", "deliveryAddress.storeName", "deliveryAddress.ownerName", "deliveryAddress.phone", "deliveryAddress.city", "deliveryAddress.state"].map(key => ({ [key]: re }));
     if (agents.length) filter.$or.push({ agentId: { $in: agents.map(a => a.agentId) } });
@@ -44,18 +45,18 @@ export const workspaceFilter = async (query) => {
   return { filter, statusMatch, dateBasis, page: integer(query, "page", 1, 1000000), pageSize: integer(query, "pageSize", 25, 50) };
 };
 
-const labelsFor = async (rows) => {
+const labelsFor = async (rows, warehouseId) => {
   const [agents, stores] = await Promise.all([
     Agent.find({ agentId: { $in: rows.map(o => o.agentId) } }).select("agentId name").lean(),
-    Store.find({ consumerId: { $in: rows.map(o => o.consumerId) } }).select("consumerId storeName image.url phone address").lean(),
+    warehouseId ? [] : Store.find({ consumerId: { $in: rows.map(o => o.consumerId) } }).select("consumerId storeName image.url phone address").lean(),
   ]);
   const agentMap = new Map(agents.map(a => [a.agentId, a.name])), storeMap = new Map(stores.map(s => [s.consumerId, s]));
   return rows.map(o => ({ ...o, agentName: agentMap.get(o.agentId) || o.agentId, storeName: storeMap.get(o.consumerId)?.storeName || o.deliveryAddress?.storeName || o.consumerId,
     storeImage: storeMap.get(o.consumerId)?.image?.url || "" }));
 };
 
-export const listWorkspaceOrders = async (query, { activeOnly = false } = {}) => {
-  const { filter, statusMatch, dateBasis, page: wanted, pageSize } = await workspaceFilter(query);
+export const listWorkspaceOrders = async (query, { activeOnly = false, warehouseId = null } = {}) => {
+  const { filter, statusMatch, dateBasis, page: wanted, pageSize } = await workspaceFilter(query, warehouseId);
   // Server-controlled scope: a supplied status cannot override active-only reads.
   if (activeOnly) filter.$and = [...(filter.$and || []), { status: { $in: ACTIVE_ORDER_STATUSES } }];
   // Facets share the same filtered read. Status counts retain the other filters
@@ -65,21 +66,21 @@ export const listWorkspaceOrders = async (query, { activeOnly = false } = {}) =>
     total: [{ $match: statusMatch }, { $count: "count" }],
   } }]);
   const total = result.total[0]?.count || 0, pages = Math.max(1, Math.ceil(total / pageSize)), page = Math.min(wanted, pages);
-  const rows = await Order.find({ ...filter, ...statusMatch }).select("orderId consumerId agentId status totalAmount paidAmount dueAmount createdAt deliveryAddress.storeName statusHistory delivery.deliveredAt")
+  const rows = await Order.find({ ...filter, ...statusMatch }).select("orderId consumerId agentId status revision totalAmount paidAmount dueAmount createdAt deliveryAddress.storeName statusHistory delivery.deliveredAt")
     .sort({ createdAt: -1, _id: -1 }).skip((page - 1) * pageSize).limit(pageSize).lean();
   const counts = { ALL: 0, ...Object.fromEntries(ORDER_STATUSES.map(s => [s, 0])) };
   for (const row of result.statuses) { counts[row._id] = row.count; counts.ALL += row.count; }
   counts.IN_TRANSIT = transit.reduce((sum, key) => sum + counts[key], 0);
   const displayed = rows.map(row => { const { statusHistory, delivery, ...compact } = row; return { ...compact, reportDate: orderDateOf({ ...compact, statusHistory, delivery }, dateBasis) }; });
-  return { success: true, orders: await labelsFor(displayed), dateBasis, total, page, pageSize, pages, counts };
+  return { success: true, orders: await labelsFor(displayed, warehouseId), dateBasis, total, page, pageSize, pages, counts };
 };
 
-export const workspaceOrder = async (orderId) => {
+export const workspaceOrder = async (orderId, warehouseId = null) => {
   if (typeof orderId !== "string" || orderId.length > 100) bad("Invalid order ID");
-  const order = await Order.findOne({ orderId }).lean();
+  const order = await Order.findOne({ orderId, ...warehouseFilter(warehouseId) }).lean();
   if (!order) throw Object.assign(new Error("Order not found"), { status: 404 });
   const [invoice, labelled, partner] = await Promise.all([
-    Invoice.findOne({ orderId }).select("invoiceNumber").lean(), labelsFor([order]),
+    Invoice.findOne({ orderId }).select("invoiceNumber").lean(), labelsFor([order], warehouseId),
     order.delivery?.partnerId ? DeliveryPartner.findById(order.delivery.partnerId).select("name").lean() : null,
   ]);
   return { success: true, order: { ...labelled[0], invoiceNumber: invoice?.invoiceNumber || null, partnerName: partner?.name || "" } };
@@ -110,8 +111,8 @@ export const csvColumns = ["Order ID", "Placed on (IST)", "Status", "Store ID", 
 export const orderCsvLine = (o, invoiceNumber) => [o.orderId, stamp(o.createdAt), o.status, o.consumerId, o.deliveryAddress?.storeName, o.deliveryAddress?.ownerName, o.deliveryAddress?.phone, o.agentId,
   (o.products || []).map(p => `${p.name} x ${p.quantity} ${p.uom || "units"}`).join("; "), Number(o.totalAmount || 0), Number(o.paidAmount || 0), o.status === "CANCELLED" ? 0 : Number(o.dueAmount || 0), o.paymentMode, o.paymentStatus, stamp(o.dueDate), invoiceNumber, o.cancellation?.reason, stamp(orderDateOf(o, "CONFIRMED")), stamp(orderDateOf(o, "DELIVERED"))].map(cell).join(",") + "\r\n";
 export const csvHeader = () => "\uFEFF" + csvColumns.map(cell).join(",") + "\r\n";
-export const exportWorkspaceOrders = async (query, write, stopped) => {
-  const { filter, statusMatch } = await workspaceFilter(query);
+export const exportWorkspaceOrders = async (query, write, stopped, warehouseId = null) => {
+  const { filter, statusMatch } = await workspaceFilter(query, warehouseId);
   // Bound memory and transfer all matching rows, not just the visible page.
   const cursor = Order.find({ ...filter, ...statusMatch }).sort({ createdAt: -1, _id: -1 }).lean().cursor({ batchSize: 100 });
   let batch = [];

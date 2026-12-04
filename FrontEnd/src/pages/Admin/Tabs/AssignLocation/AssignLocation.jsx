@@ -331,7 +331,8 @@ export default function AssignLocation() {
     () =>
       Object.entries(prices)
         .map(([productId, row]) => {
-          const entry = { productId };
+          const product = catalog.find(item => String(item._id) === productId);
+          const entry = { productId, uom: product?.uom, packetsPerChain: product?.packetsPerChain };
           let any = false;
           TIERS.forEach(([field]) => {
             const text = String(row[field] ?? "").trim();
@@ -343,7 +344,7 @@ export default function AssignLocation() {
           return any ? entry : null;
         })
         .filter(Boolean),
-    [prices],
+    [catalog, prices],
   );
 
   const invalidPrice = useMemo(
@@ -396,6 +397,7 @@ export default function AssignLocation() {
         state,
         city,
         priceOverrides,
+        previousLocationUpdatedAt: existing?.updatedAt ?? null,
       });
 
       toast.success(

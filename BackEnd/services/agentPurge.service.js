@@ -135,7 +135,11 @@ export const purgeAgent = async (agentId, body, actor) => {
       const plan = await purgePlan(agentId, session);
       if (plan.conflicts.length) refuse(plan.conflicts.join(" "), 409);
       if (plan.fingerprint !== signed.fingerprint) refuse("Agent data changed. Review a fresh deletion preview.", 409);
-      if (body.restoreStock) for (const item of plan.stock) await Product.updateOne({ _id: item.productId }, { $inc: { stock: item.quantity } }, { session });
+      if (body.restoreStock) {
+        const converted = await Product.exists({ _id: { $in: plan.stock.map(item => item.productId) }, packetToChainConvertedAt: { $exists: true } }).session(session);
+        if (converted) refuse("This cleanup includes a product converted from Packet to Chain. Review the returned goods and adjust stock separately in chains.", 409);
+        for (const item of plan.stock) await Product.updateOne({ _id: item.productId }, { $inc: { stock: item.quantity } }, { session });
+      }
       // Shared targets must never become global by accidentally emptying their list.
       if (plan.sharedTargets.length) await Target.updateMany({ _id: { $in: ids(plan.sharedTargets) } }, { $pull: { assignedAgentIds: agentId } }, { session });
       if (plan.assets.length) await MediaDeletionJob.create(plan.assets.map((asset) => ({ ...asset, batchId: body.requestId })), { session, ordered: true });

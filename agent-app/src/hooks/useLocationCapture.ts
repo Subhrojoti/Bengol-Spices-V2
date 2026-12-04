@@ -20,13 +20,12 @@ export type LocationCaptureResult =
   | { ok: false; reason: "permission" | "unavailable" | "mocked" | "timeout" }
   | { ok: false; reason: "imprecise"; accuracy: number };
 
-const wait = (ms: number) => new Promise<null>((resolve) => setTimeout(() => resolve(null), ms));
-
 export function useLocationCapture() {
   const [capturing, setCapturing] = useState(false);
 
   const captureLocation = async (): Promise<LocationCaptureResult> => {
     setCapturing(true);
+    let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       const { status } = await Location.requestForegroundPermissionsAsync();
       if (status !== "granted") return { ok: false, reason: "permission" };
@@ -34,7 +33,7 @@ export function useLocationCapture() {
       const startedAt = Date.now();
       const position = await Promise.race([
         Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Highest }),
-        wait(TIMEOUT_MS),
+        new Promise<null>(resolve => { timer = setTimeout(() => resolve(null), TIMEOUT_MS); }),
       ]);
       if (!position) return { ok: false, reason: "timeout" };
 
@@ -54,6 +53,7 @@ export function useLocationCapture() {
       // rejection went unhandled.
       return { ok: false, reason: "unavailable" };
     } finally {
+      clearTimeout(timer);
       setCapturing(false);
     }
   };

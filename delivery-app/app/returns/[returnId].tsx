@@ -41,9 +41,9 @@ function ReturnDetailScreen({ returnId }: { returnId: string }) {
   const router = useRouter();
   const mounted = useRef(true), running = useRef(false);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
-  const { data: returns, isLoading, isError, refetch, error } = useAssignedReturns();
+  const { data: returns, isLoading, isError, refetch, error } = useAssignedReturns(returnId);
   const updateStatus = useUpdateReturnStatus();
-  const { refetch: refetchHistory } = useDeliveryHistory();
+  const { refetch: refetchHistory } = useDeliveryHistory(false, { returnId });
   const { pulling, onPull } = usePullToRefresh(refetch);
 
   /* Did the step go through after all? On a weak signal the phone can send

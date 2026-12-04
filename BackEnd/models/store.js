@@ -35,6 +35,7 @@ const storeSchema = new mongoose.Schema(
     },
     gstNumber: { type: String, trim: true, uppercase: true },
     detailsVersion: { type: Number, default: 0 },
+    storeTypeVersion: { type: Number, default: 0 },
 
     // ✅ STRUCTURED ADDRESS (NEW)
     address: {

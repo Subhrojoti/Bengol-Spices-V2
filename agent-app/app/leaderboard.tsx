@@ -53,8 +53,8 @@ export default function LeaderboardScreen() {
   const { pulling, onPull } = usePullToRefresh(refetch);
   const { data: agent } = useProfile();
 
-  const entries = data?.data ?? [];
-  const rest = entries.slice(3);
+  const entries = (data?.data ?? []).filter(entry => metric === "SALES" || entry.earnedAmount > 0);
+  const rest = metric === "SALES" ? entries.slice(3) : entries;
   const maxEarned = entries[0] ? metricValue(entries[0], metric) : 0;
   const myIndex = agent ? entries.findIndex((e) => e.agentId === agent.agentId) : -1;
   const me = data?.myStanding ?? (myIndex >= 0 ? entries[myIndex] : undefined);
@@ -68,14 +68,14 @@ export default function LeaderboardScreen() {
         <Text className="mt-2 font-sans text-xs text-ink-500">
           {metric === "SALES" ? "Non-cancelled order value, including unpaid orders, placed in the last 30 days." : "Incentives credited to the wallet in the last 30 days. Payouts do not reduce earnings."}
         </Text>
-        <Text className="mt-1 font-sans text-xs text-ink-500">Equal totals are ordered by Agent ID. Pull down to refresh; recent activity may take a short time to appear.</Text>
+        <Text className="mt-1 font-sans text-xs text-ink-500">{metric === "INCENTIVE" ? "Positive earnings qualify for ranking. Equal amounts share a rank (1, 1, 3)." : "Equal totals are ordered by Agent ID."} Pull down to refresh.</Text>
       </View>
 
       {isLoading ? (
         <LoadingState message="Loading leaderboard…" />
       ) : isError ? (
         <ErrorState message={getErrorMessage(error, "Couldn't load the leaderboard.")} onRetry={refetch} />
-      ) : entries.length === 0 ? (
+      ) : metric === "SALES" && entries.length === 0 ? (
         <EmptyState icon={<Trophy size={24} color={colors.ink[500]} />} title="No rankings yet" subtitle="No eligible agents are available for this period." />
       ) : (
         <FlatList
@@ -87,7 +87,7 @@ export default function LeaderboardScreen() {
           onRefresh={onPull}
           ListHeaderComponent={
             <View className="mb-1">
-              <HeroCard contentStyle={{ paddingHorizontal: 14, paddingTop: 22, paddingBottom: 0 }}>
+              {metric === "SALES" ? <HeroCard contentStyle={{ paddingHorizontal: 14, paddingTop: 22, paddingBottom: 0 }}>
                 <View className="items-center">
                   <View className="flex-row items-center gap-1.5">
                     <Sparkles size={12} color={colors.gold.DEFAULT} />
@@ -96,16 +96,16 @@ export default function LeaderboardScreen() {
                   <Text className="mt-1 font-display-bold text-xl text-white">Hall of Fame</Text>
                 </View>
                 <Podium entries={entries} myAgentId={agent?.agentId} metric={metric} />
-              </HeroCard>
+              </HeroCard> : <Card><Text className="font-display-bold text-lg text-ink">Incentives earned</Text><Text className="mt-1 font-sans text-sm text-ink-500">{entries.length ? "Ranked by positive wallet credits in the last 30 days. Equal earnings share the same position." : "No agents have earned incentives in the last 30 days yet. Rankings will appear after incentives are credited."}</Text></Card>}
 
-              <StandingCard me={me} rank={me?.rank ?? myIndex + 1} total={data?.totalAgents} nextAbove={nextAbove ?? undefined} metric={metric} />
+              <StandingCard me={me} rank={me?.rank ?? 0} total={metric === "INCENTIVE" ? data?.rankedAgents : data?.totalAgents} nextAbove={nextAbove ?? undefined} metric={metric} />
 
               {rest.length > 0 ? (
                 <SectionHeader title="Top rankings" subtitle={metric === "SALES" ? "Ranked by product sales" : "Ranked by incentives earned"} right={<Pill label={`Top ${entries.length}`} />} />
               ) : null}
             </View>
           }
-          renderItem={({ item, index }) => <RankRow entry={item} rank={index + 4} isMe={item.agentId === agent?.agentId} maxEarned={maxEarned} metric={metric} />}
+          renderItem={({ item, index }) => <RankRow entry={item} rank={metric === "INCENTIVE" ? item.rank ?? index + 1 : index + 4} isMe={item.agentId === agent?.agentId} maxEarned={maxEarned} metric={metric} />}
         />
       )}
     </SafeAreaView>
@@ -183,6 +183,9 @@ function PodiumColumn({ entry, rank, isMe, metric }: { entry: LeaderboardEntry; 
 }
 
 function StandingCard({ me, rank, total, nextAbove, metric }: { me?: LeaderboardEntry; rank: number; total?: number; nextAbove?: LeaderboardEntry; metric: LeaderboardMetric }) {
+  if (me && metric === "INCENTIVE" && me.earnedAmount <= 0) {
+    return <Card className="mt-4"><Eyebrow>Your standing</Eyebrow><Text className="mt-1 font-display-bold text-lg text-ink">Not ranked yet</Text><Text className="mt-1 font-sans text-sm text-ink-500">No incentives earned this period. Complete eligible targets to earn incentives; your rank will appear after the credit reaches your wallet.</Text></Card>;
+  }
   if (!me) {
     return (
       <Card className="mt-4 flex-row items-center gap-3">
@@ -214,7 +217,7 @@ function StandingCard({ me, rank, total, nextAbove, metric }: { me?: Leaderboard
         <View className="flex-1">
           <Eyebrow>Your standing</Eyebrow>
           <Text className="mt-0.5 font-display-bold text-lg text-ink">
-            {ordinal(rank)}{total !== undefined ? ` of ${total}` : ""}
+            {me.tied ? `Joint #${rank}` : ordinal(rank)}{total !== undefined ? ` of ${total}` : ""}
           </Text>
           <Text className="font-sans text-xs text-ink-500" numberOfLines={1}>
             {formatCurrency(metricValue(me, metric))} {metric === "SALES" ? "sales" : "earned"} · {me.ordersDelivered} orders · {me.completedTargets} targets
@@ -225,7 +228,7 @@ function StandingCard({ me, rank, total, nextAbove, metric }: { me?: Leaderboard
           {rank === 1 ? (
             <>
               <Crown size={20} color={colors.gold.DEFAULT} />
-              <Text className="mt-1 font-sans-bold text-[11px] text-saffron-700">On top</Text>
+              <Text className="mt-1 font-sans-bold text-[11px] text-saffron-700">{me.tied ? "Joint lead" : "On top"}</Text>
             </>
           ) : gap > 0 ? (
             <>
@@ -233,7 +236,7 @@ function StandingCard({ me, rank, total, nextAbove, metric }: { me?: Leaderboard
                 <ChevronUp size={14} color={colors.cardamom[700]} />
                 <Text className="font-sans-bold text-sm text-cardamom-700">{formatCurrency(gap)}</Text>
               </View>
-              <Text className="font-sans text-[10px] text-ink-500">to reach #{rank - 1}</Text>
+              <Text className="font-sans text-[10px] text-ink-500">to reach #{nextAbove?.rank ?? rank - 1}</Text>
             </>
           ) : (
             <Text className="font-sans-bold text-[11px] text-saffron-700">Tied with #{rank - 1}</Text>
@@ -252,7 +255,7 @@ function RankRow({ entry, rank, isMe, maxEarned, metric }: { entry: LeaderboardE
     <View className={`overflow-hidden rounded-2xl border bg-white ${isMe ? "border-saffron-400" : "border-sand"}`} style={styles.cardShadow}>
       <View className="flex-row items-center gap-3 p-3.5">
         <View className="h-9 w-9 items-center justify-center rounded-full bg-cream-100">
-          <Text className="font-sans-bold text-xs text-ink-700">{rank}</Text>
+          <Text accessibilityLabel={metric === "INCENTIVE" && entry.tied ? `Joint rank ${rank}` : `Rank ${rank}`} className="font-sans-bold text-xs text-ink-700">{metric === "INCENTIVE" && entry.tied ? `=${rank}` : rank}</Text>
         </View>
         <Avatar uri={entry.profileImage} name={entry.name} size={42} />
         <View className="flex-1">

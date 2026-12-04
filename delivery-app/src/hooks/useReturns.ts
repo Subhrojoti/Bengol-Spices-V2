@@ -3,11 +3,11 @@ import { returnApi } from "@/api/return.api";
 import type { ReturnStatus } from "@/types/api";
 import { useIsFocused } from "expo-router";
 
-export function useAssignedReturns() {
+export function useAssignedReturns(returnId?: string) {
   const focused = useIsFocused();
   return useQuery({
-    queryKey: ["returns", "assigned"],
-    queryFn: ({ signal }) => returnApi.getAssignedReturns(signal),
+    queryKey: returnId ? ["returns", "assigned", returnId] : ["returns", "assigned"],
+    queryFn: ({ signal }) => returnApi.getAssignedReturns(signal, returnId),
     enabled: focused,
     // Once a minute while the app is open, as the delivery list is (it was every 20 seconds)
     refetchInterval: 60 * 1000,

@@ -15,7 +15,7 @@ import { orderMonthKey, orderMonthLabel, groupOrderHistory } from "@/utils/order
 import { matchesPaymentFilter, paymentStateOf, type PaymentFilter, type PaymentState } from "@/utils/paymentState";
 import { getErrorMessage } from "@/api/client";
 import { colors } from "@/theme/colors";
-import type { Order } from "@/types/api";
+import type { OrderListEntry } from "@/types/api";
 import { usePullToRefresh } from "@/hooks/usePullToRefresh";
 
 const STATUS_VARIANT: Record<string, "success" | "danger" | "warning" | "info"> = {
@@ -36,7 +36,7 @@ const FILTERS: { key: PaymentFilter; label: string }[] = [
 ];
 
 interface Row {
-  order: Order;
+  order: OrderListEntry;
   state: PaymentState;
   monthKey: string;
 }

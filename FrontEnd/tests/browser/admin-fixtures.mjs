@@ -77,6 +77,7 @@ export const fixtureResponse = (path, method = "GET") => {
   if (path === "/employee/all") return { success: true, employees };
   if (path === "/delivery-partner/all") return { success: true, data: partners, partners };
   if (path === "/products/all" || path === "/products/public/allProduct") return { success: true, products, data: products };
+  if (path === "/products/categories" && method === "GET") return { success: true, categories: ["Blended Spices", "Whole Spices", "Dry Fruits"] };
   if (path.startsWith("/products/single/")) return { success: true, product: products.find((p) => p._id === path.split("/").at(-1)) || products[0] };
   if (path === "/agent/store/locations") return { success: true, locations: [{ _id: id(14001), agentId: agents[1].agentId, state: "WEST BENGAL", city: "KOLKATA", pincodes: ["700001"], priceOverrides: [] }] };
   if (path.startsWith("/admin/analytics/product-sales")) return { success: true, from: "2026-10-01", to: "2026-10-26", data: { totals: { orderValue: 16000, collected: 8000, quantity: 160, productsSold: products.length }, products: products.map((p) => ({ productId: p._id, name: p.name, uom: p.uom, quantity: 2, orderValue: 200, collected: 100, outstanding: 100, orders: 1, share: 1.25, collectedShare: 1.25 })), trend: [{ period: "2026-10-25", orderValue: 16000, collected: 8000, quantity: 160 }], agents: [] } };

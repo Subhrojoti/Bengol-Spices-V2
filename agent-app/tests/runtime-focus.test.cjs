@@ -43,14 +43,37 @@ test('hidden order history stays cached without mutation refetches; returning fe
 test('all order reads forward the cancellation signal to HTTP without changing paths', async () => {
   const calls = [], signal = new AbortController().signal;
   const { orderApi } = load('../src/api/order.api.ts', {
-    './client': { api: { get: async (url, config) => { calls.push({ url, config }); return { data: { order: { orderId: 'O' }, data: [] } }; } } },
+    './client': { api: { get: async (url, config) => { calls.push({ url, config }); return { data: { order: { orderId: 'O/1', status: 'PLACED', products: [] }, data: [] } }; } } },
     './unwrap': { unwrapList: body => body.data },
   });
-  await orderApi.getMyOrders(signal); await orderApi.getDueOrders(signal);
+  await orderApi.getCompletedOrders(signal); await orderApi.getDueOrders(signal);
   await orderApi.getOrdersByStore('S/1', signal); await orderApi.getOrder('O/1', signal);
   assert.equal(calls.length, 4); assert(calls.every(call => call.config?.signal === signal));
   assert.equal(calls[2].url, '/agent/orders/store/S%2F1');
   assert.equal(calls[3].url, '/agent/orders/mine/O%2F1');
+});
+
+test('mobile order and notification views still accept original API response formats', async () => {
+  const baseOrder = { status: 'DELIVERED', dueAmount: 0, products: [{ name: 'Spice' }] };
+  const originalOrders = [
+    { ...baseOrder, orderId: 'PAID' },
+    { ...baseOrder, orderId: 'DUE', dueAmount: 40 },
+    { ...baseOrder, orderId: 'CANCELLED', status: 'CANCELLED' },
+  ];
+  const { orderApi } = load('../src/api/order.api.ts', {
+    './client': { api: { get: async () => ({ data: { orders: originalOrders } }) } },
+    './unwrap': { unwrapList: body => body.orders },
+  });
+  assert.deepEqual((await orderApi.getCompletedOrders()).map(order => order.orderId), ['PAID']);
+  const originalNotifications = [{ isRead: true }, { isRead: false }];
+  let response = originalNotifications;
+  const { notificationApi } = load('../src/api/notification.api.ts', {
+    './client': { api: { get: async () => ({ data: response }) } },
+    './unwrap': { unwrapList: rows => rows },
+  });
+  assert.equal(await notificationApi.getUnreadCount(), 1);
+  response = { unreadCount: 3 };
+  assert.equal(await notificationApi.getUnreadCount(), 3);
 });
 
 test('store, catalogue, overview, leaderboard, wallet and return reads defer hidden invalidation until focus', async () => {

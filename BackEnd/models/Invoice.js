@@ -18,6 +18,8 @@ const invoiceSchema = new mongoose.Schema(
       phone: String,
       address: String,
     },
+    // Only invoices issued with the phone row should render it on download.
+    showStorePhone: { type: Boolean, immutable: true },
 
     items: [
       {

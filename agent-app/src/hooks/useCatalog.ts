@@ -14,7 +14,7 @@ export function useCatalog(consumerId?: string, { enabled = true }: { enabled?: 
     queryFn: ({ signal }) => (consumerId ? productApi.getStoreCatalog(consumerId, signal) : productApi.getPublicCatalog(signal)),
     enabled: enabled && focused,
     gcTime: 60 * 1000,
-    // Prices may change rarely, but available stock changes with every order.
-    staleTime: 30 * 1000,
+    // Recheck availability when a store's product picker is opened again.
+    staleTime: consumerId ? 0 : 30 * 1000,
   });
 }

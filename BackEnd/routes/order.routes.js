@@ -1,4 +1,5 @@
 import { storeOperation } from "../services/storeOperation.service.js";
+import { requireMainOrderPlacementDuringWarehouseSetup } from "../middleware/warehouse.js";
 import express from "express";
 import {
   placeOrder,
@@ -143,6 +144,7 @@ router.post(
   "/razorpay/create-initial-payment",
   protect,
   isAgent,
+  requireMainOrderPlacementDuringWarehouseSetup,
   createOrderPayment,
 );
 router.post(
@@ -156,6 +158,7 @@ router.post(
   "/razorpay/create-initial-qr",
   protect,
   isAgent,
+  requireMainOrderPlacementDuringWarehouseSetup,
   createInitialPaymentQr,
 );
 router.post("/razorpay/create-due-qr", protect, isAgent, storeOperation(createDuePaymentQr));

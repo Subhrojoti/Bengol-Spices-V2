@@ -11,7 +11,7 @@ import { Card } from "@/components/ui/Card";
 import { Badge } from "@/components/ui/Badge";
 import { LoadingState, ErrorState } from "@/components/ui/States";
 import { useOrder } from "@/hooks/useOrders";
-import { useMyReturns } from "@/hooks/useReturns";
+import { useOrderReturn } from "@/hooks/useReturns";
 import { useInvoiceDownload } from "@/hooks/useInvoiceDownload";
 import { formatCurrency } from "@/utils/currency";
 import { formatQuantity } from "@/utils/uom";
@@ -49,14 +49,10 @@ export default function OrderDetailScreen() {
   // `placed` is "1" when this screen is opened straight after placing the order
   const { orderId, placed } = useLocalSearchParams<{ orderId: string; placed?: string }>();
   const router = useRouter();
-  /* The order is read on its own, not picked out of the agent's whole list
-     of orders: it opens at once from whatever list already holds it, an
-     order placed a moment ago is simply fetched, and nothing has to wait
-     for (or download) every other order. While this screen is the one being
-     looked at and the order is still on its way, it is kept up to date. */
+  // Full details come from the scoped order read, with live updates in transit.
   const focused = useIsFocused();
   const { data: order, isLoading, isError, refetch, error } = useOrder(orderId, { live: focused });
-  const { data: returns, refetch: refetchReturns } = useMyReturns();
+  const { data: existingReturn, refetch: refetchReturns } = useOrderReturn(orderId, !!order);
   const { downloadInvoice, downloading } = useInvoiceDownload();
 
   const [returnModalVisible, setReturnModalVisible] = useState(false);
@@ -66,7 +62,6 @@ export default function OrderDetailScreen() {
 
   const { pulling, onPull } = usePullToRefresh(refetch);
 
-  const existingReturn = returns?.find((r) => r.orderId === orderId);
   const canRequestReturn = order?.status === "DELIVERED";
 
   return (

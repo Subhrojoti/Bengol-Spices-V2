@@ -9,7 +9,7 @@ import { HeroCard, HeroDivider, HeroStat, Eyebrow, SectionHeader, Pill } from "@
 import { ProfileAvatar } from "@/components/ui/ProfileAvatar";
 import { LoadingState, ErrorState, EmptyState } from "@/components/ui/States";
 import { useIncentiveHistory, useIncentiveSummary } from "@/hooks/useIncentive";
-import { useNotifications } from "@/hooks/useNotifications";
+import { useUnreadNotifications } from "@/hooks/useNotifications";
 import { formatCurrency } from "@/utils/currency";
 import { formatDateTime } from "@/utils/date";
 import { getErrorMessage } from "@/api/client";
@@ -20,8 +20,7 @@ export default function WalletScreen() {
   const router = useRouter();
   const summaryQuery = useIncentiveSummary();
   const historyQuery = useIncentiveHistory();
-  const { data: notifications } = useNotifications();
-  const unreadCount = notifications?.filter((n) => !n.isRead).length ?? 0;
+  const { data: unreadCount = 0 } = useUnreadNotifications();
 
   const isLoading = summaryQuery.isLoading || historyQuery.isLoading;
   const isError = summaryQuery.isError || historyQuery.isError;

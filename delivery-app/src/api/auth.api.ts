@@ -27,7 +27,7 @@ export interface ResetPasswordInput {
 
 export const authApi = {
   login: (phone: string, password: string) =>
-    api.post<{ success: true; token: string }>("/delivery-partner/login", { phone, password }).then((r) => r.data),
+    api.post<{ success: true; token: string }>("/delivery-partner/login", { phone, password }, { headers: { Authorization: false } }).then((r) => r.data),
 
   /** Tells the server this session is over. The token is passed in, because
    * by the time this is sent it has already been removed from the phone. */
@@ -39,13 +39,13 @@ export const authApi = {
   /** Emails a one-time reset link (valid 15 min) to the email on the account. */
   forgotPassword: (phone: string) =>
     api
-      .post<{ success: true; message: string }>("/auth/delivery-partner/forgot-password", { phone })
+      .post<{ success: true; message: string }>("/auth/delivery-partner/forgot-password", { phone }, { headers: { Authorization: false } })
       .then((r) => r.data),
 
   /** Sets a new password using the token from the reset email. */
   resetPassword: (input: ResetPasswordInput) =>
     api
-      .post<{ success: true; message: string }>("/auth/delivery-partner/reset-password", input)
+      .post<{ success: true; message: string }>("/auth/delivery-partner/reset-password", input, { headers: { Authorization: false } })
       .then((r) => r.data),
 
   register: (input: RegisterInput) => {
@@ -73,7 +73,7 @@ export const authApi = {
 
     return api
       .post<{ success: true; message: string }>("/delivery-partner/register", form, {
-        headers: { "Content-Type": "multipart/form-data" },
+        headers: { "Content-Type": "multipart/form-data", Authorization: false },
       })
       .then((r) => r.data);
   },

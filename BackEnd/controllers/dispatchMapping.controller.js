@@ -6,6 +6,7 @@ import DeliveryPartner from "../models/DeliveryPartner.js";
 import AdminAudit from "../models/AdminAudit.js";
 import { actorOf } from "../services/deliveryTrail.service.js";
 import { guardPartnerAssignment } from "../services/deliveryPartnerActivity.service.js";
+import { warehouseFilter } from "../services/warehouseAccess.service.js";
 
 export const getDispatchMappings = async (req, res) => {
   res.setHeader("Cache-Control", "no-store");
@@ -22,8 +23,8 @@ export const saveDispatchMapping = async (req, res) => {
   try {
     const actor = await actorOf(req.user);
     const result = await mongoose.connection.transaction(async session => {
-      const agent = await Agent.findOne({ agentId: req.body.agentId, status: "APPROVED", accessStatus: { $in: [null, "ACTIVE"] } }).session(session);
-      const partner = await DeliveryPartner.findOne({ _id: req.body.partnerId, status: "ACTIVE" }).session(session);
+      const agent = await Agent.findOne({ agentId: req.body.agentId, status: "APPROVED", accessStatus: { $in: [null, "ACTIVE"] }, ...warehouseFilter(null) }).session(session);
+      const partner = await DeliveryPartner.findOne({ _id: req.body.partnerId, status: "ACTIVE", ...warehouseFilter(null) }).session(session);
       if (!agent || !partner) return null;
       await guardPartnerAssignment(partner._id, session);
       const previous = await DispatchMapping.findOne({ agentId: agent.agentId }).session(session).lean();

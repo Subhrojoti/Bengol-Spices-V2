@@ -2,11 +2,18 @@ import { test, expect } from "@playwright/test";
 import { installFixtures, employees, cash, stores, agents, orders } from "./admin-fixtures.mjs";
 
 const bill = { id: "123456789012345678901234", invoiceNumber: "BS/26-27/1", orderId: orders[0].orderId, consumerId: stores[0].consumerId, storeName: "Original Store Name", agentId: agents[0].agentId, agentName: agents[0].name, invoiceDate: "2026-11-01T06:00:00Z", status: "CONFIRMED", billAmount: 200, paidAmount: 50, dueAmount: 150 };
+const combinedName = "bengol-invoices-2026-12-03-sample-combined.pdf";
 const overrides = {
   "/admin/bills": (route, entry) => { const page = Number(new URLSearchParams(entry.query).get("page") || 1); return route.fulfill({ json: { bills: [{ ...bill, invoiceNumber: page === 2 ? "BS/26-27/27" : bill.invoiceNumber }], page, pages: 2, total: 27, summary: { billAmount: 5400, dueAmount: 4050 } } }); },
   "/admin/bills/options": (route, entry) => { const type = new URLSearchParams(entry.query).get("type"); return route.fulfill({ json: { options: [{ value: type === "agent" ? agents[0].agentId : stores[0].consumerId, label: type === "agent" ? agents[0].name : stores[0].storeName }] } }); },
   [`/admin/bills/${bill.id}`]: route => route.fulfill({ json: { bill: { ...bill, items: [{ name: "Spice", quantity: 2, unitPrice: 100, totalAmount: 200 }] } } }),
-  "/admin/bills/download": route => route.fulfill({ contentType: "application/zip", body: Buffer.from("PK synthetic zip") }),
+  "/admin/bills/download": (route, entry) => {
+    const pdf = new URLSearchParams(entry.query).get("format") === "pdf";
+    return route.fulfill({ contentType: pdf ? "application/pdf" : "application/zip",
+      headers: { "Access-Control-Expose-Headers": "Content-Disposition, X-Invoices-Included, X-Invoices-Skipped",
+        "Content-Disposition": `attachment; filename="${pdf ? combinedName : "bengol-invoices.zip"}"`, "X-Invoices-Included": pdf ? "26" : "27", "X-Invoices-Skipped": pdf ? "1" : "0" },
+      body: pdf ? "%PDF-1.4 synthetic combined" : "PK synthetic zip" });
+  },
   [`/api/invoice/download/${bill.orderId}`]: route => route.fulfill({ contentType: "application/pdf", body: "%PDF-1.4 synthetic invoice" }),
 };
 
@@ -16,7 +23,10 @@ for (const width of [390, 1440]) test(`Bills filters, details and all-page downl
   const network = await installFixtures(context, { overrides });
   const errors = []; page.on("pageerror", e => errors.push(e.message));
   await page.goto("/admin/bills");
-  await expect(page.getByRole("button", { name: "Download all matching (27)", exact: true })).toBeEnabled();
+  const zipButton = page.getByRole("button", { name: "Download all as ZIP", exact: true });
+  const combinedButton = page.getByRole("button", { name: "Download all as Combined PDF", exact: true });
+  await expect(zipButton).toBeEnabled();
+  await expect(combinedButton).toBeEnabled();
   await page.getByRole("button", { name: "Agent filter", exact: true }).click();
   await page.getByRole("option", { name: agents[0].name, exact: true }).click();
   await page.getByRole("button", { name: "Store filter", exact: true }).click();
@@ -26,10 +36,18 @@ for (const width of [390, 1440]) test(`Bills filters, details and all-page downl
   await expect(page.getByRole("button", { name: "Next", exact: true })).toBeEnabled();
   await page.getByRole("button", { name: "Next", exact: true }).click();
   await expect(page.getByRole("button", { name: "BS/26-27/27", exact: true })).toBeVisible();
-  const zip = page.waitForEvent("download"); await page.getByRole("button", { name: "Download all matching (27)", exact: true }).click();
+  const zip = page.waitForEvent("download"); await zipButton.click();
   expect((await zip).suggestedFilename()).toBe("bengol-invoices.zip");
-  const entry = network.requests.find(r => r.path === "/admin/bills/download"), query = new URLSearchParams(entry.query);
-  expect(query.get("agentId")).toBe(agents[0].agentId); expect(query.get("consumerId")).toBe(stores[0].consumerId); expect(query.get("from")).toBe("2026-11-01"); expect(query.get("page")).toBe("2");
+  await expect(page.getByRole("status").filter({ hasText: "ZIP downloaded" })).toContainText("27 invoices");
+  const combined = page.waitForEvent("download"); await combinedButton.click();
+  expect((await combined).suggestedFilename()).toBe(combinedName);
+  await expect(page.getByRole("status").filter({ hasText: "Combined PDF downloaded" })).toContainText("26 invoices. 1 skipped.");
+  const downloads = network.requests.filter(r => r.path === "/admin/bills/download").map(entry => new URLSearchParams(entry.query));
+  expect(downloads.map(query => query.get("format"))).toEqual(["zip", "pdf"]);
+  for (const query of downloads) {
+    expect(query.get("agentId")).toBe(agents[0].agentId); expect(query.get("consumerId")).toBe(stores[0].consumerId);
+    expect(query.get("from")).toBe("2026-11-01"); expect(query.get("to")).toBe("2026-11-01"); expect(query.has("page")).toBe(false);
+  }
   await page.getByRole("button", { name: "View bill BS/26-27/27", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "Bill details", exact: true });
   await expect(dialog.getByText("Spice", { exact: true })).toBeVisible();
@@ -45,9 +63,10 @@ test("Bills failed list and ZIP download can be retried without losing filters",
   await installFixtures(context, { overrides: { ...overrides, "/admin/bills": (route, entry) => failed ? route.fulfill({ status: 503, json: { message: "Synthetic bills outage" } }) : overrides["/admin/bills"](route, entry), "/admin/bills/download": route => route.fulfill({ status: 503, json: { message: "Synthetic ZIP outage" } }) } });
   await page.goto("/admin/bills?balance=DUE"); await expect(page.getByRole("alert")).toContainText("Synthetic bills outage");
   failed = false; await page.getByRole("button", { name: "Retry bills", exact: true }).click();
-  await expect(page.getByRole("button", { name: "Download all matching (27)", exact: true })).toBeEnabled();
-  await page.getByRole("button", { name: "Download all matching (27)", exact: true }).click(); await expect(page.getByText("Synthetic ZIP outage", { exact: true })).toBeVisible();
-  await expect(page.getByRole("button", { name: "Download all matching (27)", exact: true })).toBeEnabled(); await expect(page).toHaveURL(/balance=DUE/);
+  const zipButton = page.getByRole("button", { name: "Download all as ZIP", exact: true });
+  await expect(zipButton).toBeEnabled();
+  await zipButton.click(); await expect(page.getByText("Synthetic ZIP outage", { exact: true })).toBeVisible();
+  await expect(zipButton).toBeEnabled(); await expect(page).toHaveURL(/balance=DUE/);
 });
 
 for (const allowed of [false, true]) test(`employee Bills permission is ${allowed ? "enabled" : "disabled"} independently of Orders`, async ({ context, page }) => {

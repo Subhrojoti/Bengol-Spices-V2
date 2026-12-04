@@ -12,6 +12,9 @@
 import { authenticatedUser } from "../middleware/auth.js";
 import { authenticatedAdminSession } from "../utils/adminSession.js";
 
+import Order from "../models/Order.js";
+import { warehouseManagementEnabled } from "./warehouseAccess.service.js";
+
 const clients = new Set();
 
 // nginx closes an idle proxied connection after 60s; a comment line every
@@ -82,6 +85,13 @@ export const openEventStream = (req, res) => {
  * @param {string} permission  employee permission that unlocks this event
  */
 export const publish = async (type, payload, permission) => {
+  if (!clients.size) return;
+  const orderId = payload?.orderId || payload?.order?.orderId || payload?.payment?.orderId;
+  // This stream belongs to Main Operations. Once per event, resolve its
+  // immutable order scope before sending business data to any subscriber.
+  const inMain = orderId ? Order.findOne({ orderId }).select("warehouseId").lean()
+    .then(order => order ? !order.warehouseId : !warehouseManagementEnabled()).catch(() => false)
+    : !warehouseManagementEnabled();
   let message;
   try {
     message = `event: ${type}\ndata: ${JSON.stringify({ type, at: new Date().toISOString(), ...payload })}\n\n`;
@@ -95,7 +105,7 @@ export const publish = async (type, payload, permission) => {
       if (!clients.has(client)) return;
       client.user = client.authType === "admin-cookie"
         ? await authenticatedAdminSession(client.token) : await authenticatedUser(client.token);
-      if (clients.has(client) && mayReceive(client.user, permission)) client.res.write(message);
+      if (mayReceive(client.user, permission) && await inMain && clients.has(client)) client.res.write(message);
     }).catch(() => {
       // Fail closed on revoked/expired sessions or a failed authorization read.
       try { client.close(); } catch { clients.delete(client); }

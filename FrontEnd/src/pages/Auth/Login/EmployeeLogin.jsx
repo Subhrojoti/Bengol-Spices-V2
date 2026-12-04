@@ -51,6 +51,7 @@ export default function EmployeeLogin() {
       }
 
       localStorage.setItem("employeeToken", data.token);
+      window.dispatchEvent(new Event("employee:session-changed"));
       localStorage.setItem("role", "EMPLOYEE");
       navigate("/employee/dashboard", { replace: true });
     } catch (error) {

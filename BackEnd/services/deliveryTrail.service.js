@@ -18,6 +18,7 @@
 
 import mongoose from "mongoose";
 import Order from "../models/Order.js";
+import { mainOrderLink, warehouseFilter } from "./warehouseAccess.service.js";
 import Store from "../models/store.js";
 import Admin from "../models/Admin.js";
 import DeliveryPartner from "../models/DeliveryPartner.js";
@@ -226,7 +227,7 @@ const orderSummary = (order, partners) => {
  * store, where it is, who has the order now.
  */
 export const deliveryTrailOf = async (orderId) => {
-  const order = await Order.findOne({ orderId: String(orderId) })
+  const order = await Order.findOne({ orderId: String(orderId), ...warehouseFilter(null) })
     .select("orderId status consumerId store deliveryAddress orderLocation delivery statusHistory createdAt")
     .lean();
 
@@ -265,8 +266,8 @@ const couldNotDeliverFilter = () => ({
   "delivery.couldNotDeliver.at": { $exists: true },
 });
 
-const outForDeliveryLongPipeline = () => [
-  { $match: { status: "OUT_FOR_DELIVERY" } },
+const outForDeliveryLongPipeline = (scope = {}) => [
+  { $match: { ...scope, status: "OUT_FOR_DELIVERY" } },
   // Its last move was going out for delivery; that is when the clock started
   { $addFields: { since: { $max: "$statusHistory.changedAt" } } },
   { $match: { since: { $lt: new Date(Date.now() - OUT_FOR_DELIVERY_LONG_MS) } } },
@@ -277,7 +278,7 @@ const outForDeliveryLongPipeline = () => [
 export const deliveryAlertCounts = {
   couldNotDeliver: async () => {
     const [row] = await Order.aggregate([
-      { $match: couldNotDeliverFilter() },
+      { $match: { ...couldNotDeliverFilter(), ...warehouseFilter(null) } },
       { $group: { _id: null, count: { $sum: 1 }, oldest: { $min: "$delivery.couldNotDeliver.at" } } },
     ]);
     return { count: row?.count || 0, oldest: row?.oldest || null };
@@ -286,6 +287,7 @@ export const deliveryAlertCounts = {
   locationFlags: async () => {
     const [row] = await DeliveryEvent.aggregate([
       { $match: { "review.needed": true } },
+      ...mainOrderLink(),
       { $group: { _id: null, count: { $sum: 1 }, oldest: { $min: "$createdAt" } } },
     ]);
     return { count: row?.count || 0, oldest: row?.oldest || null };
@@ -293,7 +295,7 @@ export const deliveryAlertCounts = {
 
   outForDeliveryLong: async () => {
     const [row] = await Order.aggregate([
-      ...outForDeliveryLongPipeline(),
+      ...outForDeliveryLongPipeline(warehouseFilter(null)),
       { $group: { _id: null, count: { $sum: 1 }, oldest: { $min: "$since" } } },
     ]);
     return {
@@ -307,17 +309,15 @@ export const deliveryAlertCounts = {
 /** Everything on the Alerts tab, in one read. */
 export const listDeliveryAlerts = async () => {
   const [failed, flags, long, settings] = await Promise.all([
-    Order.find(couldNotDeliverFilter())
+    Order.find({ ...couldNotDeliverFilter(), ...warehouseFilter(null) })
       .select("orderId status consumerId deliveryAddress delivery")
       .sort({ "delivery.couldNotDeliver.at": 1 })
       .limit(LIST_LIMIT)
       .lean(),
-    DeliveryEvent.find({ "review.needed": true })
-      .sort({ createdAt: -1 })
-      .limit(LIST_LIMIT)
-      .lean(),
+    DeliveryEvent.aggregate([{ $match: { "review.needed": true } }, ...mainOrderLink(),
+      { $unset: "linkedOrder" }, { $sort: { createdAt: -1 } }, { $limit: LIST_LIMIT }]),
     Order.aggregate([
-      ...outForDeliveryLongPipeline(),
+      ...outForDeliveryLongPipeline(warehouseFilter(null)),
       { $sort: { since: 1 } },
       { $limit: LIST_LIMIT },
       { $project: { orderId: 1, status: 1, consumerId: 1, deliveryAddress: 1, delivery: 1, since: 1 } },
@@ -405,6 +405,9 @@ export const listDeliveryAlerts = async () => {
 /** Marks a flagged record as looked at. */
 export const reviewDeliveryEvent = async (eventId, by) => {
   if (!mongoose.isValidObjectId(eventId)) return null;
+  const [visible] = await DeliveryEvent.aggregate([{ $match: { _id: new mongoose.Types.ObjectId(eventId), "review.needed": true } },
+    ...mainOrderLink(), { $project: { _id: 1 } }]);
+  if (!visible) return null;
 
   return DeliveryEvent.findOneAndUpdate(
     { _id: eventId, "review.needed": true },
@@ -430,7 +433,7 @@ const notifyPartner = (order, title, message) =>
  */
 export const requestDeliveryRetry = async (orderId, by) => {
   const order = await Order.findOneAndUpdate(
-    { orderId: String(orderId), ...couldNotDeliverFilter() },
+    { orderId: String(orderId), ...couldNotDeliverFilter(), ...warehouseFilter(null) },
     { $unset: { "delivery.couldNotDeliver": "" } },
     { new: true },
   ).lean();
@@ -468,6 +471,7 @@ export const waiveLocationCheck = async (orderId, by) => {
   const order = await Order.findOneAndUpdate(
     {
       orderId: String(orderId),
+      ...warehouseFilter(null),
       status: { $in: WITH_PARTNER },
       "delivery.partnerId": { $exists: true, $ne: null },
     },

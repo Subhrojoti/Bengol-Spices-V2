@@ -2,7 +2,7 @@ import { View, Text, Image, KeyboardAvoidingView, Platform, ScrollView, Pressabl
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useRouter } from "expo-router";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { User, Lock, ShieldCheck, ChevronRight } from "lucide-react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useAuth } from "@/context/AuthContext";
@@ -19,6 +19,7 @@ export default function LoginScreen() {
   const { login } = useAuth();
   const router = useRouter();
   const [submitting, setSubmitting] = useState(false);
+  const signingIn = useRef(false);
   const [showPassword, setShowPassword] = useState(false);
 
   const { control, handleSubmit } = useForm<LoginForm>({
@@ -27,12 +28,15 @@ export default function LoginScreen() {
   });
 
   const onSubmit = async (values: LoginForm) => {
+    if (signingIn.current) return;
+    signingIn.current = true;
     setSubmitting(true);
     try {
       await login(values.agentId.trim().toUpperCase(), values.password);
     } catch (error) {
       toast.error("Couldn't sign in", getErrorMessage(error, "Check your Agent ID and password."));
     } finally {
+      signingIn.current = false;
       setSubmitting(false);
     }
   };

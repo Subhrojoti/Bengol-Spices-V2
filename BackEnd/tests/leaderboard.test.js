@@ -77,8 +77,25 @@ test("ties use paise-rounded totals and immutable agent IDs before limiting in b
   for (const metric of ["INCENTIVE", "SALES"]) {
     const first = rankLeaderboard(rows, metric, 2);
     assert.deepEqual(first, rankLeaderboard([...rows].reverse(), metric, 2));
-    assert.deepEqual(first.map(r => [r.agentId, r.rank]), [["A", 1], ["B", 2]]);
+    assert.deepEqual(first.map(r => [r.agentId, r.rank]), [["A", 1], ["B", metric === "INCENTIVE" ? 1 : 2]]);
   }
+});
+
+test("zero incentives earn no rank or medal; positive ties share positions and the next goal skips tied peers", async () => {
+  for (const id of ["A", "B", "C", "D"]) await agent(id);
+  const read = async (agentId, metric = "INCENTIVE") => {
+    let data; await leaderboard({ user: { agentId }, query: { ...period, metric } }, { setHeader() {}, json(value) { data = value; } }); return data;
+  };
+  const zero = await read("D");
+  assert.equal(zero.totalAgents, 4); assert.equal(zero.rankedAgents, 0); assert.deepEqual(zero.data, []);
+  assert.equal(zero.myStanding.rank, null); assert.equal(zero.myStanding.medal, null); assert.equal(zero.nextAbove, null);
+  await earning("A", 100); await earning("B", 100); await earning("C", 50);
+  const result = await read("C");
+  assert.deepEqual(result.data.map(r => [r.agentId, r.rank, r.tied]), [["A", 1, true], ["B", 1, true], ["C", 3, false]]);
+  assert.equal(result.rankedAgents, 3); assert.equal(result.nextAbove.rank, 1);
+  assert.equal((await read("B")).nextAbove, null);
+  assert.equal((await read("D")).myStanding.rank, null);
+  assert.equal((await read("D", "SALES")).data.length, 4);
 });
 
 test("recorded pending cash cannot inflate collected totals or incentives", async () => {

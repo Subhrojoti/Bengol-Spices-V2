@@ -1,4 +1,5 @@
 import Order from "../models/Order.js";
+import { warehouseFilter } from "../services/warehouseAccess.service.js";
 import {
   CARRYING,
   COULD_NOT_DELIVER_REASONS,
@@ -63,7 +64,7 @@ export const reportCouldNotDeliver = async (req, res) => {
       });
     }
 
-    const order = await Order.findOne({ orderId: String(orderId) });
+    const order = await Order.findOne({ orderId: String(orderId), ...warehouseFilter(req.user.warehouseId) });
 
     if (!order) {
       return res.status(404).json({ success: false, message: "Order not found" });

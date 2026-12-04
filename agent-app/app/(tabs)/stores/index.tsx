@@ -1,4 +1,6 @@
-import { useMemo, useState } from "react";
+import { ChoiceField } from "@/components/forms/ChoiceField";
+import { roadChoices, storeRoadKey } from "@/utils/storeRoads";
+import { memo, useMemo, useState } from "react";
 import { View, Text, Image, FlatList, Pressable } from "react-native";
 import { useRouter } from "expo-router";
 import { Plus, Search, Phone, MapPin, Store as StoreIcon, FileText, PackagePlus, Warehouse, Truck, Navigation, UtensilsCrossed, Map, ChevronRight, PencilLine } from "lucide-react-native";
@@ -39,6 +41,8 @@ export default function MyStoresScreen() {
   const { data: stores, isLoading, isError, refetch, error } = useMyStores();
   const { pulling, onPull } = usePullToRefresh(refetch);
   const [query, setQuery] = useState("");
+  const [road, setRoad] = useState("All roads");
+  const roads = useMemo(() => roadChoices(stores || []), [stores]);
   const [typeFilter, setTypeFilter] = useState<TypeFilter>("ALL");
 
   const counts = useMemo(() => {
@@ -50,21 +54,18 @@ export default function MyStoresScreen() {
     return c;
   }, [stores]);
 
+  // Normalize once per fetched list, not for every keypress or chip selection.
+  const searchable = useMemo(() => (stores || []).map(store => ({
+    store, roadKey: storeRoadKey(store),
+    text: [store.storeName, store.ownerName, store.consumerId, store.phone, store.address?.city, store.address?.street, store.address?.pincode].map(value => String(value || "").toLowerCase()),
+  })), [stores]);
   const filtered = useMemo(() => {
-    if (!stores) return [];
-    let list = stores;
-    if (typeFilter !== "ALL") {
-      list = list.filter((s) => s.storeType === typeFilter);
-    }
+    const selected = road === "All roads" ? null : roads.find(option => option.label === road)?.key;
     const q = query.trim().toLowerCase();
-    if (q) {
-      list = list.filter(
-        (s) =>
-          [s.storeName, s.ownerName, s.consumerId, s.phone, s.address?.city, s.address?.pincode].some(value => String(value || "").toLowerCase().includes(q)),
-      );
-    }
-    return list;
-  }, [stores, query, typeFilter]);
+    return searchable.filter(row => (selected === null || row.roadKey === selected)
+      && (typeFilter === "ALL" || row.store.storeType === typeFilter)
+      && (!q || row.text.some(value => value.includes(q)))).map(row => row.store);
+  }, [searchable, query, typeFilter, roads, road]);
 
   return (
     <SafeAreaView className="flex-1 bg-cream" edges={["top"]}>
@@ -95,12 +96,14 @@ export default function MyStoresScreen() {
                 </Pressable>
                 {stores && stores.length > 0 && <>
                 <Input
-                  placeholder="Search name, phone, city or store ID"
+                  placeholder="Search store, phone, road or city"
                   value={query}
                   onChangeText={setQuery}
                   leftIcon={<Search size={16} color={colors.ink[500]} />}
                 />
+                <ChoiceField label="Road / area" required={false} value={road} options={["All roads", ...roads.map(option => option.label)]} onChange={setRoad} />
                 <SegmentedControl
+                  wrap
                   segments={[
                     { value: "ALL", label: "All", count: counts.ALL },
                     { value: "RETAILER", label: "Retailer", count: counts.RETAILER },
@@ -139,7 +142,7 @@ function StoreImage({ url }: { url?: string }) {
   return url && !photoFailed ? <Image source={{ uri: sizedImage(url, 64) }} onError={() => setPhotoFailed(true)} className="h-16 w-16 rounded-2xl border border-sand-dark" /> : <View className="h-16 w-16 items-center justify-center rounded-2xl bg-saffron-50"><StoreIcon size={28} color={colors.saffron[700]} /></View>;
 }
 
-function StoreCard({ store }: { store: Store }) {
+const StoreCard = memo(function StoreCard({ store }: { store: Store }) {
   const router = useRouter();
   const hasLocation = validStoreLocation(store.location);
   // Falls back, so a store type added later cannot blank this screen
@@ -223,4 +226,4 @@ function StoreCard({ store }: { store: Store }) {
       <Pressable accessibilityRole="button" accessibilityLabel={`Request changes for ${store.storeName}`} onPress={() => router.push({ pathname: "/store-changes/[consumerId]", params: { consumerId: store.consumerId } })} className="mt-3 flex-row items-center gap-3 rounded-xl border border-cardamom-100 bg-cardamom-100 px-3 py-3 active:opacity-80"><PencilLine size={18} color={colors.cardamom[700]} /><View className="min-w-0 flex-1"><Text className="font-sans-bold text-sm text-cardamom-700">Request store correction</Text><Text className="mt-0.5 font-sans text-[11px] text-cardamom-700">Details, photo or location · Office approval</Text></View><ChevronRight size={17} color={colors.cardamom[700]} /></Pressable>
     </Card>
   );
-}
+});

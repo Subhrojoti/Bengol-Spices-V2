@@ -20,11 +20,11 @@ import {
    "View All Orders" (where the Invoice button is) or "View Payment Info". */
 const STAFF_MAY_SEE_INVOICES = ["canGetAllOrders", "canSeePaymentInfo", "canViewBills"];
 
-const canSeeOrder = async (user, orderId) => {
-  if (user.role === "ADMIN") return true;
-
-  if (user.role === "EMPLOYEE") {
-    return STAFF_MAY_SEE_INVOICES.some((key) => user.permissions?.[key] === true);
+const canSeeOrder = async (user, orderId, scope) => {
+  if (["ADMIN", "EMPLOYEE"].includes(user.role)) {
+    if (user.role === "EMPLOYEE" && !STAFF_MAY_SEE_INVOICES.some(key => (scope?.permissions || user.permissions)?.[key] === true)) return false;
+    const order = await Order.findOne({ orderId }).select("warehouseId").lean();
+    return (order?.warehouseId ?? null) === (scope?.warehouseId ?? null);
   }
 
   const order = await Order.findOne({ orderId })
@@ -45,7 +45,7 @@ export const downloadInvoice = async (req, res) => {
   try {
     const { orderId } = req.params;
 
-    if (!(await canSeeOrder(req.user, orderId))) {
+    if (!(await canSeeOrder(req.user, orderId, req.warehouseScope))) {
       // Same answer as a missing invoice, so it reveals nothing
       return res.status(404).json({ message: "Invoice not found" });
     }

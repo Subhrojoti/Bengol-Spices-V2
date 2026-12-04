@@ -41,6 +41,9 @@ const orderSchema = new mongoose.Schema(
     clientRequestHash: { type: String, select: false },
     // Explicit opt-in for new drafts; legacy issued invoices are never edited.
     invoicePolicy: { type: String, enum: ["ON_CONFIRMATION"] },
+    warehouseId: { type: String, immutable: true },
+    pricingStoreType: String,
+    pricingStoreTypeVersion: Number,
     revision: { type: Number, default: 0 },
 
     /* =============================
@@ -393,6 +396,8 @@ orderSchema.index({
 orderSchema.index({ createdAt: -1 });
 orderSchema.index({ status: 1, createdAt: -1 });
 orderSchema.index({ agentId: 1, createdAt: -1 });
+orderSchema.index({ warehouseId: 1, createdAt: -1, _id: -1 });
+orderSchema.index({ warehouseId: 1, status: 1, createdAt: -1 });
 orderSchema.index({ "delivery.partnerId": 1, status: 1 });
 orderSchema.index({ paymentStatus: 1, dueDate: 1 });
 

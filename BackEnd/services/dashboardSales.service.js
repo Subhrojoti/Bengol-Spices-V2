@@ -5,6 +5,8 @@ import Store from "../models/store.js";
 import { COUNTED_ON, COUNTS_AS_COLLECTED } from "../utils/paymentVerification.js";
 import { dateKeyOf, dayRange, monthKeyOf, monthRange } from "../utils/salesTarget.js";
 import { RETURNED_STATUSES, FINANCIAL_RETURN_FILTER } from "./sales.service.js";
+import { warehouseFilter, warehouseManagementEnabled } from "./warehouseAccess.service.js";
+import { assignmentFilter } from "./storeAccess.service.js";
 
 export const salesRanges = (now = new Date()) => {
   const day = dayRange(dateKeyOf(now));
@@ -32,13 +34,18 @@ const rangeFacet = (ranges, date, group) => Object.fromEntries(Object.entries(ra
 ]]));
 const round = (value) => Math.round((Number(value) || 0) * 100) / 100;
 
-export const getSalesOverview = async (now = new Date()) => {
+export const getSalesOverview = async (now = new Date(), warehouseId = null) => {
   const ranges = salesRanges(now);
+  const membership = warehouseFilter(warehouseId);
+  const scopeRelatedRecords = Boolean(warehouseId) || warehouseManagementEnabled();
+  const activeAgentFilter = { status: "APPROVED", accessStatus: { $in: [null, "ACTIVE"] }, ...membership };
+  const activeStoreCount = scopeRelatedRecords ? Agent.distinct("agentId", activeAgentFilter).then(ids =>
+    Store.countDocuments({ status: "ACTIVE", ...assignmentFilter({ $in: ids }) })) : Store.countDocuments({ status: "ACTIVE" });
   const [collected, unverified, ordered, activeAgents, activeStores] = await Promise.all([
     Payment.aggregate([
       { $match: { ...COUNTS_AS_COLLECTED, createdAt: { $lte: now } } },
       { $set: { countedOn: COUNTED_ON } },
-      { $lookup: { from: "orders", localField: "orderId", foreignField: "orderId", pipeline: [{ $project: { status: 1 } }], as: "order" } },
+      { $lookup: { from: "orders", localField: "orderId", foreignField: "orderId", pipeline: [{ $match: membership }, { $project: { status: 1 } }], as: "order" } },
       { $unwind: "$order" },
       { $match: { "order.status": { $ne: "CANCELLED" } } },
       returnLookup(),
@@ -56,13 +63,16 @@ export const getSalesOverview = async (now = new Date()) => {
     ]),
     Payment.aggregate([
       { $match: { "verification.status": { $in: ["PENDING", "REJECTED"] }, createdAt: { $lte: now } } },
+      { $lookup: { from: "orders", localField: "orderId", foreignField: "orderId", pipeline: [{ $project: { warehouseId: 1 } }], as: "order" } },
+      { $unwind: { path: "$order", preserveNullAndEmptyArrays: !scopeRelatedRecords } },
+      { $match: { "order.warehouseId": warehouseId } },
       { $facet: rangeFacet(ranges, "createdAt", {
         awaitingVerification: { $sum: { $cond: [{ $eq: ["$verification.status", "PENDING"] }, "$amount", 0] } },
         rejected: { $sum: { $cond: [{ $eq: ["$verification.status", "REJECTED"] }, "$amount", 0] } },
       }) },
     ]),
     Order.aggregate([
-      { $match: { createdAt: { $lte: now } } }, returnLookup(),
+      { $match: { ...membership, createdAt: { $lte: now } } }, returnLookup(),
       { $set: { eligible: { $and: [
         { $ne: ["$status", "CANCELLED"] },
         { $or: [{ $eq: [{ $size: "$returned" }, 0] }, { $gt: [{ $ifNull: [{ $arrayElemAt: ["$returned.refund.amount", 0] }, 0] }, 0] }] },
@@ -73,8 +83,8 @@ export const getSalesOverview = async (now = new Date()) => {
         outstanding: { $sum: { $cond: ["$eligible", "$dueAmount", 0] } },
       }) },
     ]),
-    Agent.countDocuments({ status: "APPROVED", accessStatus: { $in: [null, "ACTIVE"] } }),
-    Store.countDocuments({ status: "ACTIVE" }),
+    Agent.countDocuments(activeAgentFilter),
+    activeStoreCount,
   ]);
   const periods = Object.fromEntries(Object.entries(ranges).map(([key, range]) => {
     const rows = { ...(ordered[0]?.[key]?.[0] || {}), ...(unverified[0]?.[key]?.[0] || {}), ...(collected[0]?.[key]?.[0] || {}) };

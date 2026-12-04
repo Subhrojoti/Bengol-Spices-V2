@@ -1,7 +1,6 @@
-import crypto from "node:crypto";
 import Store from "../models/store.js";
 import Agent from "../models/Agent.js";
-import AdminAudit from "../models/AdminAudit.js";
+import { auditDeliveryCodeAccess } from "../services/activeDeliveryCodes.service.js";
 import { dayRange, isDateKey } from "../utils/salesTarget.js";
 
 const bad = (message) => { throw Object.assign(new Error(message), { status: 400 }); };
@@ -55,12 +54,7 @@ export const auditedDeliveryCode = async (consumerId, user, orderId) => {
   const store = await Store.findOne({ consumerId }).select("deliveryCode").lean();
   if (!store) throw Object.assign(new Error("Store not found"), { status: 404 });
   // Fail closed if the access audit cannot be persisted. Never record the code.
-  const requestId = crypto.randomUUID();
-  await AdminAudit.create({ requestId, requestHash: crypto.createHash("sha256").update(requestId).digest("hex"),
-    action: "REVEAL_STORE_DELIVERY_CODE", consumerIds: [consumerId], outcome: "COMPLETED",
-    actor: { id: String(user.employeeId || user.id || "ADMIN"), role: user.role, name: user.name || "" },
-    ...(orderId && { details: { orderId } }),
-  });
+  await auditDeliveryCodeAccess(user, "REVEAL_STORE_DELIVERY_CODE", orderId ? { orderId } : undefined, [consumerId]);
   return { success: true, consumerId, deliveryCode: store.deliveryCode || null };
 };
 export const revealStoreDeliveryCode = handle(async (req, res) => {

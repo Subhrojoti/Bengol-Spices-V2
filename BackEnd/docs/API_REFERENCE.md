@@ -7,9 +7,69 @@ See [ECOSYSTEM_UPGRADE_PLAN_2026-10-31.md](ECOSYSTEM_UPGRADE_PLAN_2026-10-31.md)
 Pipeline lists middleware and final handler. ADMIN bypasses checkPermission; permission arrays mean any one.
 Controller ownership checks apply in addition. `storeOperation(handler)` serializes store mutations with admin management.
 
+## Bulk invoice downloads
+
+GET `/admin/bills/download` and `/api/warehouses/:warehouseId/bills/download` accept
+the same filters as the corresponding Bills list and ignore pagination.
+Use `format=pdf` for one combined PDF or `format=zip` for separate PDFs in a
+ZIP archive. Omit `format` to keep the ZIP default. The existing Bills grant
+is checked in the selected workspace and the order link verifies invoice
+scope. Successful downloads expose `X-Invoices-Included`,
+`X-Invoices-Skipped` and `Content-Disposition`. Partial exports include
+`skipped-invoices.txt` as a ZIP entry or PDF attachment. Empty results return
+404. If every matching invoice is unusable or an export exceeds preparation
+limits, the API returns 422 with guidance. These downloads do not create or
+update invoices.
+
 ## Health
 
 GET `/health`: database readiness, in server.js.
+
+## Delivery App search data
+
+The Delivery App searches locally within its existing results from
+`/delivery-partner/orders`, `/returns/delivery/assigned` and
+`/delivery-partner/history`. Active records require both the authenticated
+partner's assignment and an order in their current warehouse. Warehouse
+identity is read from the authenticated account. Completed records remain
+available under the original delivery or pickup assignment. Completed pickup
+rows may include `storeDetails` with the saved name, owner, phone and
+formatted address. A missing or mismatched order link leaves these historical
+details unavailable. No search endpoint exposes store records.
+
+## Office delivery codes
+
+Use `/admin/delivery-codes` for Main Operations and
+`/api/warehouses/:warehouseId/delivery-codes` for a named warehouse.
+Both require order-view and delivery-code-view permissions in that workspace.
+The list and `GET /options` return eligible metadata. The panel masks codes
+until they are deliberately revealed.
+`POST /:orderId/reveal` retains the individually audited reveal.
+
+`POST /reveal-all` takes `filters`, `confirmed: true` and `expectedCount`.
+It additionally requires `canBulkRevealDeliveryCodes`.
+`POST /export` takes `filters`, `format` (`xlsx` or `pdf`) and optional
+`unmasked` (defaults to false). Unmasked export additionally requires
+`canExportUnmaskedDeliveryCodes`, `confirmed: true` and `expectedCount`.
+Bulk actions ignore page numbers and limit an operation to 2,500 matching
+orders. A changed confirmation count returns 409. Downloads expose
+`Content-Disposition` and `X-Delivery-Code-Count`. The server audits
+successful bulk reveals and exports before returning a response and keeps
+code values out of the audit record.
+
+## Product sales quantities
+
+`GET /admin/analytics/product-sales`, `GET /agent/sales/products` and
+`GET /api/warehouses/:warehouseId/product-sales` include
+`quantitiesByUnit` on product rows and totals. Office reports also include
+it on their trend and agent rows. Each unit group has `uom`, nullable
+`packetsPerChain`, `soldQuantity`, `deliveredQuantity`, `returnedQuantity`
+and `netDeliveredQuantity`. The original `quantity` field remains available.
+Dates group orders by placement in India time, with deliveries and
+completed returns attributed back to the matching order. Payment dates and
+financial formulas are unchanged. The named warehouse route requires
+`canViewWarehouseReports`. The API derives scope from the authenticated
+workspace or Agent account.
 
 ## /agent
 
@@ -54,8 +114,11 @@ Router: [admin.routes.js](../routes/admin.routes.js).
 | GET | `/admin/order-workspace/export` | `protect -> checkPermission("canGetAllOrders") -> exportWorkspace` | 68 |
 | GET | `/admin/order-workspace/:orderId` | `protect -> checkPermission("canGetAllOrders") -> getWorkspaceOrder` | 69 |
 | GET | `/admin/store-management` | `protect -> checkPermission("canManageAgents") -> getManagedStores` | 70 |
-| POST | `/admin/store-transfers/preview` | `protect -> checkPermission("canManageAgents") -> getTransferPreview` | 71 |
-| POST | `/admin/store-transfers` | `protect -> checkPermission("canManageAgents") -> executeTransfer` | 72 |
+| GET | `/admin/stores` | `protect -> checkPermission("canViewStores") -> listOfficeStores` | 79 |
+| GET | `/admin/stores/options` | `protect -> checkPermission("canViewStores") -> officeStoreOptions` | 80 |
+| PATCH | `/admin/stores/:consumerId` | `protect -> checkPermission(["canEditStores", "canChangeStoreType"]) -> requireStorePhotoPermission -> upload.single("image") -> updateOfficeStore` | 81 |
+| POST | `/admin/store-transfers/preview` | `protect -> checkPermission("canTransferStores") -> getTransferPreview` | 82 |
+| POST | `/admin/store-transfers` | `protect -> checkPermission("canTransferStores") -> executeTransfer` | 83 |
 | GET | `/admin/store-management/:consumerId/removal-preview` | `protect -> checkPermission("canManageAgents") -> getRemovalPreview` | 73 |
 | POST | `/admin/store-management/:consumerId/remove` | `protect -> checkPermission("canManageAgents") -> executeRemoval` | 74 |
 | GET | `/admin/store-management/:consumerId/purge-preview` | `protect -> checkPermission("canManageAgents") -> getStorePurgePreview` | 75 |
@@ -87,6 +150,49 @@ Router: [admin.routes.js](../routes/admin.routes.js).
 | POST | `/admin/delivery/events/:eventId/review` | `protect -> checkPermission("canAssignDelivery") -> markDeliveryEventReviewed` | 199 |
 | GET | `/admin/delivery/settings` | `protect -> checkPermission("canAssignDelivery") -> getDeliverySettings` | 204 |
 | PUT | `/admin/delivery/settings` | `protect -> checkPermission("canAssignDelivery") -> updateDeliverySettings` | 209 |
+
+Store Management (Task 8). `GET /admin/stores` accepts `page`, `search`,
+`location`, `creator`, `manager`, `storeType`, `status` and `pending`
+(YES/NO). `GET /admin/stores/options` lists Agent choices. Both require
+`canViewStores` for employees. `PATCH /admin/stores/:consumerId` accepts
+`changes`, `expectedDetailsVersion` and `expectedOwnershipVersion`.
+Multipart uploads use `image` (JPG or PNG) and JSON-encoded `changes`.
+Store type needs `canChangeStoreType` and other fields, including a new
+photo, need `canEditStores`. When an address
+changes, the new state and pincode must be assigned to the current Agent.
+The existing office request list accepts an optional `consumerId` and
+marks stale pending approvals. Transfer preview accepts selected IDs or
+`{ all: true, filters }` with `destinationAgentId`. Preview and confirm
+require `canTransferStores` and check destination coverage. The legacy
+source-Agent transfer format still works. When a store type changes, edit
+details returns `pricingReview` and the edit save requires
+`reviewedStoreTypeVersion` plus the current `expectedTotal`.
+
+Nearest-order planning (Task 10). `GET /admin/order-workspace/nearest`
+requires Admin or `canGetAllOrders` and accepts the same search, status,
+Agent, store, date and pagination filters as Order Workspace plus decimal
+`latitude` and `longitude`. `GET /api/warehouses/:warehouseId/orders/nearest`
+requires the selected warehouse's order-view grant (or Admin) and always
+uses its saved GPS. Both return paged `stores` with `consumerId`,
+`storeName`, `orderCount`, up to 12 recent matching order references,
+`distanceKm` (straight line), and `missingGps`. Totals count groups,
+including stores without usable GPS. Missing and out-of-scope store
+coordinates are never used as an origin or a fabricated distance.
+
+Bulk confirmation (Task 11). The base paths are
+`/admin/order-workspace/bulk-confirmation` and
+`/api/warehouses/:warehouseId/orders/bulk-confirmation`. Both require view
+orders and confirm orders within the active scope. `POST /preview` accepts
+`{ orderIds }` or `{ allFiltered: true, filters, excludedOrderIds }` and
+saves a review with the order count and total amount. The maximum is 5,000
+orders per batch. `POST /:batchId/advance` receives `{ offset }`, the last
+acknowledged processed count, and advances one order. Replaying an old
+offset returns progress without advancing another order. `GET /:batchId`
+returns progress and paginated results for the requested `outcome`
+(`CONFIRMED`, `SKIPPED`, or `FAILED`) and `page`. `PUT
+/api/warehouses/:warehouseId/orders/:orderId/confirm` also uses shared
+confirmation. Backfill is unnecessary. An unstarted preview expires after
+an hour. Started batches keep their per-order outcome history.
 
 ## /employee
 
@@ -206,6 +312,78 @@ Router: [deliveryPartner.routes.js](../routes/deliveryPartner.routes.js).
 | POST | `/delivery-partner/change-password` | `protect -> isDeliveryPartner -> changeDeliveryPartnerPassword` | 72 |
 
 ## /products
+
+Aggregate order minimum (Task 7). `GET /admin/order-minimum` returns
+`{ success, settings }` with `enabled`, `mode` (COMMON or STORE_TYPE),
+`common`, `byStoreType` and `revision`. `PUT /admin/order-minimum` accepts
+the same settings with `expectedRevision` in place of `revision`. All
+quantities are non-negative safe integers. Both endpoints require Admin or
+`canManageOrderMinimum`. Updates use AdminAudit and return 409 for a stale
+revision. `GET /agent/store/:consumerId/order-minimum` returns
+`{ success, requiredPackets }` to the managing Agent. The existing edit
+details response also includes `requiredPackets`. A zero means the
+aggregate rule is inactive for that store. New orders and edits below
+the aggregate minimum return 400 with the additional packets required.
+
+Packet-to-Chain conversion (Task 6).
+`POST /products/:productId/packet-to-chain/preview` accepts
+`{ packetsPerChain, pricingUnit }` and returns a preview and review token.
+`POST /products/:productId/packet-to-chain` accepts the same configuration,
+`reviewToken` and `confirmed: true`. Both routes require Admin or an employee
+with `canManageProducts`. The preview includes exact stock, old and proposed
+prices for default and location tiers, and whole-chain minimums. Commit
+rechecks the preview and records the update and audit together. A stale
+preview or unfinished business returns 409. Invalid packing returns 400.
+Subsequent stock, price and minimum edits for converted products send
+`previousUom: "chain"`. Territory edits for converted products send the
+product's unit and pack size alongside prices and the assignment's prior
+`updatedAt` value to reject stale price forms.
+
+Agent order search (Task 5). Product rows from
+`GET /agent/store/:consumerId/products` now include `sku`. Editable products
+from `GET /agent/orders/mine/:orderId/edit` include `sku`, `title` and
+`category` where saved. These are read-only search fields.
+
+`GET /products/catalogue-preview` returns `{ success, products }` for Admin
+or an employee with `canViewCatalogue`. The response includes products
+available for at least one store type. Each row has the product ID, name,
+title, SKU, category, front image URL and UOM. Chain rows also carry packing
+and pricing units. The row's `storeTypes` object contains the selling price,
+effective minimum and availability for RETAILER, WHOLESALER, DISTRIBUTOR and
+HORECA. Availability is AVAILABLE, BLOCKED or BELOW_MINIMUM. A missing
+applicable default price is returned as null. If
+the Agent reference card displays a different amount (an explicit zero),
+`agentDisplayPrice` supplies that amount alongside the backend selling price.
+This uncached read uses Agent order-picker availability and default prices.
+It performs no order, invoice or inventory writes.
+The optional `?storeType=RETAILER` query retains the single-tier response
+`{ success, storeType, products }` with selling price and minimum at row level.
+Invalid store types return 400.
+
+26 November 2026 addition (local): `GET /products/agent/catalogue` uses
+`protect -> isAgent -> getAgentCatalogue`. It returns all ACTIVE products,
+including out-of-stock and category-blocked entries for reference, with
+`minimumOrderQuantities` and `blockedStoreTypes`. It requires Agent login;
+it does not replace store-specific checkout catalogues or authorize ordering.
+Product create/update accepts `blockedStoreTypes` as an array or JSON array
+string for multipart forms. Omitted on update preserves saved restrictions;
+an empty array clears them. Only product-management-authorized callers may
+change it. See [catalogue/restriction notes](CATALOGUE_AND_ROAD_FILTERS_2026-11-26.md).
+
+Store-type availability (Task 3, local). `GET /agent/orders/mine/:orderId/edit`
+returns orderable choices in `products` and any blocked lines already in the
+order in `restrictedProducts: [{ productId, name }]`. Submit the complete
+revised list to the existing PUT endpoint, omitting removed items. A blocked
+product in the submitted list returns HTTP 400 even if its quantity stayed
+the same or decreased. The existing payment floor and revision checks apply.
+
+Product categories (Task 2, local): `GET /products/categories` returns
+`{ success, categories: string[] }` to Admin and employees with `canManageProducts`.
+`POST /products/categories` accepts `{ name: string }` from Admin only and
+returns `201 { success, category }`. Invalid names and store types return 400;
+case/spacing-insensitive duplicates return 409. Product create and category
+changes use a listed name; unchanged legacy labels and omitted edit values are
+preserved. The authenticated Agent catalogue adds `sku` for search.
 
 Chain-size editing (local): `PUT /products/update/:productId` accepts a positive
 integer `packetsPerChain` and the original `previousPacketsPerChain`. Changes

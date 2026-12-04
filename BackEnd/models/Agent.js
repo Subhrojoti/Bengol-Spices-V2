@@ -87,6 +87,8 @@ const agentSchema = new mongoose.Schema(
     sessionVersion: { type: Number, default: 0 },
     revokedSessions: revokedSessionField,
     managementVersion: { type: Number, default: 0 },
+    warehouseId: { type: String, index: true, select: false },
+    warehouseRevision: { type: Number, default: 0, select: false },
     accessChangedAt: Date,
     accessReason: String,
     rejectionReason: String,

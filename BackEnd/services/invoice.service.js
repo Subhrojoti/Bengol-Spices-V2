@@ -67,6 +67,7 @@ export const createInvoiceFromOrder = async (order, { session = null, generatePd
         phone: order.deliveryAddress.phone,
         address: order.deliveryAddress.street,
       },
+      showStorePhone: true,
 
       items,
 
@@ -134,7 +135,7 @@ export const updateInvoiceAfterPayment = async ({
    GENERATE + UPLOAD PDF
 ============================= */
 
-export const regenerateInvoicePDF = async (invoice, order = null) => {
+export const regenerateInvoicePDF = async (invoice, order = null, { uploadTimeout } = {}) => {
   try {
     // The invoice holds the amounts; the buyer's state (which decides
     // CGST + SGST or IGST), city and payment mode are on the order.
@@ -148,6 +149,7 @@ export const regenerateInvoicePDF = async (invoice, order = null) => {
     const pdfUrl = await uploadPdfToCloudinary(
       pdfBuffer,
       invoice.invoiceNumber, // 🔥 prevents duplicate
+      uploadTimeout,
     );
 
     invoice.pdfUrl = pdfUrl;

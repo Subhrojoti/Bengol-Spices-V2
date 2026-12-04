@@ -4,8 +4,7 @@ import { X, Tag, Percent, Plus } from "lucide-react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Button } from "@/components/ui/Button";
 import { QuantityStepper } from "@/components/ui/QuantityStepper";
-import { formatCurrency } from "@/utils/currency";
-import { resolveProductPrice } from "@/utils/pricing";
+import { formatProductPrice, resolveProductPrice } from "@/utils/pricing";
 import { unitForCounting } from "@/utils/uom";
 import { htmlToText } from "@/utils/htmlToText";
 import { colors } from "@/theme/colors";
@@ -16,11 +15,12 @@ interface ProductDetailModalProps {
   visible: boolean;
   product: PublicProduct | null;
   storeType: StoreType;
+  cartQuantity?: number;
   onClose: () => void;
   onAdd: (product: PublicProduct, quantity: number) => void;
 }
 
-export function ProductDetailModal({ visible, product, storeType, onClose, onAdd }: ProductDetailModalProps) {
+export function ProductDetailModal({ visible, product, storeType, cartQuantity, onClose, onAdd }: ProductDetailModalProps) {
   const { width: screenWidth } = useWindowDimensions();
   const [quantity, setQuantity] = useState(1);
   const [activeImage, setActiveImage] = useState(0);
@@ -104,7 +104,7 @@ export function ProductDetailModal({ visible, product, storeType, onClose, onAdd
               </View>
             </View>
             <Text className="mt-1 font-sans-semibold text-sm text-ink-500">
-              {formatCurrency(price)} / {product.uom} · Min {product.minOrderQty}
+              {formatProductPrice(price, product)} · Min {product.minOrderQty}
             </Text>
 
             <View className="mt-4 rounded-2xl border border-sand bg-white p-4">
@@ -136,13 +136,19 @@ export function ProductDetailModal({ visible, product, storeType, onClose, onAdd
               </View>
             ) : null}
 
-            <View className="mt-6 flex-row items-center gap-3">
-              <Text className="font-sans-semibold text-sm text-ink-700">Quantity ({unitForCounting(product.uom)})</Text>
-            </View>
-            <View className="mt-2 flex-row items-center gap-3">
-              <QuantityStepper value={quantity} min={minQuantity} onChange={setQuantity} size="md" accessibilityLabel={`Quantity of ${product.name}`} />
-              <Button label="Add Product" icon={<Plus size={16} color={colors.white} />} onPress={handleAdd} className="flex-1" />
-            </View>
+            {cartQuantity !== undefined ? (
+              <Text className="mt-6 font-sans-semibold text-sm text-ink-700">
+                In cart · {cartQuantity} {unitForCounting(product.uom)}. Change the quantity in your cart.
+              </Text>
+            ) : (
+              <>
+                <Text className="mt-6 font-sans-semibold text-sm text-ink-700">Quantity ({unitForCounting(product.uom)})</Text>
+                <View className="mt-2 flex-row items-center gap-3">
+                  <QuantityStepper value={quantity} min={minQuantity} onChange={setQuantity} size="md" accessibilityLabel={`Quantity of ${product.name}`} />
+                  <Button label="Add Product" icon={<Plus size={16} color={colors.white} />} onPress={handleAdd} className="flex-1" />
+                </View>
+              </>
+            )}
           </View>
         </ScrollView>
       </SafeAreaView>

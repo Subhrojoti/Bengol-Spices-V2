@@ -1,7 +1,9 @@
+import ProductCategoryPicker from "../../../../components/common/ProductCategoryPicker";
+import ProductAvailability from "../../../../components/ProductAvailability";
 import useObjectUrl from "../../../../hooks/useObjectUrl";
 import CategoryMinimums from "../../../../components/common/CategoryMinimums";
 import { CATEGORY_MINIMUMS, categoryMinimumErrors } from "../../../../utils/categoryMinimums";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { toast } from "sonner";
 import {
   BadgeCheck,
@@ -28,7 +30,7 @@ import {
   BtnLink,
   BtnClearFormatting,
 } from "react-simple-wysiwyg";
-import { createProduct, getAllProducts } from "../../../../api/services";
+import { createProduct } from "../../../../api/services";
 import { UOM_OPTIONS } from "../../../../utils/uom";
 import { chainErrors } from "../../../../utils/chainPricing";
 
@@ -54,6 +56,7 @@ const EMPTY = {
   title: "",
   description: "",
   category: "",
+  blockedStoreTypes: "[]",
   sku: "",
   uom: "",
   packetsPerChain: "",
@@ -193,31 +196,11 @@ export default function ProductCreation() {
   const [certDraft, setCertDraft] = useState("");
   const [frontImage, setFrontImage] = useState(null);
   const [backImage, setBackImage] = useState(null);
-  const [categories, setCategories] = useState([]);
   const [loading, setLoading] = useState(false);
   const [touched, setTouched] = useState(false);
 
   const frontPreview = useObjectUrl(frontImage);
   const backPreview = useObjectUrl(backImage);
-
-  /* Existing categories power the suggestion list, so the catalog does not
-     drift into "Spices", "spices" and "Spice". */
-  useEffect(() => {
-    const controller = new AbortController();
-    const loadCategories = async () => {
-      try {
-        const res = await getAllProducts({ signal: controller.signal });
-        const list = [
-          ...new Set((res?.products || []).map((p) => p.category).filter(Boolean)),
-        ].sort();
-        if (!controller.signal.aborted) setCategories(list);
-      } catch {
-        /* Suggestions are a convenience; the field still accepts free text */
-      }
-    };
-    loadCategories();
-    return () => controller.abort();
-  }, []);
 
   const set = (key) => (e) =>
     setForm((prev) => ({ ...prev, [key]: e.target.value }));
@@ -401,23 +384,8 @@ export default function ProductCreation() {
             subtitle="How it is grouped and identified."
             icon={<Tag size={17} />}>
             <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
-              <Field
-                label="Category"
-                required
-                error={show("category")}
-                hint={categories.length ? `${categories.length} in use` : undefined}>
-                <input
-                  value={form.category}
-                  onChange={set("category")}
-                  list="product-categories"
-                  placeholder="Spices"
-                  className={inputClass(show("category"))}
-                />
-                <datalist id="product-categories">
-                  {categories.map((c) => (
-                    <option key={c} value={c} />
-                  ))}
-                </datalist>
+              <Field label="Category" required error={show("category")}>
+                <ProductCategoryPicker value={form.category} onSelect={category => setForm(prev => ({ ...prev, category }))} className={inputClass(show("category"))} />
               </Field>
 
               <Field label="SKU" required error={show("sku")} hint="must be unique">
@@ -570,6 +538,7 @@ export default function ProductCreation() {
             title="Role-Based Pricing"
             subtitle="Per store type. Leave blank to charge the standard price."
             icon={<Tag size={17} />}>
+            <ProductAvailability value={form.blockedStoreTypes} onChange={value => setForm(prev => ({ ...prev, blockedStoreTypes: value }))} />
             <div className="mb-4 flex items-start gap-2.5 rounded-xl border border-blue-200 bg-blue-50 px-4 py-3">
               <Info size={15} className="mt-0.5 shrink-0 text-blue-600" />
               <p className="text-[13px] leading-relaxed text-blue-800">

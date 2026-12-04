@@ -6,7 +6,17 @@ export function useNotifications() {
   const focused = useIsFocused();
   return useQuery({
     queryKey: ["notifications"],
-    queryFn: notificationApi.getMyNotifications,
+    queryFn: ({ signal }) => notificationApi.getMyNotifications(signal),
+    enabled: focused,
+    refetchInterval: focused ? 60 * 1000 : false,
+  });
+}
+
+export function useUnreadNotifications() {
+  const focused = useIsFocused();
+  return useQuery({
+    queryKey: ["notifications", "unread"],
+    queryFn: ({ signal }) => notificationApi.getUnreadCount(signal),
     enabled: focused,
     refetchInterval: focused ? 60 * 1000 : false,
   });

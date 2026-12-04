@@ -70,10 +70,47 @@ test('logout preserves its explicit old token and cannot expire a new session', 
 
 test('unauthenticated wrong-password responses do not trigger logout', async () => {
   const { api, storage, setUnauthorizedHandler } = sessionClient();
-  storage.value = null;
+  storage.value = 'previous-session';
   let signedOut = 0;
   setUnauthorizedHandler(() => signedOut++);
-  api.defaults.adapter = config => Promise.reject(new axios.AxiosError('Wrong password', 'ERR_BAD_REQUEST', config, null, { status: 401 }));
+  api.defaults.adapter = config => {
+    assert.equal(config.headers.Authorization, undefined);
+    return Promise.reject(new axios.AxiosError('Wrong password', 'ERR_BAD_REQUEST', config, null, { status: 401 }));
+  };
   await assert.rejects(api.post('/auth/agent/login'));
   assert.equal(signedOut, 0);
+});
+
+test('a delayed credential response cannot restore a cleared or replaced session', async () => {
+  const module = { exports: {} };
+  const operations = [];
+  let release;
+  let onFirstWrite;
+  const writing = new Promise(resolve => { onFirstWrite = resolve; });
+  const source = ts.transpileModule(fs.readFileSync(require.resolve('../src/utils/tokenStorage.ts'), 'utf8'), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  vm.runInNewContext(source, { module, exports: module.exports, require() {
+    return {
+      async setItemAsync(_key, value) {
+        operations.push(value);
+        if (value === 'old') {
+          onFirstWrite();
+          await new Promise(resolve => { release = resolve; });
+        }
+      },
+      async deleteItemAsync() { operations.push('removed'); },
+    };
+  } });
+  const { tokenStorage } = module.exports;
+  const old = tokenStorage.set('old');
+  await writing;
+  const logout = tokenStorage.clear('old');
+  const login = tokenStorage.set('new');
+  assert.equal(await tokenStorage.replace('old', 'delayed-password-change'), false);
+  assert.equal(await tokenStorage.clear('old'), false);
+  release();
+  await Promise.all([old, logout, login]);
+  assert.deepEqual(operations, ['old', 'removed', 'new']);
+  assert.equal(await tokenStorage.get(), 'new');
 });

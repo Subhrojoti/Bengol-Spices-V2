@@ -2,8 +2,11 @@ import { lazy } from "react";
 import DashboardIcon from "@mui/icons-material/Dashboard";
 
 import Inventory2Icon from "@mui/icons-material/Inventory2";
+import MenuBookIcon from "@mui/icons-material/MenuBook";
+import RuleIcon from "@mui/icons-material/Rule";
 import ListAltIcon from "@mui/icons-material/ListAlt";
 import Groups3Icon from "@mui/icons-material/Groups3";
+import StorefrontIcon from "@mui/icons-material/Storefront";
 import PersonIcon from "@mui/icons-material/Person";
 import AddLocationIcon from "@mui/icons-material/AddLocation";
 import PaymentIcon from "@mui/icons-material/Payment";
@@ -20,7 +23,12 @@ const OrderManagement = lazy(() => import("../pages/Admin/Tabs/Orders/AdminOrder
 const ReturnManagement = lazy(() => import("../pages/Admin/Tabs/Returns/ReturnManagement"));
 const ProductCreation = lazy(() => import("../pages/Admin/Tabs/ProductCreation/ProductCreation"));
 const AllProducts = lazy(() => import("../pages/Admin/Tabs/AllProducts/AllProducts"));
+const CataloguePreview = lazy(() => import("../pages/Admin/Tabs/CataloguePreview"));
+const AggregateOrderMinimum = lazy(() => import("../pages/Admin/Tabs/AggregateOrderMinimum"));
 const Agent = lazy(() => import("../pages/Admin/Tabs/Agent/Agent"));
+const StoreManagement = lazy(() => import("../pages/Admin/Tabs/Stores/StoreManagement"));
+const Warehouses = lazy(() => import("../pages/Admin/Tabs/Warehouses/Warehouses"));
+const AgentDuty = lazy(() => import("../pages/Admin/Tabs/Agent/AgentDuty"));
 const PaymentInfo = lazy(() => import("../pages/Admin/Tabs/PaymentInfo/PaymentInfo"));
 const Targets = lazy(() => import("../pages/Admin/Tabs/Targets/Targets"));
 const ProductSales = lazy(() => import("../pages/Admin/Tabs/ProductSales/ProductSales"));
@@ -85,6 +93,9 @@ export const employeeRoutes = [
     permission: "canGetAllOrders",
     component: OrderManagement,
   },
+  { label: "Stores", path: "stores", group: "Operations", icon: StorefrontIcon, permission: ["canViewStores", "canReviewStoreChanges"], component: StoreManagement },
+  { label: "Warehouses", path: "warehouses/*", navigationPath: "warehouses", group: "Operations", icon: Inventory2Icon, component: Warehouses, warehouseMembership: true },
+  { label: "Attendance & Live Tracking", path: "agent-duty", group: "People", icon: Groups3Icon, component: AgentDuty, permission: "canViewAgentAttendance", mainOnly: true },
   { label: "Bills", path: "bills", group: "Operations", icon: ListAltIcon, permission: "canViewBills", component: Bills },
   {
     label: "Returns",
@@ -110,6 +121,8 @@ export const employeeRoutes = [
     permission: "canManageProducts",
     component: AllProducts,
   },
+  { label: "Catalogue Preview", path: "catalogue-preview", group: "Catalog", icon: MenuBookIcon, permission: "canViewCatalogue", component: CataloguePreview },
+  { label: "Order Minimum", path: "order-minimum", group: "Catalog", icon: RuleIcon, permission: "canManageOrderMinimum", component: AggregateOrderMinimum },
   {
     label: "Payment Info",
     path: "payment-summary",

@@ -1,6 +1,6 @@
 import { api } from "./client";
 import { unwrapList } from "./unwrap";
-import type { Order } from "@/types/api";
+import type { Order, OrderListEntry } from "@/types/api";
 
 export interface RazorpaySessionResponse {
   razorpayOrderId: string;
@@ -18,6 +18,7 @@ export interface QrStatusResponse {
   paid: boolean;
   status: "active" | "closed";
   amountReceived: number;
+  awaitingSettlement?: boolean;
 }
 
 export interface PlaceOrderInput {
@@ -31,19 +32,35 @@ export interface PlaceOrderInput {
   requestId?: string;
 }
 
+function orderList(data: unknown): OrderListEntry[] {
+  const orders = unwrapList<OrderListEntry>(data);
+  if (orders.some(order => typeof order.orderId !== "string" || typeof order.status !== "string" ||
+    !Array.isArray(order.products) || order.products.some(product => typeof product?.name !== "string"))) {
+    throw new Error("The server returned incomplete order data. Please refresh and try again.");
+  }
+  return orders;
+}
+
 export const orderApi = {
-  getMyOrders: (signal?: AbortSignal): Promise<Order[]> => api.get("/agent/orders/my-orders", { signal }).then((r) => unwrapList<Order>(r.data)),
+  getCompletedOrders: (signal?: AbortSignal): Promise<OrderListEntry[]> =>
+    api.get("/agent/orders/my-orders", { params: { view: "mobile-completed" }, signal })
+      .then((r) => orderList(r.data).filter(order => order.dueAmount === 0 && order.status !== "CANCELLED")),
 
-  getOrdersByStore: (consumerId: string, signal?: AbortSignal): Promise<Order[]> =>
-    api.get(`/agent/orders/store/${encodeURIComponent(consumerId)}`, { signal }).then((r) => unwrapList<Order>(r.data)),
+  getOrdersByStore: (consumerId: string, signal?: AbortSignal): Promise<OrderListEntry[]> =>
+    api.get(`/agent/orders/store/${encodeURIComponent(consumerId)}`, { params: { view: "mobile" }, signal }).then((r) => orderList(r.data)),
 
-  getDueOrders: (signal?: AbortSignal): Promise<Order[]> => api.get("/agent/orders/due-orders", { signal }).then((r) => unwrapList<Order>(r.data)),
+  getDueOrders: (signal?: AbortSignal): Promise<OrderListEntry[]> =>
+    api.get("/agent/orders/due-orders", { params: { view: "mobile" }, signal }).then((r) => orderList(r.data)),
 
   /** One of the agent's own orders, without downloading the whole list. */
   getOrder: (orderId: string, signal?: AbortSignal): Promise<Order> =>
     api.get<{ success: true; order: Order }>(`/agent/orders/mine/${encodeURIComponent(orderId)}`, { signal }).then((r) => {
-      if (!r.data?.order) throw new Error("Couldn't find this order.");
-      return r.data.order;
+      const order = r.data?.order;
+      if (order?.orderId !== orderId || typeof order.status !== "string" ||
+        !Array.isArray(order.products) || order.products.some(product => typeof product?.name !== "string")) {
+        throw new Error("Couldn't load the order details. Please try again.");
+      }
+      return Array.isArray(order.statusHistory) ? order : { ...order, statusHistory: [] };
     }),
 
   placeOrder: (input: PlaceOrderInput) =>
@@ -87,9 +104,15 @@ export const orderApi = {
       .post<{ success: true } & QrSessionResponse>("/agent/orders/razorpay/create-due-qr", { orderId, amount })
       .then((r) => r.data),
 
-  checkQrPaymentStatus: (qrCodeId: string) =>
+  recoverDuePaymentQr: (orderId: string, signal?: AbortSignal) =>
+    api.get<{ qr: QrSessionResponse | null; blocked: boolean }>(`/agent/orders/mine/${encodeURIComponent(orderId)}/payment-qr`, { signal }).then(r => r.data),
+
+  closeDuePaymentQr: (orderId: string, qrCodeId: string) =>
+    api.post<{ closed: boolean; paid: boolean }>(`/agent/orders/mine/${encodeURIComponent(orderId)}/payment-qr/${encodeURIComponent(qrCodeId)}/close`).then(r => r.data),
+
+  checkQrPaymentStatus: (qrCodeId: string, signal?: AbortSignal) =>
     api
-      .get<{ success: true } & QrStatusResponse>(`/agent/orders/razorpay/qr-status/${encodeURIComponent(qrCodeId)}`)
+      .get<{ success: true } & QrStatusResponse>(`/agent/orders/razorpay/qr-status/${encodeURIComponent(qrCodeId)}`, { signal })
       .then((r) => r.data),
 
   verifyQrAndPlaceOrder: (qrCodeId: string, amount: number, orderPayload: PlaceOrderInput) =>

@@ -18,12 +18,14 @@ import invoiceRoutes from "./routes/invoice.routes.js";
 import incentiveRoutes from "./routes/incentive.routes.js";
 import eventRoutes from "./routes/events.routes.js";
 import mongoose from "mongoose";
+import warehouseRoutes from "./routes/warehouse.routes.js";
 import {
   LIVE_ORIGINS,
   frontendBaseUrl,
   frontendOrigins,
 } from "./utils/frontendUrl.js";
 import { reportMissingConfig } from "./utils/checkConfig.js";
+import deliveryQrWebhookRoutes from "./routes/deliveryQrWebhook.routes.js";
 import { closeEventStreams } from "./services/liveEvents.js";
 import { secureStoredInvoices } from "./services/invoice.service.js";
 // import { seedFAQs } from "./utils/seedFaqs.js";
@@ -62,6 +64,8 @@ app.get("/health", (req, res) => {
   });
 });
 
+// Razorpay signatures cover the original body bytes.
+app.use("/webhooks/razorpay", deliveryQrWebhookRoutes);
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 
@@ -155,6 +159,7 @@ if (process.env.NODE_ENV === "production") {
 // ✅ USE ROUTER, NOT CONTROLLER
 app.use("/agent", agentRoutes);
 app.use("/admin", adminRoutes);
+app.use("/api/warehouses", warehouseRoutes);
 app.use("/employee", employeeRoutes);
 app.use("/auth", authRoute);
 app.use("/agent/store", storeRoutes);

@@ -1,13 +1,14 @@
 import crypto from "crypto";
 import { guardPartnerAssignment } from "../services/deliveryPartnerActivity.service.js";
+import { warehouseFilter } from "../services/warehouseAccess.service.js";
 import { effectiveMinimum } from "../utils/orderMinimums.js";
 import { newOrderCredit, deliveredCredit } from "../utils/orderCredit.js";
 import { paymentTotals } from "../utils/paymentTotals.js";
-import DispatchMapping from "../models/DispatchMapping.js";
+import { confirmPlacedOrder } from "../services/orderConfirmation.service.js";
 import { agentCollectionReport } from "../services/agentCollectionReport.service.js";
 import { createInitialOrderRecords } from "../services/initialOrder.service.js";
 import { preflightInitialPayment } from "../services/orderPreflight.service.js";
-import { createInvoiceFromOrder, regenerateInvoicePDF } from "../services/invoice.service.js";
+import { regenerateInvoicePDF } from "../services/invoice.service.js";
 import Counter from "../models/Counter.js";
 import DeliveryPartner from "../models/DeliveryPartner.js";
 import Employee from "../models/Employee.js";
@@ -15,6 +16,7 @@ import Admin from "../models/Admin.js";
 import Order from "../models/Order.js";
 import Store from "../models/store.js";
 import Product from "../models/Product.js";
+import { blockedForStore } from "../utils/productAvailability.js";
 import Invoice from "../models/Invoice.js";
 import { createShiprocketOrder } from "../services/shiprocket.service.js";
 import Payment from "../models/Payment.js";
@@ -205,11 +207,12 @@ const signatureMatches = (razorpayOrderId, razorpayPaymentId, signature) => {
    cannot both pass the check and oversell the last unit. A null result means
    there was not enough left.
    ============================= */
-export const releaseStock = async (lines) => {
+export const releaseStock = async (lines, session = null) => {
   for (const line of lines) {
     await Product.updateOne(
       { _id: line.productId },
       { $inc: { stock: line.quantity } },
+      { session },
     );
   }
 };
@@ -377,6 +380,10 @@ export const placeOrder = async (req, res) => {
       if (already) return await replyToExistingOrder(already);
     }
 
+    if (req.user.warehouseId) return res.status(409).json({
+      success: false, message: "Ordering is not available for your assigned warehouse yet. Contact the office.",
+    });
+
     /* =============================
        STORE VALIDATION + OWNERSHIP
        ============================= */
@@ -477,6 +484,12 @@ export const placeOrder = async (req, res) => {
       }
       if (productDoc.uom === "chain" && !Number.isSafeInteger(Number(item.quantity))) {
         return res.status(400).json({ success: false, message: `${productDoc.name}: order a whole number of chains.` });
+      }
+      if (blockedForStore(productDoc, storeType)) {
+        return res.status(400).json({ success: false, message: `${productDoc.name} is not available for ${storeType} stores. Remove it from the cart.` });
+      }
+      if (productDoc.packetToChainConvertedAt && String(item.uom).trim().toLowerCase() !== "chain") {
+        return res.status(409).json({ success: false, message: `${productDoc.name} is now sold in chains. Refresh the catalogue and add the product again.` });
       }
 
       const productKey = String(productDoc._id);
@@ -660,6 +673,8 @@ export const placeOrder = async (req, res) => {
       },
       status: "PLACED",
       invoicePolicy: "ON_CONFIRMATION",
+      pricingStoreType: store.storeType,
+      pricingStoreTypeVersion: store.storeTypeVersion || 0,
       statusHistory: [
         {
           status: "PLACED",
@@ -862,7 +877,7 @@ export const getOrdersByStoreConsumerId = async (req, res) => {
       user.role === "ADMIN" ||
       (user.role === "EMPLOYEE" && user.permissions?.canGetAllOrders === true)
     ) {
-      const orders = await Order.find({ consumerId })
+      const orders = await Order.find({ consumerId, ...warehouseFilter(null) })
         .sort({ createdAt: -1 })
         .lean();
 
@@ -970,7 +985,7 @@ export const getAllOrders = async (req, res) => {
        each into a full document object only to turn it straight back into
        JSON took most of the time this request spent (about three quarters
        of it at 1,500 orders). What is sent is the same. */
-    const orders = await Order.find().sort({ createdAt: -1 }).lean();
+    const orders = await Order.find(warehouseFilter(null)).sort({ createdAt: -1 }).lean();
 
     // ✅ match using STRING orderId
     const orderIds = orders.map((order) => order.orderId);
@@ -1019,6 +1034,7 @@ export const getAllOrders = async (req, res) => {
 export const getActiveOrders = async (req, res) => {
   try {
     const orders = await Order.find({
+      ...warehouseFilter(null),
       status: {
         $in: ["PLACED", "CONFIRMED", "ASSIGNED", "SHIPPED", "OUT_FOR_DELIVERY"],
       },
@@ -1041,84 +1057,14 @@ export const getActiveOrders = async (req, res) => {
   }
 };
 
-// Confirm order (ADMIN)
+// Confirm an order in the office workspace selected by the authenticated route.
 export const confirmOrder = async (req, res) => {
   try {
-    const { orderId } = req.params;
-    const expectedRevision = req.body?.expectedRevision;
-    if (expectedRevision !== undefined && (!Number.isSafeInteger(expectedRevision) || expectedRevision < 0)) return res.status(400).json({ success: false, message: "Invalid order revision" });
-
-    const order = await Order.findOne({ orderId });
-
-    if (!order) {
-      return res.status(404).json({
-        success: false,
-        message: "Order not found",
-      });
-    }
-
-    if (order.status !== "PLACED") {
-      return res.status(400).json({
-        success: false,
-        message: "Only PLACED orders can be confirmed",
-      });
-    }
-
-    /* One conditional update, not read → change → save. The save wrote
-       "CONFIRMED" over whatever the order had become in the meantime: an
-       order cancelled a moment earlier (its stock already handed back) came
-       back to life as confirmed, and two people confirming together both
-       succeeded and logged it twice. The filter only matches an order that
-       is still PLACED. */
-    const actor = await actorOf(req.user);
-    const mapping = await DispatchMapping.findOne({ agentId: order.agentId }).lean();
-    const existingPartner = order.delivery?.partnerId ? await DeliveryPartner.findOne({ _id: order.delivery.partnerId, status: "ACTIVE" }).select("name").lean() : null;
-    const partner = existingPartner || (mapping?.enabled !== false && mapping?.partnerId ? await DeliveryPartner.findOne({ _id: mapping.partnerId, status: "ACTIVE" }).select("name").lean() : null);
-    const now = new Date();
-    let invoice;
-    const confirmed = await mongoose.connection.transaction(async session => {
-      if (partner) await guardPartnerAssignment(partner._id, session);
-      const updated = await Order.findOneAndUpdate(
-      { _id: order._id, status: "PLACED", ...(expectedRevision !== undefined && { revision: expectedRevision }) },
-      {
-        $set: { status: partner ? "ASSIGNED" : "CONFIRMED", ...(partner && !existingPartner && { "delivery.partnerId": partner._id, "delivery.assignedAt": now, "delivery.assignedBy": actor.id }) },
-        ...(!partner && order.delivery?.partnerId && { $unset: { "delivery.partnerId": "", "delivery.assignedAt": "", "delivery.assignedBy": "" } }),
-        $push: {
-          statusHistory: { $each: [{ status: "CONFIRMED", changedAt: now, changedBy: { id: actor.id, role: actor.role } }, ...(partner ? [{ status: "ASSIGNED", changedAt: now, changedBy: { id: actor.id, role: actor.role } }] : [])] },
-          ...(partner && !existingPartner && { assignmentHistory: { partnerId: partner._id, previousPartnerId: order.delivery?.partnerId || undefined, partnerName: partner.name, at: now, mode: "AUTO", by: actor } }),
-        },
-      },
-      { new: true, session },
-      );
-      if (updated?.invoicePolicy === "ON_CONFIRMATION") invoice = await createInvoiceFromOrder(updated, { session, generatePdf: false, throwOnError: true });
-      return updated;
-    });
-
-    if (!confirmed) {
-      return res.status(409).json({
-        success: false,
-        message:
-          "This order was changed a moment ago. Refresh to see where it stands.",
-      });
-    }
-
-    if (invoice && !invoice.pdfUrl) await regenerateInvoicePDF(invoice, confirmed);
-    if (partner && !existingPartner) {
-      await recordDeliveryEvent({ orderId, action: "ASSIGNED", by: actor, partnerId: partner._id, partnerName: partner.name, note: "Assigned on order confirmation" });
-      await createNotification({ title: "New Order Assigned", message: `You have a new order (${orderId}) assigned`, recipientId: partner._id, recipientModel: "DeliveryPartner", meta: { orderId } }).catch(error => console.error("AUTO ASSIGN NOTIFICATION ERROR:", error.message));
-    }
-    res.json({
-      success: true,
-      message: "Order confirmed successfully",
-      statusHistory: confirmed.statusHistory,
-      assignment: { assigned: Boolean(partner), partnerId: partner?._id || null, warning: partner ? null : "Order confirmed without a delivery partner. Assign an active partner in Dispatch." },
-    });
+    return res.json(await confirmPlacedOrder({ orderId: req.params.orderId, user: req.user,
+      expectedRevision: req.body?.expectedRevision, warehouseId: req.warehouseScope?.warehouseId }));
   } catch (error) {
-    console.error("CONFIRM ORDER ERROR:", error);
-    res.status(error.status || 500).json({
-      success: false,
-      message: error.status ? error.message : "Failed to confirm order",
-    });
+    if (!error.status) console.error("CONFIRM ORDER ERROR:", error);
+    return res.status(error.status || 500).json({ success: false, message: error.status ? error.message : "Failed to confirm order" });
   }
 };
 // Cancel Order (ADMIN / EMPLOYEE)
@@ -1135,7 +1081,7 @@ export const cancelOrder = async (req, res) => {
       });
     }
 
-    const order = await Order.findOne({ orderId });
+    const order = await Order.findOne({ orderId, ...warehouseFilter(null) });
 
     if (!order) {
       return res.status(404).json({
@@ -1186,37 +1132,43 @@ export const cancelOrder = async (req, res) => {
        matches an order that is not already cancelled or delivered, so the
        second request changes nothing and gets null back. Stock is released
        only by the request that actually performed the transition. */
-    const cancelled = await Order.findOneAndUpdate(
-      { _id: order._id, status: { $nin: ["CANCELLED", "DELIVERED"] } },
-      {
-        $set: {
-          status: "CANCELLED",
-          cancellation: {
-            reason: reason.trim(),
-            cancelledAt: new Date(),
-            cancelledBy: {
-              id: cancelledById,
-              name: cancelledByName,
-              role: cancelledByRole,
-            },
-          },
-        },
-        $push: {
-          statusHistory: {
+    const cancelled = await mongoose.connection.transaction(async session => {
+      const updated = await Order.findOneAndUpdate(
+        { _id: order._id, status: { $nin: ["CANCELLED", "DELIVERED"] } },
+        {
+          $set: {
             status: "CANCELLED",
-            // Set here rather than leaning on the schema default, so the
-            // entry carries a time whatever the driver does with defaults
-            // on a $push.
-            changedAt: new Date(),
-            changedBy: {
-              id: cancelledById,
-              role: cancelledByRole,
+            cancellation: {
+              reason: reason.trim(),
+              cancelledAt: new Date(),
+              cancelledBy: {
+                id: cancelledById,
+                name: cancelledByName,
+                role: cancelledByRole,
+              },
+            },
+          },
+          $push: {
+            statusHistory: {
+              status: "CANCELLED",
+              changedAt: new Date(),
+              changedBy: {
+                id: cancelledById,
+                role: cancelledByRole,
+              },
             },
           },
         },
-      },
-      { new: true },
-    );
+        { new: true, session },
+      );
+
+      if (!updated) return null;
+      const lines = (updated.products || [])
+        .filter(item => item.productId && Number(item.quantity) > 0)
+        .map(item => ({ productId: item.productId, quantity: Number(item.quantity) }));
+      await releaseStock(lines, session);
+      return updated;
+    });
 
     // Another request cancelled it (or it was delivered) in between
     if (!cancelled) {
@@ -1224,22 +1176,6 @@ export const cancelOrder = async (req, res) => {
         success: false,
         message: "Order is already cancelled",
       });
-    }
-
-    /* Goods never left, so the stock this order was holding goes back.
-       Released only after the cancellation is recorded: an order that failed
-       to save must not hand stock back, or it would be sold twice. */
-    const linesToReturn = (cancelled.products || [])
-      .filter((item) => item.productId && Number(item.quantity) > 0)
-      .map((item) => ({
-        productId: item.productId,
-        quantity: Number(item.quantity),
-      }));
-
-    if (linesToReturn.length) {
-      await releaseStock(linesToReturn).catch((restoreError) =>
-        console.error("STOCK RESTORE ON CANCEL FAILED:", restoreError),
-      );
     }
 
     // A partner had it: the cancellation belongs in the delivery trail too
@@ -1283,7 +1219,7 @@ export const assignDeliveryPartner = async (req, res) => {
       });
     }
 
-    const order = await Order.findOne({ orderId });
+    const order = await Order.findOne({ orderId, ...warehouseFilter(null) });
 
     if (!order) {
       return res.status(404).json({
@@ -1313,7 +1249,7 @@ export const assignDeliveryPartner = async (req, res) => {
 
     // A malformed id used to reach the database and answer 500
     const partner = mongoose.isValidObjectId(partnerId)
-      ? await DeliveryPartner.findById(partnerId)
+      ? await DeliveryPartner.findOne({ _id: partnerId, ...warehouseFilter(null) })
       : null;
 
     if (!partner || partner.status !== "ACTIVE") {
@@ -1453,7 +1389,7 @@ export const updateDeliveryStatus = async (req, res) => {
     const { orderId } = req.params;
     const { status } = req.body;
 
-    const order = await Order.findOne({ orderId });
+    const order = await Order.findOne({ orderId, ...warehouseFilter(req.user.warehouseId) });
 
     if (!order) {
       return res.status(404).json({
@@ -1904,7 +1840,7 @@ export const getCompletePaymentSummary = async (req, res) => {
     /* =============================
        BUILD ORDER FILTER
        ============================= */
-    const orderFilter = {};
+    const orderFilter = warehouseFilter(req.warehouseScope?.warehouseId);
 
     if (agentId) orderFilter.agentId = agentId;
     if (consumerId) orderFilter.consumerId = consumerId;

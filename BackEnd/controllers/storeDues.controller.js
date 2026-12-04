@@ -5,6 +5,7 @@ import { applyDuePayment } from "../services/payment.service.js";
 import { withStoreLocks } from "../services/storeOperation.service.js";
 import { getCashPayment, withCashVerification } from "../services/cashVerification.service.js";
 import { paymentTotals, publicPayment } from "../utils/paymentTotals.js";
+import { warehouseFilter } from "../services/warehouseAccess.service.js";
 
 const fail = (res, status, message) => res.status(status).json({ success: false, message });
 const pageOf = value => {
@@ -29,7 +30,7 @@ export const getStoreDues = handle("STORE DUES ERROR", async (req, res) => {
     { $match: match },
     { $project: { consumerId: 1, storeName: 1, ownerName: 1, phone: 1, "address.city": 1, currentAgentId: 1, registeredBy: 1, status: 1 } },
     { $lookup: { from: "orders", localField: "consumerId", foreignField: "consumerId", pipeline: [
-      { $match: { status: { $ne: "CANCELLED" } } },
+      { $match: { ...warehouseFilter(req.warehouseScope?.warehouseId), status: { $ne: "CANCELLED" } } },
       { $group: { _id: null, billAmount: { $sum: "$totalAmount" }, recordedAmount: { $sum: "$paidAmount" }, dueAmount: { $sum: { $max: [0, { $ifNull: ["$dueAmount", 0] }] } }, pendingOrders: { $sum: { $cond: [{ $gt: ["$dueAmount", 0] }, 1, 0] } } } },
     ], as: "balance" } },
     { $set: { billAmount: { $ifNull: [{ $first: "$balance.billAmount" }, 0] }, recordedAmount: { $ifNull: [{ $first: "$balance.recordedAmount" }, 0] }, dueAmount: { $ifNull: [{ $first: "$balance.dueAmount" }, 0] }, pendingOrders: { $ifNull: [{ $first: "$balance.pendingOrders" }, 0] } } },
@@ -48,13 +49,13 @@ export const getStoreDueOrders = handle("STORE DUE ORDERS ERROR", async (req, re
   const page = pageOf(req.query.page);
   const store = await Store.findOne({ consumerId: req.params.consumerId }).select(storeFields).lean();
   if (!store) return fail(res, 404, "Store not found");
-  const filter = { consumerId: store.consumerId, status: { $ne: "CANCELLED" }, dueAmount: { $gt: 0 } };
+  const filter = { consumerId: store.consumerId, ...warehouseFilter(req.warehouseScope?.warehouseId), status: { $ne: "CANCELLED" }, dueAmount: { $gt: 0 } };
   const [total, orders] = await Promise.all([Order.countDocuments(filter), Order.find(filter).select("orderId consumerId agentId status totalAmount paidAmount dueAmount dueDate createdAt").sort({ createdAt: 1, _id: 1 }).skip((page - 1) * 20).limit(20).lean()]);
   res.json({ success: true, store, orders: await withCashVerification(orders), total, page, pages: Math.max(1, Math.ceil(total / 20)) });
 });
 
 export const getOfficeOrderPayments = handle("OFFICE ORDER PAYMENTS ERROR", async (req, res) => {
-  const page = pageOf(req.query.page), order = await Order.findOne({ orderId: req.params.orderId }).select("orderId consumerId agentId status totalAmount paidAmount dueAmount deliveryAddress.storeName").lean();
+  const page = pageOf(req.query.page), order = await Order.findOne({ orderId: req.params.orderId, ...warehouseFilter(req.warehouseScope?.warehouseId) }).select("orderId consumerId agentId status totalAmount paidAmount dueAmount deliveryAddress.storeName").lean();
   if (!order) return fail(res, 404, "Order not found");
   const pageSize = 20;
   const [{ totals, payments }] = await Payment.aggregate([
@@ -79,7 +80,7 @@ export const recordOfficeCollection = handle("OFFICE COLLECTION ERROR", async (r
   if (!["string", "number"].includes(typeof amount) || !/^\d+(?:\.\d{1,2})?$/.test(String(amount)) || !Number.isFinite(Number(amount)) || Number(amount) <= 0 || !["CASH", "UPI", "BANK_TRANSFER"].includes(method)) return fail(res, 400, "Enter a positive amount with at most two decimals and a supported payment method");
   if (typeof note !== "string" || note.trim().length < 3 || note.length > 500) return fail(res, 400, "Add a receipt note or transaction reference (3–500 characters)");
   if (typeof clientRequestId !== "string" || !/^[A-Za-z0-9_-]{16,100}$/.test(clientRequestId)) return fail(res, 400, "A valid receipt request identifier is required");
-  const order = await Order.findOne({ orderId: req.params.orderId }).select("consumerId agentId").lean();
+  const order = await Order.findOne({ orderId: req.params.orderId, ...warehouseFilter(req.warehouseScope?.warehouseId) }).select("consumerId agentId").lean();
   if (!order) return fail(res, 404, "Order not found");
   const collector = { id: req.user.role === "ADMIN" ? "office-admin" : String(req.user._id), role: req.user.role, name: req.user.role === "ADMIN" ? "Admin" : req.user.name || "Employee" };
   const result = await withStoreLocks([order.consumerId], () => applyDuePayment({ orderId: req.params.orderId, agentId: order.agentId, amount: Number(amount), method, note: note.trim(), clientRequestId, collector }));

@@ -26,6 +26,7 @@ import usePanelBasePath from "../../../../hooks/usePanelBasePath";
 import { imageThumbnail } from "../../../../utils/image";
 
 const LOW_STOCK = 10;
+const categoryKey = name => name?.trim().replace(/\s+/g, " ").normalize("NFC").toLowerCase() || "";
 
 const SORTS = [
   { key: "newest", label: "Newest" },
@@ -154,11 +155,9 @@ const ProductCard = ({ product, onView, onEdit, onDelete }) => {
         </div>
 
         <div className="mt-2 flex flex-wrap items-center gap-1.5">
-          {product.category && (
-            <span className="rounded-md bg-slate-100 px-1.5 py-0.5 text-[12px] font-medium text-slate-600">
-              {product.category}
-            </span>
-          )}
+          <span className="rounded-md bg-slate-100 px-1.5 py-0.5 text-[12px] font-medium text-slate-600">
+            {product.category?.trim() || "Uncategorized"}
+          </span>
           <span className="rounded-md bg-slate-100 px-1.5 py-0.5 font-mono text-[12px] text-slate-500">
             {product.sku}
           </span>
@@ -199,7 +198,7 @@ export default function AllProducts() {
   const [refreshing, setRefreshing] = useState(false);
 
   const [search, setSearch] = useState("");
-  const [category, setCategory] = useState("ALL");
+  const [category, setCategory] = useState("");
   const [sort, setSort] = useState("newest");
 
   const [editTarget, setEditTarget] = useState(null);
@@ -231,7 +230,7 @@ export default function AllProducts() {
   }, [load]);
 
   const categories = useMemo(
-    () => [...new Set(products.map((p) => p.category).filter(Boolean))].sort(),
+    () => [...new Map(products.filter(p => categoryKey(p.category)).map(p => [categoryKey(p.category), p.category.trim()])).values()].sort(),
     [products],
   );
 
@@ -251,7 +250,7 @@ export default function AllProducts() {
     const term = search.trim().toLowerCase();
 
     const filtered = products
-      .filter((p) => category === "ALL" || p.category === category)
+      .filter((p) => !category || categoryKey(p.category) === category)
       .filter((p) =>
         !term
           ? true
@@ -363,9 +362,10 @@ export default function AllProducts() {
       <div className="flex flex-wrap items-center gap-3">
         <div className="flex flex-wrap items-center gap-1.5">
           <button
-            onClick={() => setCategory("ALL")}
+            onClick={() => setCategory("")}
+            aria-pressed={!category}
             className={`rounded-lg px-3 py-1.5 text-[13.5px] font-medium ring-1 ring-inset transition ${
-              category === "ALL"
+              !category
                 ? "bg-blue-600 text-white ring-blue-600"
                 : "bg-white text-slate-600 ring-slate-200 hover:bg-slate-50"
             }`}>
@@ -374,9 +374,10 @@ export default function AllProducts() {
           {categories.map((c) => (
             <button
               key={c}
-              onClick={() => setCategory(c)}
+              onClick={() => setCategory(categoryKey(c))}
+              aria-pressed={category === categoryKey(c)}
               className={`rounded-lg px-3 py-1.5 text-[13.5px] font-medium ring-1 ring-inset transition ${
-                category === c
+                category === categoryKey(c)
                   ? "bg-blue-600 text-white ring-blue-600"
                   : "bg-white text-slate-600 ring-slate-200 hover:bg-slate-50"
               }`}>

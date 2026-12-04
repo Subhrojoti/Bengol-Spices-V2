@@ -4,6 +4,7 @@ import DeliveryPartner from "../models/DeliveryPartner.js";
 import { mayReadStoreHistory } from "../services/storeAccess.service.js";
 import { applyDuePayment } from "../services/payment.service.js";
 import { paymentTotals, publicPayment } from "../utils/paymentTotals.js";
+import { partnerCollectionFilter } from "../services/partnerDeliveryRead.service.js";
 
 const handle = (work) => async (req, res) => {
   res.setHeader("Cache-Control", "no-store");
@@ -12,10 +13,11 @@ const handle = (work) => async (req, res) => {
 };
 const scopedOrder = async (req) => {
   if (typeof req.params.orderId !== "string" || req.params.orderId.length > 100) return null;
-  const order = await Order.findOne({ orderId: req.params.orderId }).lean();
+  const partner = req.user.role === "DELIVERY_PARTNER";
+  const order = await Order.findOne({ orderId: req.params.orderId,
+    ...(partner && partnerCollectionFilter(req.user.id, req.user.warehouseId)) }).lean();
   if (!order) return null;
-  const allowed = req.user.role === "AGENT" ? await mayReadStoreHistory(order.consumerId, req.user.agentId)
-    : String(order.delivery?.partnerId) === String(req.user.id) && ["ASSIGNED", "SHIPPED", "OUT_FOR_DELIVERY", "DELIVERED"].includes(order.status);
+  const allowed = partner || (req.user.role === "AGENT" && await mayReadStoreHistory(order.consumerId, req.user.agentId));
   return allowed ? order : null;
 };
 export const getMobilePaymentHistory = handle(async (req, res) => {
@@ -33,7 +35,8 @@ export const collectDeliveryPayment = handle(async (req, res) => {
   const partner = await DeliveryPartner.findById(req.user.id).select("name").lean();
   const result = await applyDuePayment({ orderId: req.params.orderId, amount: req.body.amount, method: req.body.method,
     note: typeof req.body.note === "string" ? req.body.note.trim().slice(0, 500) : undefined,
-    clientRequestId: req.body.clientRequestId, collector: { id: String(req.user.id), role: "DELIVERY_PARTNER", name: partner?.name || "" },
+    clientRequestId: req.body.clientRequestId, partnerWarehouseId: req.user.warehouseId,
+    collector: { id: String(req.user.id), role: "DELIVERY_PARTNER", name: partner?.name || "" },
   });
   if (!result.ok) return res.status(result.code).json({ success: false, message: result.message });
   res.json({ success: true, paidAmount: result.order.paidAmount, dueAmount: result.order.dueAmount, payment: publicPayment(result.payment), replayed: Boolean(result.replayed), paymentVerification: result.payment.verification?.status || null });

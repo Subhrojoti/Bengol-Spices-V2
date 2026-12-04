@@ -83,7 +83,8 @@ export const getProductSales = async (req, res) => {
       groupBy,
       // The business view shows who sold it; one agent's view has no need
       withAgents: !agentId,
-      withUnsold: true,
+      withUnsold: !req.warehouseScope?.warehouseId,
+      warehouseId: req.warehouseScope?.warehouseId ?? null,
     });
 
     return res.json({
@@ -133,6 +134,7 @@ export const getMyProductSales = async (req, res) => {
       from: range.start,
       to: range.end,
       agentId: req.user.agentId,
+      warehouseId: req.user.warehouseId ?? null,
       groupBy: "day",
       withAgents: false,
       // An agent sees what they have not sold too: that is the point

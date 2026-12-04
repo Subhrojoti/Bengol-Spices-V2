@@ -1,3 +1,5 @@
+import ProductCategoryPicker from "../../../../components/common/ProductCategoryPicker";
+import ProductAvailability from "../../../../components/ProductAvailability";
 import useObjectUrl from "../../../../hooks/useObjectUrl";
 import CategoryMinimums from "../../../../components/common/CategoryMinimums";
 import { CATEGORY_MINIMUMS, categoryMinimumErrors } from "../../../../utils/categoryMinimums";
@@ -33,6 +35,7 @@ import EntityAvatar from "../../../../components/common/EntityAvatar";
 import { updateProduct } from "../../../../api/services";
 import { UOM_OPTIONS } from "../../../../utils/uom";
 import { CHAIN_PRICE_FIELDS, chainErrors, chainRate } from "../../../../utils/chainPricing";
+import PacketToChainConversion from "./PacketToChainConversion";
 import { sanitizeHtml } from "../../../../utils/sanitizeHtml";
 
 const MAX_FILE_SIZE = 5 * 1024 * 1024;
@@ -42,7 +45,6 @@ const ALLOWED_TYPES = ["image/jpeg", "image/png"];
 const REQUIRED = [
   ["name", "Product name"],
   ["title", "Title"],
-  ["category", "Category"],
   ["sku", "SKU"],
   ["uom", "Unit of measure"],
   ["price", "Price"],
@@ -165,6 +167,7 @@ const EditProductDetails = ({ product, onClose, onSuccess }) => {
          cleaned first (utils/sanitizeHtml.js) */
       description: sanitizeHtml(product?.description || ""),
       category: product?.category || "",
+      blockedStoreTypes: JSON.stringify(product?.blockedStoreTypes || []),
       sku: product?.sku || "",
       uom: product?.uom || "",
       packetsPerChain: product?.packetsPerChain ?? "",
@@ -193,6 +196,7 @@ const EditProductDetails = ({ product, onClose, onSuccess }) => {
   const [backImage, setBackImage] = useState(null);
   const [loading, setLoading] = useState(false);
   const [touched, setTouched] = useState(false);
+  const converting = initial.uom === "packet" && form.uom === "chain";
 
   useEffect(() => {
     setForm(initial);
@@ -250,8 +254,13 @@ const EditProductDetails = ({ product, onClose, onSuccess }) => {
       found.minOrderQty = "Minimum order quantity must be at least 1";
     }
 
-    return { ...found, ...categoryMinimumErrors(form), ...chainErrors(form) };
-  }, [form]);
+    const chainValidation = chainErrors(form);
+    for (const field of CHAIN_PRICE_FIELDS) {
+      const saved = chainRate(product?.[field], form.packetsPerChain, form.pricingUnit);
+      if (String(form[field]) === String(saved)) delete chainValidation[field];
+    }
+    return { ...found, ...categoryMinimumErrors(form), ...chainValidation };
+  }, [form, product]);
 
   const show = (key) => (touched ? errors[key] : undefined);
 
@@ -288,6 +297,7 @@ const EditProductDetails = ({ product, onClose, onSuccess }) => {
 
   const handleSubmit = async (e) => {
     e.preventDefault();
+    if (converting) return;
     setTouched(true);
 
     if (Object.keys(errors).length) {
@@ -313,6 +323,7 @@ const EditProductDetails = ({ product, onClose, onSuccess }) => {
       }
     });
     if (form.uom === "chain") data.set("pricingUnit", form.pricingUnit);
+    data.set("previousUom", initial.uom);
     if (String(form.packetsPerChain) !== String(initial.packetsPerChain)) {
       data.set("previousPacketsPerChain", String(initial.packetsPerChain));
     }
@@ -400,6 +411,9 @@ const EditProductDetails = ({ product, onClose, onSuccess }) => {
           </button>
         </header>
 
+        {converting ? <PacketToChainConversion product={product} busy={loading} setBusy={setLoading}
+          onBack={() => setForm(prev => ({ ...prev, uom: "packet" }))}
+          onSuccess={() => { toast.success(`${product.name} converted to Chain`); onSuccess?.(); onClose(); }} /> : <>
         {/* BODY */}
         <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-5">
           <Section
@@ -464,12 +478,8 @@ const EditProductDetails = ({ product, onClose, onSuccess }) => {
             subtitle="How it is grouped and identified."
             icon={<Tag size={17} />}>
             <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
-              <Field label="Category" required error={show("category")}>
-                <input aria-label="Category"
-                  value={form.category}
-                  onChange={set("category")}
-                  className={inputClass(show("category"))}
-                />
+              <Field label="Category" error={show("category")}>
+                <ProductCategoryPicker value={form.category} onSelect={category => setForm(prev => ({ ...prev, category }))} className={inputClass(show("category"))} />
               </Field>
 
               <Field label="SKU" required error={show("sku")} hint="must be unique">
@@ -488,11 +498,17 @@ const EditProductDetails = ({ product, onClose, onSuccess }) => {
                 <select
                   aria-label="Unit of measure"
                   value={form.uom}
-                  onChange={set("uom")}
+                  onChange={event => {
+                    if (event.target.value === "chain" && initial.uom === "packet" && dirty) {
+                      toast.error("Save or revert your other product changes before starting the conversion.");
+                      return;
+                    }
+                    set("uom")(event);
+                  }}
                   disabled={initial.uom === "chain"}
                   className={inputClass(show("uom"))}>
                   <option value="">Select</option>
-                  {UOM_OPTIONS.filter(u => u.value !== "chain" || initial.uom === "chain").map((u) => (
+                  {UOM_OPTIONS.filter(u => u.value !== "chain" || ["chain", "packet"].includes(initial.uom)).map((u) => (
                     <option key={u.value} value={u.value}>
                       {u.label}
                     </option>
@@ -630,6 +646,7 @@ const EditProductDetails = ({ product, onClose, onSuccess }) => {
             title="Role-Based Pricing"
             subtitle="Per store type. Clear a field to fall back to the standard price."
             icon={<Tag size={17} />}>
+            <ProductAvailability value={form.blockedStoreTypes} onChange={value => setForm(prev => ({ ...prev, blockedStoreTypes: value }))} />
             <div className="mb-4 flex items-start gap-2.5 rounded-xl border border-blue-200 bg-blue-50 px-4 py-3">
               <Info size={15} className="mt-0.5 shrink-0 text-blue-600" />
               <p className="text-[13px] leading-relaxed text-blue-800">
@@ -716,6 +733,7 @@ const EditProductDetails = ({ product, onClose, onSuccess }) => {
             </button>
           </div>
         </footer>
+        </>}
       </form>
     </Dialog>
   );

@@ -54,7 +54,7 @@ test('switching ranking updates podium, rows and personal standing, including an
   const row = (id, rank, earnedAmount, sales) => ({ agentId: id, rank, name: id, earnedAmount, sales, state: 'WB', ordersDelivered: 2, completedTargets: 1 });
   const entries = Array.from({ length: 10 }, (_, i) => row('A' + i, i + 1, 100 - i, 1000 - i * 10));
   const reports = {
-    INCENTIVE: { data: entries, totalAgents: 25, myStanding: row('ME', 22, 7, 4000), nextAbove: row('OTHER', 21, 9, 30) },
+    INCENTIVE: { data: entries, totalAgents: 25, rankedAgents: 25, myStanding: row('ME', 22, 7, 4000), nextAbove: row('OTHER', 21, 9, 30) },
     SALES: { data: [row('ME', 1, 7, 4000), ...entries.slice(0, 9)], totalAgents: 25, myStanding: row('ME', 1, 7, 4000), nextAbove: null },
   };
   let loading = false, error = false;
@@ -77,7 +77,8 @@ test('switching ranking updates podium, rows and personal standing, including an
   assert.match(content(find('StandingCard')), /22nd of 25/);
   assert.match(content(find('StandingCard')), /7 earned/);
   assert.match(content(find('StandingCard')), /to reach # 21/);
-  assert.match(content(find('Podium')), /100/);
+  assert.equal(find('Podium'), undefined);
+  assert.equal(find('FlatList').props.data.length, 10);
   find('SegmentedControl').props.onChange('SALES'); h.render();
   assert.match(content(find('StandingCard')), /1st of 25/);
   assert.match(content(find('StandingCard')), /4000 sales/);
@@ -91,4 +92,15 @@ test('switching ranking updates podium, rows and personal standing, including an
   assert(find('SegmentedControl'));
   loading = false; error = true; h.render();
   assert(find('ErrorState')); assert.equal(find('FlatList'), undefined);
+  error = false;
+  reports.INCENTIVE = { data: [], rankedAgents: 0, totalAgents: 25, myStanding: row('ME', null, 0, 4000) };
+  find('SegmentedControl').props.onChange('INCENTIVE'); h.render();
+  assert.equal(find('Podium'), undefined); assert.equal(find('FlatList').props.data.length, 0);
+  assert.match(content(find('StandingCard')), /Not ranked yet/);
+  assert.match(content(find('FlatList').props.ListHeaderComponent), /No agents have earned incentives/);
+  const tied = { ...row('ME', 1, 100, 4000), tied: true };
+  reports.INCENTIVE = { data: [tied, { ...tied, agentId: 'OTHER' }], rankedAgents: 2, totalAgents: 25, myStanding: tied };
+  h.render(); assert.match(content(find('StandingCard')), /Joint #1/);
+  const tiedRow = find('FlatList').props.renderItem({ item: tied, index: 0 });
+  assert.match(content(tiedRow), /=1/);
 });

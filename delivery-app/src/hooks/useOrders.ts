@@ -23,9 +23,14 @@ export function useAssignedOrders() {
 }
 
 /** Must the partner be at the store to deliver, how close, and the reasons a delivery can fail. */
-export function useDeliveryRules() {
+export function useAssignedOrder(orderId: string) {
   const focused = useIsFocused();
-  return useQuery({ ...assignedQuery, enabled: focused, select: (data) => data.rules });
+  return useQuery({
+    ...assignedQuery,
+    queryKey: ["orders", "assigned", orderId],
+    queryFn: ({ signal }) => orderApi.getMyAssignedOrders(signal, orderId),
+    enabled: focused,
+  });
 }
 
 function useRefreshAfterDeliveryAction() {

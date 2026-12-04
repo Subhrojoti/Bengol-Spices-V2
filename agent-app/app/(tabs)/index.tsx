@@ -1,4 +1,5 @@
 import { View, Text, Image, Pressable, StyleSheet } from "react-native";
+import { useState } from "react";
 import { LinearGradient } from "expo-linear-gradient";
 import { useRouter } from "expo-router";
 import type { LucideIcon } from "lucide-react-native";
@@ -10,7 +11,6 @@ import {
   Bell,
   ShoppingBag,
   TrendingUp,
-  TrendingDown,
   PackageCheck,
   CirclePlus,
   Trophy,
@@ -25,21 +25,23 @@ import { IconButton } from "@/components/ui/Button";
 import { ProfileAvatar } from "@/components/ui/ProfileAvatar";
 import { Card } from "@/components/ui/Card";
 import { StatCard } from "@/components/ui/StatCard";
-import { HeroCard, HeroDivider, HeroStat, Eyebrow, SectionHeader, Pill } from "@/components/ui/HeroCard";
+import { HeroCard, HeroDivider, HeroStat, Eyebrow, SectionHeader } from "@/components/ui/HeroCard";
+import { SegmentedControl } from "@/components/ui/SegmentedControl";
 import { LoadingState, ErrorState } from "@/components/ui/States";
-import { PerformanceLineChart } from "@/components/charts/PerformanceLineChart";
-import { StatusDonutChart } from "@/components/charts/StatusDonutChart";
+import { PerformanceChart, type DashboardMetric } from "@/components/charts/PerformanceChart";
+import { OrderActivityChart } from "@/components/charts/OrderActivityChart";
 import { useDashboard, useLeaderboard, useProfile } from "@/hooks/useAgent";
-import { useNotifications } from "@/hooks/useNotifications";
+import { useUnreadNotifications } from "@/hooks/useNotifications";
 import { formatCurrency } from "@/utils/currency";
 import { colors, gradients } from "@/theme/colors";
 import { getErrorMessage } from "@/api/client";
-import type { LeaderboardEntry } from "@/types/api";
+import type { DashboardPeriod, LeaderboardEntry } from "@/types/api";
+import { dashboardDate } from "@/utils/dashboardData";
 import { usePullToRefresh } from "@/hooks/usePullToRefresh";
+import { AgentDutyCard } from "@/components/duty/AgentDutyCard";
 
 const styles = StyleSheet.create({
   tileShadow: { shadowColor: colors.maroon[900], shadowOffset: { width: 0, height: 2 }, shadowOpacity: 0.06, shadowRadius: 8, elevation: 2 },
-  chip: { backgroundColor: "rgba(255,255,255,0.14)" },
   track: { backgroundColor: "rgba(255,255,255,0.15)" },
 });
 
@@ -50,32 +52,31 @@ function greetingForNow(): string {
   return "Good evening";
 }
 
-function parseGrowth(value: unknown): number | null {
-  if (value == null) return null;
-  const n = typeof value === "number" ? value : Number(value);
-  return Number.isFinite(n) ? n : null;
-}
+const periods = [
+  { value: "day", label: "Daily" }, { value: "week", label: "Weekly" }, { value: "month", label: "Monthly" },
+] satisfies { value: DashboardPeriod; label: string }[];
 
 export default function OverviewScreen() {
   const router = useRouter();
-  const { data, isLoading, isError, refetch, error } = useDashboard();
-  const { pulling, onPull } = usePullToRefresh(refetch);
+  const [period, setPeriod] = useState<DashboardPeriod>("day");
+  const [metric, setMetric] = useState<DashboardMetric>("sales");
+  const { data, isPending, isPaused, isError, refetch, error } = useDashboard(period);
   // What the office does (confirming an order, approving cash) moves these too
   const { data: agent } = useProfile();
-  const { data: notifications } = useNotifications();
-  const { data: board } = useLeaderboard();
+  const { data: unreadCount = 0 } = useUnreadNotifications();
+  const { data: board, refetch: refetchBoard } = useLeaderboard();
+  const { pulling, onPull } = usePullToRefresh(refetch, refetchBoard);
   const firstName = agent?.name?.split(" ")[0];
-  const unreadCount = notifications?.filter((n) => !n.isRead).length ?? 0;
 
   const summary = data?.summary;
   const totalSales = summary?.totalSalesAmount ?? 0;
-  const collectedPct = totalSales > 0 ? Math.min(100, Math.round(((summary?.totalCollected ?? 0) / totalSales) * 100)) : 0;
-  // Growth is meaningless (and reported as 100%) when there are no sales at all.
-  const growth = totalSales > 0 ? parseGrowth(data?.growth?.salesGrowth) : null;
-  const bestMonth =
-    data?.monthly.reduce<{ month: string; sales: number } | null>((best, m) => (m.sales > (best?.sales ?? 0) ? m : best), null) ?? null;
+  const collectedPct = totalSales > 0 ? Math.max(0, Math.min(100, Math.round(((summary?.totalCollected ?? 0) / totalSales) * 100))) : 0;
+  const report = data?.performance;
+  const rangeLabel = report
+    ? `${dashboardDate(report.from, report.from.slice(0, 4) === report.through.slice(0, 4) ? "day" : "full")} – ${dashboardDate(report.through, "full")}`
+    : "Dashboard period";
   const myEntry = board?.myStanding ?? board?.data.find(e => e.agentId === agent?.agentId);
-  const myRank = myEntry?.rank ?? 0;
+  const myRank = myEntry && myEntry.earnedAmount > 0 ? myEntry.rank ?? 0 : 0;
 
   return (
     <Screen onRefresh={onPull} refreshing={pulling}>
@@ -104,12 +105,15 @@ export default function OverviewScreen() {
         </View>
       </View>
 
-      {isLoading ? (
-        <LoadingState message="Loading your overview…" />
-      ) : isError || !data || !summary ? (
-        <ErrorState message={getErrorMessage(error, "Couldn't load your dashboard.")} onRetry={refetch} />
-      ) : (
-        <ScreenPadding>
+      <AgentDutyCard />
+      <ScreenPadding>
+        {(!data || report) && <View className="mb-3">
+          <SegmentedControl segments={periods} value={period} onChange={setPeriod} wrap />
+        </View>}
+        {data && summary && <>
+          {(isError || isPaused) && <Text accessibilityRole="alert" className="mb-3 font-sans text-xs text-chili-700">
+            Showing the last loaded figures. Pull down to refresh when connected.
+          </Text>}
           <HeroCard>
             <View pointerEvents="none" className="absolute -bottom-6 -right-4 opacity-[0.08]">
               <TrendingUp size={160} color={colors.saffron[100]} />
@@ -118,9 +122,8 @@ export default function OverviewScreen() {
             <View className="flex-row flex-wrap items-center justify-between gap-x-2 gap-y-1.5">
               <View className="max-w-full shrink flex-row items-center gap-1.5">
                 <Sparkles size={12} color={colors.gold.DEFAULT} />
-                <Eyebrow light>Total sales · last 30 days</Eyebrow>
+                <Eyebrow light>Total sales · {rangeLabel}</Eyebrow>
               </View>
-              {growth != null ? <GrowthChip value={growth} /> : null}
             </View>
 
             <Text
@@ -165,20 +168,30 @@ export default function OverviewScreen() {
             <QuickAction icon={Undo2} label="Returns" onPress={() => router.push("/returns")} />
             <QuickAction icon={HelpCircle} label="Help" onPress={() => router.push("/help")} />
           </View>
+        </>}
 
-          <SectionHeader title="Your Overview" subtitle="Last 30 days at a glance" />
+          <Pressable accessibilityRole="button" accessibilityLabel="Open product catalogue" onPress={() => router.push("/catalogue")} className="mt-4 flex-row items-center gap-3 rounded-2xl border border-sand bg-white p-4">
+            <PackageCheck size={24} color={colors.saffron[600]} /><View className="flex-1"><Text className="font-display-bold text-base text-ink">Product catalogue</Text><Text className="mt-1 font-sans text-xs text-ink-500">Images, prices and minimums for all store types</Text></View>
+          </Pressable>
+
+        {!data || !summary ? (isPaused || isError
+          ? <ErrorState message={isPaused ? "Check your connection to load the dashboard." : getErrorMessage(error, "Couldn't load your dashboard.")} onRetry={refetch} />
+          : isPending ? <LoadingState message="Loading your overview…" /> : null) : <>
+          <SectionHeader title="Your Overview" />
           <View className="flex-row gap-3">
             <StatCard
               icon={<Store size={18} color={colors.white} />}
               watermarkIcon={<Store size={64} color={colors.saffron[600]} />}
               label="Stores Created"
               value={String(summary.totalStoresCreated)}
+              caption="All time"
             />
             <StatCard
               icon={<PackageCheck size={18} color={colors.white} />}
               watermarkIcon={<PackageCheck size={64} color={colors.saffron[600]} />}
               label="Orders Delivered"
               value={String(summary.totalOrdersDelivered)}
+              caption="Of orders placed in this period"
             />
           </View>
           <View className="mt-3 flex-row gap-3">
@@ -188,52 +201,36 @@ export default function OverviewScreen() {
               label="Incentive Earned"
               value={formatCurrency(summary.totalIncentive)}
               valueClassName="text-cardamom-700"
+              caption="All time"
             />
             <StatCard
               icon={<Target size={18} color={colors.white} />}
               watermarkIcon={<Target size={64} color={colors.saffron[600]} />}
               label="Targets Achieved"
               value={String(summary.targetAchievedCount)}
+              caption="All time"
             />
           </View>
 
-          {board && board.data.length > 0 ? (
-            <StandingCard rank={myRank} entry={myEntry} total={board.totalAgents} onPress={() => router.push("/leaderboard")} />
+          {board && (board.data.length > 0 || board.myStanding) ? (
+            <StandingCard rank={myRank} entry={myEntry} total={board.rankedAgents} onPress={() => router.push("/leaderboard")} />
           ) : null}
 
-          <SectionHeader
-            title="Monthly Performance"
-            subtitle="Sales trend"
-            right={bestMonth && bestMonth.sales > 0 ? <Pill tone="gold" label={`Best: ${bestMonth.month}`} /> : undefined}
-          />
+          <SectionHeader title="Performance" subtitle={rangeLabel} />
           <Card>
-            <PerformanceLineChart data={data.monthly.map((m) => ({ month: m.month, sales: m.sales }))} />
+            <PerformanceChart data={data} metric={metric} onMetricChange={setMetric} />
           </Card>
 
-          <SectionHeader title="Sales Status" subtitle="Delivery and return records; an order can appear in both" />
+          <SectionHeader title="Order Status" subtitle="Current status of orders placed in this period" />
           <Card className="relative mb-4 overflow-hidden">
             <View className="absolute -bottom-6 -right-6 opacity-[0.05]" pointerEvents="none">
               <ShoppingBag size={140} color={colors.maroon[900]} />
             </View>
-            <StatusDonutChart delivered={summary.totalOrdersDelivered} cancelled={summary.totalCancelled} returns={summary.totalReturns} />
+            <OrderActivityChart placed={summary.totalOrdersPlaced} delivered={summary.totalOrdersDelivered} cancelled={summary.totalCancelled} returns={summary.totalReturns} />
           </Card>
-        </ScreenPadding>
-      )}
+        </>}
+      </ScreenPadding>
     </Screen>
-  );
-}
-
-function GrowthChip({ value }: { value: number }) {
-  const up = value >= 0;
-  const Icon = up ? TrendingUp : TrendingDown;
-  return (
-    <View className="flex-row items-center gap-1 rounded-full px-2.5 py-1" style={styles.chip}>
-      <Icon size={12} color={up ? colors.saffron[400] : colors.chili[100]} />
-      <Text className="font-sans-bold text-[11px] text-white">
-        {up ? "+" : ""}
-        {value.toFixed(1)}%
-      </Text>
-    </View>
   );
 }
 
@@ -251,8 +248,8 @@ function QuickAction({ icon: Icon, label, onPress }: { icon: LucideIcon; label: 
 }
 
 function StandingCard({ rank, entry, total, onPress }: { rank: number; entry?: LeaderboardEntry; total?: number; onPress: () => void }) {
-  const ranked = !!entry && rank > 0;
-  const title = ranked ? (rank === 1 ? "You're leading the board" : `You're ranked #${rank}${total !== undefined ? ` of ${total}` : ""}`) : "Your standing is unavailable";
+  const ranked = !!entry && entry.earnedAmount > 0 && rank > 0;
+  const title = ranked ? (entry.tied ? `Joint incentive rank #${rank}` : rank === 1 ? "You're leading the board" : `You're ranked #${rank}${total !== undefined ? ` of ${total}` : ""}`) : entry ? "No incentives earned this period" : "Your standing is unavailable";
   const subtitle =
     entry && ranked
       ? `${formatCurrency(entry.earnedAmount)} earned · ${entry.ordersDelivered} orders delivered`

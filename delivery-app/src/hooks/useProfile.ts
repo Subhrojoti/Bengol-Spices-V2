@@ -19,11 +19,11 @@ export function useDashboard() {
   });
 }
 
-export function useDeliveryHistory(enabled = true) {
+export function useDeliveryHistory(enabled = true, target?: { orderId: string } | { returnId: string }) {
   const focused = useIsFocused();
   return useQuery({
-    queryKey: ["history"],
-    queryFn: ({ signal }) => deliveryPartnerApi.getMyHistory(signal),
+    queryKey: target ? ["history", target] : ["history"],
+    queryFn: ({ signal }) => deliveryPartnerApi.getMyHistory(signal, target),
     enabled: focused && enabled,
     gcTime: 60 * 1000,
   });

@@ -11,6 +11,8 @@ import { PERSON_FIELD_LIMITS, checkTextFields } from "../utils/formFields.js";
 import { publicMessage } from "../utils/publicError.js";
 import { signDeliverySession } from "../utils/deliverySession.js";
 import { revokeSession } from "../utils/sessionRevocation.js";
+import { populatePartnerStores, pickupStoreSnapshot } from "../services/partnerDeliveryRead.service.js";
+import { mainOrderLink, scopedOrderLink, warehouseFilter } from "../services/warehouseAccess.service.js";
 import {
   COULD_NOT_DELIVER_REASONS,
   getDeliverySettings,
@@ -346,19 +348,22 @@ export const getMyAssignedOrders = async (req, res) => {
     if (withPlanning) res.setHeader("Cache-Control", "no-store");
     const orders = await Order.find({
       "delivery.partnerId": partnerId,
+      ...warehouseFilter(req.user.warehouseId),
       ...(orderId && { orderId }),
       status: {
         $in: ["ASSIGNED", "SHIPPED", "OUT_FOR_DELIVERY"],
       },
     })
-      .select(withPlanning ? PARTNER_ORDER_FIELDS + " agentId products.productId products.sku products.packetsPerChain" : PARTNER_ORDER_FIELDS)
+      .select(PARTNER_ORDER_FIELDS + " warehouseId" + (withPlanning ? " agentId products.productId products.sku products.packetsPerChain" : ""))
       // Without deliveryCode: the store owner reads it out at handover, and
       // showing it here let a partner confirm without visiting the store
-      .populate("store", "storeName ownerName phone address location image.url")
       .sort({ createdAt: -1 })
       .lean();
 
-    const settings = await getDeliverySettings();
+    const [, settings] = await Promise.all([
+      populatePartnerStores(orders, req.user.warehouseId ?? null),
+      getDeliverySettings(),
+    ]);
     if (withPlanning && orders.length) {
       const orderIds = orders.map(order => order.orderId);
       const agentIds = [...new Set(orders.map(order => order.agentId).filter(Boolean))];
@@ -433,15 +438,17 @@ export const getDeliveryPartnerDashboard = async (req, res) => {
 
     const activeDeliveries = await Order.countDocuments({
       "delivery.partnerId": partnerId,
+      ...warehouseFilter(req.user.warehouseId),
       status: { $in: ["ASSIGNED", "SHIPPED", "OUT_FOR_DELIVERY"] },
     });
 
-    const totalPendingPickups = await Return.countDocuments({
-      "pickup.partnerId": partnerId,
+    const [pendingPickups] = await Return.aggregate([{ $match: {
+      "pickup.partnerId": partnerObjectId,
       status: {
         $in: ["PICKUP_ASSIGNED", "PICKED_UP", "RECEIVED_AT_WAREHOUSE"],
       },
-    });
+    } }, ...scopedOrderLink(req.user.warehouseId), { $count: "total" }]);
+    const totalPendingPickups = pendingPickups?.total || 0;
 
     /* ============================
        MONTHLY DELIVERY DISTRIBUTION
@@ -631,27 +638,45 @@ export const getProfile = async (req, res) => {
    `forPartner` is the partner reading their own history: the same list
    without the money (order values, refunds). The office's view of a
    partner's history keeps everything. */
-async function fetchPartnerHistory(partnerId, { forPartner = false, orderId, returnId } = {}) {
+async function fetchPartnerHistory(partnerId, { forPartner = false, warehouseId = null, orderId, returnId } = {}) {
   const orders = Order.find({
     "delivery.partnerId": partnerId,
     status: "DELIVERED",
     ...(orderId && { orderId }),
   })
-    .populate("store", "storeName ownerName phone address location image.url")
     .sort({ updatedAt: -1 });
 
-  const returns = Return.find({
+  const returnMatch = {
     "pickup.partnerId": partnerId,
     status: { $in: ["COMPLETED", "REFUND_PROCESSED"] },
     ...(returnId && { returnId }),
-  }).sort({ updatedAt: -1 });
+  };
+  const returns = forPartner ? Return.find(returnMatch).sort({ updatedAt: -1 })
+    : Return.aggregate([{ $match: { ...returnMatch, "pickup.partnerId": new mongoose.Types.ObjectId(partnerId) } },
+      ...mainOrderLink(), { $unset: "linkedOrder" }, { $sort: { updatedAt: -1 } }]);
 
   if (forPartner) {
-    orders.select(PARTNER_ORDER_FIELDS).lean();
+    orders.select(PARTNER_ORDER_FIELDS + " warehouseId").lean();
     returns.select("-refund -items.unitPrice -items.totalPrice -items.productId").lean();
+  } else {
+    orders.where(warehouseFilter(null)).populate("store", "storeName ownerName phone address location image.url");
   }
 
   const [deliveredOrders, completedReturns] = await Promise.all([returnId ? [] : orders, orderId ? [] : returns]);
+
+  if (forPartner) {
+    // Only join order snapshots for pickups already authorized by partner ID.
+    const [, pickupOrders] = await Promise.all([
+      populatePartnerStores(deliveredOrders, warehouseId),
+      completedReturns.length ? Order.find({ orderId: { $in: completedReturns.map(item => item.orderId) } })
+        .select("orderId consumerId deliveryAddress").lean() : [],
+    ]);
+    const byId = new Map(pickupOrders.map(order => [order.orderId, order]));
+    for (const item of completedReturns) {
+      const order = byId.get(item.orderId);
+      item.storeDetails = order?.consumerId === item.consumerId ? pickupStoreSnapshot(order) : null;
+    }
+  }
 
   return { deliveredOrders, completedReturns };
 }
@@ -665,7 +690,7 @@ export const getMyDeliveryHistory = async (req, res) => {
       return res.status(400).json({ success: false, message: "Invalid history identifier" });
     }
     res.setHeader("Cache-Control", "no-store");
-    const data = await fetchPartnerHistory(req.user.id, { forPartner: true, orderId, returnId });
+    const data = await fetchPartnerHistory(req.user.id, { forPartner: true, warehouseId: req.user.warehouseId, orderId, returnId });
     return res.status(200).json({ success: true, data });
   } catch (error) {
     console.error("GET DELIVERY HISTORY ERROR:", error);
@@ -682,7 +707,7 @@ export const getDeliveryPartnerHistory = async (req, res) => {
 
     // A malformed id used to reach the database and answer 500
     const partner = mongoose.isValidObjectId(partnerId)
-      ? await DeliveryPartner.findById(partnerId).select("name phone status")
+      ? await DeliveryPartner.findOne({ _id: partnerId, ...warehouseFilter(null) }).select("name phone status")
       : null;
     if (!partner) {
       return res

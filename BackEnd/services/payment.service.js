@@ -3,6 +3,7 @@ import OperationLock from "../models/OperationLock.js";
 import GatewayPayment from "../models/GatewayPayment.js";
 import Order from "../models/Order.js";
 import Payment from "../models/Payment.js";
+import DeliveryPartner from "../models/DeliveryPartner.js";
 import Invoice from "../models/Invoice.js";
 import mongoose from "mongoose";
 import { razorpayInstance } from "../config/razorpay.js";
@@ -116,6 +117,7 @@ export const applyDuePayment = async ({
   collector,
   clientRequestId,
   gatewayVerified = false,
+  partnerWarehouseId = null,
 }) => {
   const actor = collector || { id: agentId, role: "AGENT" };
   const office = ["ADMIN", "EMPLOYEE"].includes(actor.role);
@@ -139,6 +141,10 @@ export const applyDuePayment = async ({
       const authorised = office || (actor.role === "AGENT" ? await managesStore(order.consumerId, actor.id)
         : String(order.delivery?.partnerId) === String(actor.id) && ["ASSIGNED", "SHIPPED", "OUT_FOR_DELIVERY", "DELIVERED"].includes(order.status));
       if (!authorised) return refuse(403, "You are not allowed to collect payment for this order");
+      const activePartnerReceipt = actor.role === "DELIVERY_PARTNER" && !gatewayVerified && order.status !== "DELIVERED";
+      if (activePartnerReceipt && (order.warehouseId ?? null) !== partnerWarehouseId) {
+        return refuse(403, "This active delivery is outside your current warehouse.");
+      }
       let previous;
       if (clientRequestId) previous = await Payment.findOne({ "collectedBy.id": actor.id, "collectedBy.role": actor.role, clientRequestId }).session(session);
       else if (razorpayPaymentId) previous = await Payment.findOne({ razorpayPaymentId }).session(session);
@@ -154,6 +160,13 @@ export const applyDuePayment = async ({
       if (order.dueAmount <= 0) return refuse(400, "No due amount remaining");
       if (amount > order.dueAmount + 0.005) return refuse(400, "Amount exceeds due amount");
       if (amount < 1 && Math.abs(amount - order.dueAmount) > 0.005) return refuse(400, "Enter a valid amount of at least ₹1");
+      // Serialize a new offline receipt with partner transfers. A captured QR
+      // is reconciled through its original gateway claim, including after a move.
+      if (activePartnerReceipt) {
+        const partner = await DeliveryPartner.updateOne({ _id: actor.id, status: "ACTIVE", warehouseId: order.warehouseId ?? null },
+          { $inc: { activityVersion: 1 } }, { session, timestamps: false });
+        if (!partner.matchedCount) return refuse(403, "This active delivery is outside your current warehouse.");
+      }
       const [payment] = await Payment.create([{
         orderId, consumerId: order.consumerId, agentId: order.agentId, amount, method, note,
         ...(clientRequestId && { clientRequestId, requestHash }), collectionKind: "INSTALMENT",
@@ -179,10 +192,10 @@ export const applyDuePayment = async ({
     if (invoice) {
       try { await regenerateInvoicePDF(invoice, order); }
       catch (error) {
-        if (!office) throw error;
+        if (!office && !(gatewayVerified && actor.role === "DELIVERY_PARTNER")) throw error;
         // The receipt/balances already committed. Do not report that money was
         // not recorded just because an ancillary PDF refresh failed.
-        console.error("OFFICE RECEIPT PDF REFRESH FAILED:", error.message);
+        console.error("RECEIPT PDF REFRESH FAILED:", error.message);
         result.invoiceRefreshPending = true;
       }
     }
@@ -346,7 +359,7 @@ const formatRupees = (amount) =>
  * rejected, the due was already paid) is refunded straight away. An
  * unexpected failure is kept for a retry, and listed for the office.
  */
-export const settleFailedGatewayPayment = async (res, record, { code, message }) => {
+export const settleGatewayPaymentFailure = async (record, { code, message }) => {
   // Trailing full stop dropped: the sentence below adds its own
   const reason = (message || "The payment could not be applied").replace(
     /[.\s]+$/,
@@ -356,30 +369,35 @@ export const settleFailedGatewayPayment = async (res, record, { code, message })
   if (!code || code >= 500) {
     await markGatewayPayment(record, { status: "FAILED", failureReason: reason });
 
-    return res.status(500).json({
+    return { status: 500, body: {
       success: false,
       retryable: true,
       message:
         "The payment was received, but it could not be recorded. Try again — the customer will not be charged again. If it keeps failing, the office will refund it.",
-    });
+    } };
   }
 
   if (code === 409) {
     // Another payment on the same order was being recorded: retry shortly
     await markGatewayPayment(record, { status: "FAILED", failureReason: reason });
 
-    return res.status(409).json({ success: false, retryable: true, message: reason });
+    return { status: 409, body: { success: false, retryable: true, message: reason } };
   }
 
   const { refunded } = await refundGatewayPayment(record, reason);
 
-  return res.status(400).json({
+  return { status: 400, body: {
     success: false,
     refunded,
     message: refunded
       ? `${reason}. The ${formatRupees(record.amount)} payment has been refunded to the customer.`
       : `${reason}. The ${formatRupees(record.amount)} payment could not be refunded automatically — the office has been alerted to refund it.`,
-  });
+  } };
+};
+
+export const settleFailedGatewayPayment = async (res, record, refusal) => {
+  const { status, body } = await settleGatewayPaymentFailure(record, refusal);
+  return res.status(status).json(body);
 };
 
 /** Answers a request for a payment another request already handled. */

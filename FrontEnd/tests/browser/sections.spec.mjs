@@ -62,7 +62,9 @@ test("Admin creates a Chain variant with a chosen number of packets and packet p
   await page.goto("/admin/products");
   await page.getByLabel("Product Name", { exact: true }).fill("Chain Spice");
   await page.getByLabel("Title", { exact: true }).fill("Chain Spice");
-  await page.getByPlaceholder("Spices", { exact: true }).fill("Spices");
+  await page.getByRole("combobox", { name: "Product category" }).selectOption("Whole Spices");
+  await page.getByLabel("Block for Distributor", { exact: true }).check();
+  await page.getByLabel("Block for HoReCa", { exact: true }).check();
   await page.getByLabel("SKU", { exact: true }).fill("QA-CHAIN");
   await page.getByRole("combobox", { name: "Unit of measure" }).selectOption("chain");
   await page.getByLabel("Packets per chain", { exact: true }).fill("12");
@@ -76,7 +78,7 @@ test("Admin creates a Chain variant with a chosen number of packets and packet p
   await page.getByRole("button", { name: "Create Product", exact: true }).click();
   await expect(page.getByText("Chain Spice added to the catalog", { exact: true })).toBeVisible();
   const sent = network.requests.find(entry => entry.path === "/products/create");
-  for (const [key, value] of Object.entries({ uom: "chain", packetsPerChain: "12", pricingUnit: "packet", price: "4.25", stock: "10" })) {
+  for (const [key, value] of Object.entries({ category: "Whole Spices", blockedStoreTypes: '["DISTRIBUTOR","HORECA"]', uom: "chain", packetsPerChain: "12", pricingUnit: "packet", price: "4.25", stock: "10" })) {
     expect(sent.body).toContain(`name="${key}"\r\n\r\n${value}`);
   }
 });

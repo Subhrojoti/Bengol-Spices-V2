@@ -1,5 +1,5 @@
 import { api } from "./client";
-import type { CashPayment, CashPayments, ProductSalesReport, ProductSalesRow, SalesTargetHistoryRow, SalesTargetView } from "@/types/api";
+import type { CashPayment, CashPayments, ProductSalesReport, ProductSalesRow, SalesQuantityUnit, SalesTargetHistoryRow, SalesTargetView } from "@/types/api";
 
 /* The agent's own monthly sales target, its history, and their own
    product-wise sales. Every address here answers for the signed-in agent
@@ -13,6 +13,17 @@ function toView(body: unknown): SalesTargetView | null {
 }
 
 const number = (value: unknown) => (Number.isFinite(Number(value)) ? Number(value) : 0);
+function quantityUnits(value: unknown): SalesQuantityUnit[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  return value.filter(unit => unit && typeof unit.uom === "string").map(unit => ({
+    uom: unit.uom,
+    packetsPerChain: Number.isSafeInteger(unit.packetsPerChain) && unit.packetsPerChain > 0 ? unit.packetsPerChain : null,
+    soldQuantity: number(unit.soldQuantity),
+    deliveredQuantity: number(unit.deliveredQuantity),
+    returnedQuantity: number(unit.returnedQuantity),
+    netDeliveredQuantity: number(unit.netDeliveredQuantity),
+  }));
+}
 
 function toReport(body: unknown): ProductSalesReport {
   const res = (body ?? {}) as { from?: string; to?: string; data?: { totals?: Partial<ProductSalesReport["totals"]>; products?: Partial<ProductSalesRow>[] } };
@@ -30,6 +41,7 @@ function toReport(body: unknown): ProductSalesReport {
       earlierDues: number(res.data?.totals?.earlierDues),
       awaitingVerification: number(res.data?.totals?.awaitingVerification),
       quantity: number(res.data?.totals?.quantity),
+      quantitiesByUnit: quantityUnits(res.data?.totals?.quantitiesByUnit),
       orders: number(res.data?.totals?.orders),
       productsSold: number(res.data?.totals?.productsSold),
     },
@@ -38,6 +50,8 @@ function toReport(body: unknown): ProductSalesReport {
       name: p.name ?? "Product",
       uom: p.uom ?? "",
       quantity: number(p.quantity),
+      quantityByUnit: Array.isArray(p.quantityByUnit) ? p.quantityByUnit : undefined,
+      quantitiesByUnit: quantityUnits(p.quantitiesByUnit),
       orderValue: number(p.orderValue),
       collected: number(p.collected),
       outstanding: number(p.outstanding),

@@ -12,6 +12,8 @@ import {
   monthStartOf,
 } from "../utils/paymentVerification.js";
 import { monthKeyOf } from "../utils/salesTarget.js";
+import { warehouseFilter, warehouseManagementEnabled } from "./warehouseAccess.service.js";
+import { quantityBreakdown, salesQuantityReport } from "./salesQuantity.service.js";
 
 /* =====================================================================
    THREE FIGURES, KEPT APART
@@ -400,6 +402,7 @@ export const productSales = async ({
   groupBy = "day",
   withAgents = false,
   withUnsold = false,
+  warehouseId = null,
 }) => {
   const wanted = productId ? String(productId) : null;
   const scope = agentId ? { agentId } : {};
@@ -415,10 +418,14 @@ export const productSales = async ({
   const returnedFractions = await eligibilityOf(returnedIds);
   const goneBack = returnedIds.filter((id) => returnedFractions.get(id) === 0);
 
-  const orderMatch = {
+  const population = {
     createdAt: { $gte: from, $lt: to },
     status: { $ne: "CANCELLED" },
+    ...warehouseFilter(warehouseId),
     ...scope,
+  };
+  const orderMatch = {
+    ...population,
     ...(goneBack.length ? { orderId: { $nin: goneBack } } : {}),
   };
 
@@ -458,7 +465,7 @@ export const productSales = async ({
     },
   };
 
-  const [ordered] = await Order.aggregate([
+  const [[ordered], quantities] = await Promise.all([Order.aggregate([
     { $match: orderMatch },
     { $addFields: { lineTotal: { $sum: "$products.totalPrice" } } },
     { $unwind: "$products" },
@@ -474,6 +481,9 @@ export const productSales = async ({
             },
           },
           counted,
+        ],
+        productUnits: [
+          { $group: { _id: { product: lineKey, uom: "$products.uom" }, quantity: sums.quantity } },
         ],
         trend: [
           ...oneProduct,
@@ -493,7 +503,7 @@ export const productSales = async ({
         totals: [...oneProduct, { $group: { _id: null, ...sums } }, counted],
       },
     },
-  ]);
+  ]), salesQuantityReport({ population, goneBack: new Set(goneBack), period: dateIn(groupBy), wanted, withAgents })]);
 
   /* ── payments collected in the period ────────────────────────── */
 
@@ -538,16 +548,21 @@ export const productSales = async ({
   const paidOrderIds = [
     ...new Set([...paid, ...unverified].map((row) => row._id.orderId)),
   ];
-  const [fractions, paidOrders] = await Promise.all([
-    eligibilityOf(paidOrderIds),
-    Order.find({ orderId: { $in: paidOrderIds } })
-      .select(
-        "orderId createdAt products.productId products.name products.uom products.totalPrice",
-      )
-      .lean(),
-  ]);
-  const linesOf = new Map(paidOrders.map((o) => [o.orderId, o.products || []]));
-  const placedIn = new Map(paidOrders.map((o) => [o.orderId, monthKeyOf(o.createdAt)]));
+  const paidOrders = await Order.find({ orderId: { $in: paidOrderIds } })
+    .select("orderId createdAt warehouseId products.productId products.name products.uom products.totalPrice").lean();
+  const byOrderId = new Map(paidOrders.map(order => [order.orderId, order]));
+  // Payments belong to the warehouse saved on their order, even if its
+  // store or agent has moved. Preserve legacy unlinked receipts only in
+  // Main while warehouse operations are disabled.
+  const legacyUnlinked = !warehouseId && !warehouseManagementEnabled();
+  const inside = new Set(paidOrderIds.filter(id => {
+    const order = byOrderId.get(id);
+    return order ? (order.warehouseId ?? null) === warehouseId : legacyUnlinked;
+  }));
+  const fractions = await eligibilityOf([...inside]);
+  const scopedOrders = paidOrders.filter(order => inside.has(order.orderId));
+  const linesOf = new Map(scopedOrders.map((o) => [o.orderId, o.products || []]));
+  const placedIn = new Map(scopedOrders.map((o) => [o.orderId, monthKeyOf(o.createdAt)]));
 
   const keyOf = (line) => (line.productId ? String(line.productId) : line.name);
 
@@ -563,6 +578,7 @@ export const productSales = async ({
 
   for (const row of paid) {
     const { orderId, agentId: who, period, month } = row._id;
+    if (!inside.has(orderId)) continue;
     const fraction = fractions.has(orderId) ? fractions.get(orderId) : 1;
     const eligible = row.amount * fraction;
     if (!(eligible > 0)) continue;
@@ -617,6 +633,7 @@ export const productSales = async ({
 
   for (const row of unverified) {
     const { orderId, agentId: who, status } = row._id;
+    if (!inside.has(orderId)) continue;
     let amount = row.amount;
 
     if (wanted) {
@@ -640,13 +657,23 @@ export const productSales = async ({
   /* ── put the two together ────────────────────────────────────── */
 
   const rows = new Map();
+  const unitsByProduct = new Map();
+  for (const row of ordered?.productUnits || []) {
+    const key = String(row._id.product);
+    const units = unitsByProduct.get(key) || [];
+    units.push({ uom: row._id.uom || "", quantity: row.quantity });
+    unitsByProduct.set(key, units);
+  }
 
   for (const row of ordered?.products || []) {
     const key = mongoose.isValidObjectId(row._id) ? String(row._id) : row._id;
+    const units = unitsByProduct.get(String(key));
+    const mixed = units?.length > 1;
     rows.set(key, {
       productId: mongoose.isValidObjectId(row._id) ? String(row._id) : null,
       name: row.name,
-      uom: row.uom,
+      uom: mixed ? null : row.uom,
+      ...(mixed && { quantityByUnit: units.sort((a, b) => a.uom.localeCompare(b.uom)) }),
       quantity: row.quantity,
       orderValue: round2(row.orderValue),
       collected: 0,
@@ -694,6 +721,18 @@ export const productSales = async ({
     }
   }
 
+  // Gross delivery and completed returns remain visible even when the
+  // legacy financial rules exclude a fully returned order from sales.
+  for (const [key, breakdown] of quantities.products) {
+    if (rows.has(key)) continue;
+    const [unit] = quantityBreakdown(breakdown);
+    rows.set(key, {
+      productId: mongoose.isValidObjectId(key) ? key : null,
+      name: quantities.productNames.get(key),
+      uom: unit?.uom || "",
+      quantity: 0, orderValue: 0, collected: 0, outstanding: 0, orders: 0,
+    });
+  }
   const products = [...rows.values()];
   const totalRow = ordered?.totals?.[0] || {};
   const allOutstanding = products.reduce((sum, p) => sum + p.outstanding, 0);
@@ -712,6 +751,7 @@ export const productSales = async ({
 
   const withShares = products.map((p) => ({
     ...p,
+    quantitiesByUnit: quantityBreakdown(quantities.products.get(p.productId || p.name)),
     // This product's part of everything ordered, and of everything collected
     share: allOrderValue > 0 ? round2((p.orderValue / allOrderValue) * 100) : 0,
     collectedShare:
@@ -736,6 +776,9 @@ export const productSales = async ({
     };
     row.collected = round2(amount);
     periods.set(period, row);
+  }
+  for (const period of quantities.trend.keys()) {
+    if (!periods.has(period)) periods.set(period, { period, quantity: 0, orderValue: 0, collected: 0 });
   }
 
   let agents = [];
@@ -780,6 +823,9 @@ export const productSales = async ({
       row.awaitingVerification = round2(amount);
       byAgent.set(who, row);
     }
+    for (const who of quantities.agents.keys()) {
+      if (!byAgent.has(who)) byAgent.set(who, rowFor(who));
+    }
 
     const known = await Agent.find({ agentId: { $in: [...byAgent.keys()] } })
       .select("agentId name")
@@ -787,7 +833,7 @@ export const productSales = async ({
     const names = Object.fromEntries(known.map((a) => [a.agentId, a.name]));
 
     agents = [...byAgent.values()]
-      .map((row) => ({ ...row, name: names[row.agentId] || null }))
+      .map((row) => ({ ...row, name: names[row.agentId] || null, quantitiesByUnit: quantityBreakdown(quantities.agents.get(row.agentId)) }))
       .sort((a, b) => b.collected - a.collected || b.orderValue - a.orderValue);
   }
 
@@ -795,6 +841,7 @@ export const productSales = async ({
     totals: {
       orderValue: round2(totalRow.orderValue),
       quantity: totalRow.quantity || 0,
+      quantitiesByUnit: quantityBreakdown(quantities.totals),
       orders: totalRow.orders || 0,
       collected: round2(wanted ? collectedWanted : collectedTotal),
       /* How `collected` divides: what agents' sales targets count (orders
@@ -812,7 +859,7 @@ export const productSales = async ({
       productsSold: products.filter((p) => p.quantity > 0).length,
     },
     products: withShares,
-    trend: [...periods.values()].sort((a, b) =>
+    trend: [...periods.values()].map(row => ({ ...row, quantitiesByUnit: quantityBreakdown(quantities.trend.get(row.period)) })).sort((a, b) =>
       String(a.period).localeCompare(String(b.period)),
     ),
     agents,

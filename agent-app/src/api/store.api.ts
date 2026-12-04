@@ -25,6 +25,8 @@ export const storeApi = {
   getMyCoverage: (signal?: AbortSignal): Promise<CoverageLocation[]> =>
     api.get("/agent/store/my-coverage", { signal }).then(r => unwrapList<CoverageLocation>(r.data)),
   getMyStores: (signal?: AbortSignal): Promise<Store[]> => api.get("/agent/store/my-stores", { signal }).then((r) => unwrapList<Store>(r.data)),
+  checkRegisteredStore: (phone: string, name: string) => api.get("/agent/store/my-stores", { params: { view: "registration-check", phone } })
+    .then(r => unwrapList<Pick<Store, "phone" | "storeName">>(r.data).some(store => store.phone === phone && store.storeName === name)),
 
   createStore: (input: CreateStoreInput): Promise<Store> => {
     const form = new FormData();

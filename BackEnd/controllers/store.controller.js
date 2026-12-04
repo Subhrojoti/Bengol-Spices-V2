@@ -4,7 +4,7 @@ import cloudinary from "../config/cloudinary.js";
 import AgentTargetProgress from "../models/AgentTargetProgress.js";
 import AgentSalesLocation from "../models/AgentSalesLocation.js";
 import Counter from "../models/Counter.js";
-import Product from "../models/Product.js";
+import { readAvailableProducts } from "../services/storeCatalogue.service.js";
 import { findManagedStore, managedStoreFilter } from "../services/storeAccess.service.js";
 import { updateTargetProgress } from "../services/target.service.js";
 import { publicMessage } from "../utils/publicError.js";
@@ -37,7 +37,7 @@ export const getMySalesCoverage = async (req, res) => {
 };
 // The same fields the public catalogue exposes
 const CATALOGUE_FIELDS =
-  "name title description category uom packetsPerChain pricingUnit price discountPrice retailerPrice wholesalerPrice distributorPrice horecaPrice images gstPercentage stock minOrderQty retailerMinOrderQty wholesalerMinOrderQty distributorMinOrderQty horecaMinOrderQty";
+  "name title sku description category uom packetsPerChain pricingUnit price discountPrice retailerPrice wholesalerPrice distributorPrice horecaPrice images gstPercentage";
 
 /**
  * THE CATALOGUE AS ONE STORE SEES IT (Agent, own store only)
@@ -65,16 +65,13 @@ export const getStoreCatalog = async (req, res) => {
     }
 
     const [products, overrides] = await Promise.all([
-      Product.find({ status: "ACTIVE", stock: { $gt: 0 } })
-        .select(CATALOGUE_FIELDS)
-        .sort({ createdAt: -1 })
-        .lean(),
+      readAvailableProducts(store.storeType, CATALOGUE_FIELDS, { createdAt: -1 }),
       getLocationOverrides(req.user.agentId, store.address?.state),
     ]);
 
     // Existing clients need no update: unavailable products never enter their
     // picker. Transactional reservation still rechecks stale/concurrent carts.
-    const priced = products.filter(product => Number.isFinite(product.stock) && product.stock >= effectiveMinimum(product, store.storeType)).map((product) => {
+    const priced = products.flatMap((product) => {
       const override = overrides.get(String(product._id));
       const { fromLocation, ...tierPrices } = applyLocationPrices(
         product,
@@ -85,9 +82,11 @@ export const getStoreCatalog = async (req, res) => {
         store.storeType,
         override,
       );
+      if (price == null) return [];
 
-      return {
+      return [{
         ...product,
+        category: product.category ?? "", // Older ordering clients search this as a string.
         ...tierPrices,
         // Compute from the original product floor before replacing minOrderQty
         // with this store's minimum for compatibility with existing clients.
@@ -98,7 +97,7 @@ export const getStoreCatalog = async (req, res) => {
         effectivePrice: price,
         priceSource: source,
         locationPricing: fromLocation,
-      };
+      }];
     });
 
     return res.json({

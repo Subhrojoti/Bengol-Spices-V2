@@ -68,9 +68,9 @@ export function Button({ label, onPress, variant = "primary", size = "md", loadi
 /** No default background — callers must specify one via className. See
  * conversation notes: a hardcoded default here previously fought with
  * caller overrides unpredictably in NativeWind. */
-export function IconButton({ onPress, children, className }: { onPress?: () => void; children: ReactNode; className?: string }) {
+export function IconButton({ onPress, children, className, accessibilityLabel }: { onPress?: () => void; children: ReactNode; className?: string; accessibilityLabel?: string }) {
   return (
-    <Pressable onPress={onPress} className={`h-10 w-10 items-center justify-center rounded-full active:bg-sand ${className ?? ""}`} hitSlop={8}>
+    <Pressable accessibilityRole="button" accessibilityLabel={accessibilityLabel} onPress={onPress} className={`h-10 w-10 items-center justify-center rounded-full active:bg-sand ${className ?? ""}`} hitSlop={8}>
       <View>{children}</View>
     </Pressable>
   );

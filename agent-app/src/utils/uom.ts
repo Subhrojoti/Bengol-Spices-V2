@@ -7,12 +7,12 @@
 /** "3 packets", "1 packet", "5 kg". With no unit, just the number. */
 export function formatQuantity(quantity: number, uom?: string | null): string {
   if (!uom) return String(quantity);
-  if (uom === "packet") return `${quantity} ${quantity === 1 ? "packet" : "packets"}`;
+  if (uom === "packet" || uom === "chain") return `${quantity} ${uom}${quantity === 1 ? "" : "s"}`;
   return `${quantity} ${uom}`;
 }
 
 /** The unit as a heading for a quantity box: "packets", "kg". */
 export function unitForCounting(uom?: string | null): string {
   if (!uom) return "";
-  return uom === "packet" ? "packets" : uom;
+  return uom === "packet" || uom === "chain" ? `${uom}s` : uom;
 }

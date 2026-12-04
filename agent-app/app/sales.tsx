@@ -10,7 +10,7 @@ import { formatCurrency } from "@/utils/currency";
 import { formatQuantity } from "@/utils/uom";
 import { getErrorMessage } from "@/api/client";
 import { colors } from "@/theme/colors";
-import type { ProductSalesRow } from "@/types/api";
+import type { ProductSalesRow, SalesQuantityUnit } from "@/types/api";
 
 const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 const pad = (n: number) => String(n).padStart(2, "0");
@@ -30,6 +30,21 @@ function monthLabel(month: string): string {
 }
 
 const rupees = (value: number) => formatCurrency(Math.round(value * 100) / 100);
+const quantityFields = [
+  ["soldQuantity", "Sold quantity"], ["deliveredQuantity", "Delivered quantity"],
+  ["returnedQuantity", "Returned quantity"], ["netDeliveredQuantity", "Net delivered"],
+] as const;
+type QuantityField = (typeof quantityFields)[number][0];
+const hasDelivered = (row: ProductSalesRow) => row.quantitiesByUnit?.some(unit => unit.deliveredQuantity > 0);
+const idleProduct = (row: ProductSalesRow) => row.quantity === 0 && row.collected === 0 && !hasDelivered(row);
+
+function quantityLabel(units: SalesQuantityUnit[], field: QuantityField): string {
+  return units.filter(unit => unit[field] > 0).map(unit => {
+    const value = Number(unit[field].toFixed(6));
+    const quantity = unit.uom ? formatQuantity(value, unit.uom) : `${value} (unit unrecorded)`;
+    return unit.uom === "chain" ? `${quantity} (${unit.packetsPerChain ? `${unit.packetsPerChain} packets/chain` : "size unrecorded"})` : quantity;
+  }).join(" + ") || "0";
+}
 
 /**
  * The signed-in agent's own business for a month, with three figures kept
@@ -53,7 +68,7 @@ export default function MySalesScreen() {
   const best = ordered.length > 1 ? ordered[0] : null;
   const lowest = ordered.length > 1 ? ordered[ordered.length - 1] : null;
   // Nothing ordered and nothing collected on it this month
-  const idle = products.filter((p) => p.quantity === 0 && p.collected === 0).length;
+  const idle = products.filter(idleProduct).length;
 
   const onRefresh = async () => {
     setRefreshing(true);
@@ -119,6 +134,15 @@ export default function MySalesScreen() {
         </Card>
       ) : null}
 
+      {data?.totals.quantitiesByUnit ? (
+        <Card>
+          <QuantityFigures units={data.totals.quantitiesByUnit} />
+          <Text className="mt-2 font-sans text-[11px] leading-4 text-ink-500">
+            Quantities follow the month the orders were placed. Delivered excludes goods taken back at handover. Returned shows completed returns after delivery.
+          </Text>
+        </Card>
+      ) : null}
+
       {products.length > 0 ? (
         <View className="mt-1 flex-row items-end justify-between">
           <Text className="font-display-bold text-lg text-ink">Product-wise</Text>
@@ -147,7 +171,7 @@ export default function MySalesScreen() {
           onRefresh={onRefresh}
           ListHeaderComponent={header}
           ListEmptyComponent={<EmptyState icon={<PackageSearch size={22} color={colors.ink[500]} />} title="No products to show" />}
-          renderItem={({ item }) => <ProductRow row={item} tag={item === best ? "best" : item === lowest ? "lowest" : item.quantity === 0 && item.collected === 0 ? "none" : null} />}
+          renderItem={({ item }) => <ProductRow row={item} tag={item === best ? "best" : item === lowest ? "lowest" : idleProduct(item) ? "none" : null} />}
         />
       )}
     </SafeAreaView>
@@ -169,9 +193,20 @@ function Figure({ label, value, tone = "text-ink" }: { label: string; value: str
   );
 }
 
+function QuantityFigures({ units }: { units: SalesQuantityUnit[] }) {
+  return <View className="gap-2">
+    {[quantityFields.slice(0, 2), quantityFields.slice(2)].map(fields => <View key={fields[0][0]} className="flex-row gap-3">
+      {fields.map(([metric, label]) => <Figure key={metric} label={label} value={quantityLabel(units, metric)} />)}
+    </View>)}
+  </View>;
+}
+
 function ProductRow({ row, tag }: { row: ProductSalesRow; tag: keyof typeof TAGS | null }) {
-  const none = row.quantity === 0 && row.collected === 0;
+  const none = idleProduct(row);
   const badge = tag ? TAGS[tag] : null;
+  const oldQuantity = row.quantityByUnit?.length
+    ? row.quantityByUnit.map(unit => formatQuantity(unit.quantity, unit.uom)).join(" + ")
+    : formatQuantity(row.quantity, row.uom);
 
   return (
     <Card>
@@ -182,10 +217,10 @@ function ProductRow({ row, tag }: { row: ProductSalesRow; tag: keyof typeof TAGS
           </Text>
           <Text className="mt-0.5 font-sans text-xs text-ink-500">
             {row.quantity > 0
-              ? `${formatQuantity(row.quantity, row.uom)} ordered · ${row.orders} ${row.orders === 1 ? "order" : "orders"}`
+              ? `${row.quantitiesByUnit ? "" : `${oldQuantity} ordered · `}${row.orders} ${row.orders === 1 ? "order" : "orders"}`
               : none
                 ? "Nothing ordered this month"
-                : "Collected on earlier orders"}
+                : hasDelivered(row) ? "Delivery recorded for this period's orders" : "Collected on earlier orders"}
           </Text>
         </View>
         {badge ? (
@@ -194,6 +229,10 @@ function ProductRow({ row, tag }: { row: ProductSalesRow; tag: keyof typeof TAGS
           </View>
         ) : null}
       </View>
+
+      {row.quantitiesByUnit && (
+        <View className="mt-3 border-t border-sand pt-2.5"><QuantityFigures units={row.quantitiesByUnit} /></View>
+      )}
 
       {none ? null : (
         <>

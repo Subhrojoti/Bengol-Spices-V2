@@ -2,6 +2,7 @@ import Return from "../models/Return.js";
 import { availableReturnItems, selectReturnItems, goodsOnly } from "../services/returnItems.service.js";
 import { publish } from "../services/liveEvents.js";
 import Order from "../models/Order.js";
+import Product from "../models/Product.js";
 import Counter from "../models/Counter.js";
 import Agent from "../models/Agent.js";
 import DeliveryPartner from "../models/DeliveryPartner.js";
@@ -10,6 +11,8 @@ import { createNotification } from "../services/notification.service.js";
 import { withLock } from "../services/payment.service.js";
 import mongoose from "mongoose";
 import { managesStore, historyConsumerIds, mayReadStoreHistory } from "../services/storeAccess.service.js";
+import { pickupStoreSnapshot } from "../services/partnerDeliveryRead.service.js";
+import { mainOrderLink, warehouseFilter } from "../services/warehouseAccess.service.js";
 
 // The agent app's own box takes 500 characters; nothing took any limit here
 const REASON_MAX = 1000;
@@ -21,7 +24,8 @@ const returnActor = async (order, user) => {
     if (!agent) throw Object.assign(new Error("Agent not found"), { status: 404 });
     return { id: agent.agentId, name: agent.name, role: "AGENT" };
   }
-  if (user.role === "DELIVERY_PARTNER" && String(order.delivery?.partnerId) === String(user.id)) {
+  if (user.role === "DELIVERY_PARTNER" && String(order.delivery?.partnerId) === String(user.id)
+    && (order.warehouseId ?? null) === (user.warehouseId ?? null)) {
     const partner = await DeliveryPartner.findById(user.id).select("name status").lean();
     if (partner?.status === "ACTIVE") return { id: String(partner._id), name: partner.name, role: "DELIVERY_PARTNER" };
   }
@@ -74,8 +78,11 @@ export const initiateReturn = async (req, res) => {
         if (items === undefined && await Return.exists({ orderId, status: { $ne: "CANCELLED" } }).session(session)) throw Object.assign(new Error("Return already initiated for this order"), { status: 400 });
         const available = await availableReturnItems(order, session);
         const selected = selectReturnItems(order, available, items);
+        // Serialize return opening against a change of the product's stock unit.
+        const productIds = selected.map(line => line.productId).filter(Boolean);
+        if (productIds.length) await Product.updateMany({ _id: { $in: productIds } }, { $inc: { catalogueWriteVersion: 1 } }, { session, timestamps: false });
         const atDelivery = actor.role === "DELIVERY_PARTNER";
-        if (atDelivery) await guardPartnerAssignment(req.user.id, session);
+        if (atDelivery) await guardPartnerAssignment(req.user.id, session, order.warehouseId ?? null);
         const year = new Date().getFullYear();
         const counter = await Counter.findOneAndUpdate({ _id: "return-" + year }, { $inc: { seq: 1 } }, { new: true, upsert: true, session });
         const returnId = "RET" + year + "-" + String(counter.seq).padStart(4, "0");
@@ -120,7 +127,7 @@ export const assignReturnPickup = async (req, res) => {
 
     const returnRequest = await Return.findOne({ returnId });
 
-    if (!returnRequest) {
+    if (!returnRequest || !(await Return.aggregate([{ $match: { _id: returnRequest._id } }, ...mainOrderLink(), { $project: { _id: 1 } }])).length) {
       return res.status(404).json({
         success: false,
         message: "Return not found",
@@ -226,47 +233,36 @@ export const getAssignedReturns = async (req, res) => {
 
     // 3️⃣ Fetch all related orders in ONE query. Only where to go and what
     // to collect: a partner is sent nothing about money (see below).
-    const orders = await Order.find({
+    const orders = orderIds.length ? await Order.find({
       orderId: { $in: orderIds },
+      ...warehouseFilter(req.user.warehouseId),
     })
       .select(
-        "orderId deliveryAddress orderLocation products._id products.name products.quantity products.uom products.image",
+        "orderId consumerId deliveryAddress orderLocation products._id products.name products.quantity products.uom products.image",
       )
-      .lean();
+      .lean() : [];
 
     // 4️⃣ Convert orders to map for fast lookup
-    const orderMap = {};
-    orders.forEach((order) => {
-      orderMap[order.orderId] = order;
-    });
+    const orderMap = new Map(orders.map(order => [order.orderId, order]));
 
     // 5️⃣ Attach order details to return response
-    const enrichedReturns = returns.map((ret) => {
-      const order = orderMap[ret.orderId];
+    const enrichedReturns = returns.flatMap((ret) => {
+      const order = orderMap.get(ret.orderId);
+      if (!order || order.consumerId !== ret.consumerId) return [];
+      const storeDetails = pickupStoreSnapshot(order);
 
       // The refund (how much, by what method) is the office's business
       const { refund: _refund, items: selectedItems, ...details } = ret.toObject();
 
-      return {
+      return [{
         ...details,
-
-        storeDetails: order
-          ? {
-              storeName: order.deliveryAddress?.storeName,
-              ownerName: order.deliveryAddress?.ownerName,
-              phone: order.deliveryAddress?.phone,
-            }
-          : null,
-
-        pickupLocation: order
-          ? {
-              latitude: order.orderLocation?.latitude,
-              longitude: order.orderLocation?.longitude,
-              address: `${order.deliveryAddress?.street}, ${order.deliveryAddress?.city}, ${order.deliveryAddress?.state} - ${order.deliveryAddress?.pincode}`,
-            }
-          : null,
-
-        items: selectedItems?.length ? selectedItems.map(goodsOnly) : order ? order.products : [],
+        storeDetails,
+        pickupLocation: {
+          latitude: order.orderLocation?.latitude,
+          longitude: order.orderLocation?.longitude,
+          address: storeDetails?.address ?? "",
+        },
+        items: selectedItems?.length ? selectedItems.map(goodsOnly) : order.products ?? [],
 
         /* The order's value, what was paid and owed, and the refund amount
            and method used to be sent here. A partner collecting a return
@@ -274,7 +270,7 @@ export const getAssignedReturns = async (req, res) => {
         refundStatus: {
           status: ret.status === "REFUND_PROCESSED" ? "PROCESSED" : "PENDING",
         },
-      };
+      }];
     });
 
     return res.json({
@@ -294,7 +290,7 @@ export const getAssignedReturns = async (req, res) => {
 //Get All Active Returns (Admin / Employee)
 export const getActiveReturns = async (req, res) => {
   try {
-    const returns = await Return.find({
+    const returns = await Return.aggregate([{ $match: {
       status: {
         $in: [
           "INITIATED",
@@ -303,7 +299,7 @@ export const getActiveReturns = async (req, res) => {
           "RECEIVED_AT_WAREHOUSE",
         ],
       },
-    }).sort({ createdAt: -1 });
+    } }, ...mainOrderLink(), { $unset: "linkedOrder" }, { $sort: { createdAt: -1 } }]);
 
     res.json({
       success: true,
@@ -328,7 +324,7 @@ export const updateReturnStatus = async (req, res) => {
 
     const returnRequest = await Return.findOne({ returnId });
 
-    if (!returnRequest) {
+    if (!returnRequest || !await Order.exists({ orderId: returnRequest.orderId, ...warehouseFilter(req.user.warehouseId) })) {
       return res.status(404).json({
         success: false,
         message: "Return not found",
@@ -535,9 +531,8 @@ export const cancelReturn = async (req, res) => {
 // Get All Returns (Admin / Employee with permission)
 export const getAllReturns = async (req, res) => {
   try {
-    const returns = await Return.find()
-      .populate("pickup.partnerId", "name phone")
-      .sort({ createdAt: -1 });
+    const returns = await Return.aggregate([...mainOrderLink(), { $unset: "linkedOrder" }, { $sort: { createdAt: -1 } }]);
+    await Return.populate(returns, { path: "pickup.partnerId", select: "name phone" });
 
     return res.json({
       success: true,

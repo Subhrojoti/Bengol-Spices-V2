@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import mongoose from "mongoose";
 import Order from "../models/Order.js";
 import Product from "../models/Product.js";
+import { blockedForStore } from "../utils/productAvailability.js";
 import Payment from "../models/Payment.js";
 import Invoice from "../models/Invoice.js";
 import OrderModification from "../models/OrderModification.js";
@@ -9,6 +10,7 @@ import { findManagedStore, mayReadStoreHistory } from "../services/storeAccess.s
 import { effectiveMinimum } from "../utils/orderMinimums.js";
 import { effectivePrice, getLocationOverrides } from "../utils/pricing.js";
 import { publish } from "../services/liveEvents.js";
+import { assertAggregateMinimum, requiredOrderPackets } from "../services/aggregateOrderMinimum.service.js";
 
 const round = value => Math.round(value * 100) / 100;
 const refuse = (message, status = 409) => { throw Object.assign(new Error(message), { status }); };
@@ -22,6 +24,9 @@ const editable = async (order, session = null) => {
   if (order.status !== "PLACED") refuse("This order is locked because it is no longer PLACED.");
   if (order.invoicePolicy !== "ON_CONFIRMATION" || await Invoice.exists({ orderId: order.orderId }).session(session)) refuse("This order already has an issued invoice and cannot be edited. Ask the office for assistance.");
 };
+const pricingReview = (order, store) => (order.pricingStoreTypeVersion || 0) !== (store.storeTypeVersion || 0)
+  ? { version: store.storeTypeVersion, previousStoreType: order.pricingStoreType, storeType: store.storeType }
+  : null;
 export const getOrderEditDetails = handle(async (req, res) => {
   const order = await Order.findOne({ orderId: req.params.orderId }).lean();
   const store = order && await findManagedStore(order.consumerId, req.user.agentId).lean();
@@ -29,14 +34,23 @@ export const getOrderEditDetails = handle(async (req, res) => {
   await editable(order);
   const overrides = await getLocationOverrides(req.user.agentId, store.address?.state);
   const reserved = new Map();
-  for (const line of order.products) reserved.set(String(line.productId), (reserved.get(String(line.productId)) || 0) + line.quantity);
-  const products = (await Product.find({ status: "ACTIVE" }).sort({ name: 1 }).lean()).map(product => ({
-    productId: String(product._id), name: product.name, uom: product.uom,
+  for (const line of order.products) {
+    if (line.productId) reserved.set(String(line.productId), (reserved.get(String(line.productId)) || 0) + line.quantity);
+  }
+  const candidates = await Product.find({ $or: [
+    { status: "ACTIVE", blockedStoreTypes: { $ne: store.storeType } },
+    { _id: { $in: [...reserved.keys()] }, blockedStoreTypes: store.storeType },
+  ] }).sort({ name: 1 }).lean();
+  const restrictedProducts = candidates.filter(product => blockedForStore(product, store.storeType))
+    .map(product => ({ productId: String(product._id), name: product.name }));
+  const products = candidates.filter(product => !blockedForStore(product, store.storeType)).map(product => ({
+    productId: String(product._id), name: product.name, title: product.title, sku: product.sku, category: product.category, uom: product.uom,
     packetsPerChain: product.packetsPerChain, pricingUnit: product.pricingUnit,
     unitPrice: effectivePrice(product, store.storeType, overrides.get(String(product._id))).price,
     minOrderQty: effectiveMinimum(product, store.storeType), availableStock: product.stock + (reserved.get(String(product._id)) || 0),
   })).filter(product => product.unitPrice !== null);
-  res.json({ success: true, order, products });
+  res.json({ success: true, order, products, restrictedProducts, pricingReview: pricingReview(order, store),
+    requiredPackets: await requiredOrderPackets(store.storeType) });
 });
 export const getOrderModifications = handle(async (req, res) => {
   const order = await Order.findOne({ orderId: req.params.orderId }).select("consumerId").lean();
@@ -48,8 +62,9 @@ export const getOrderModifications = handle(async (req, res) => {
   res.json({ success: true, history, total, page, pages: Math.max(1, Math.ceil(total / 20)) });
 });
 export const editPlacedOrder = handle(async (req, res) => {
-  const { products, expectedRevision, clientRequestId, expectedTotal } = req.body || {};
-  if (Object.keys(req.body || {}).some(key => !["products", "expectedRevision", "clientRequestId", "expectedTotal"].includes(key)) || !Number.isSafeInteger(expectedRevision) || expectedRevision < 0 || typeof clientRequestId !== "string" || !/^[A-Za-z0-9_-]{8,100}$/.test(clientRequestId) || typeof expectedTotal !== "number" || !Number.isFinite(expectedTotal) || !Array.isArray(products) || !products.length || products.length > 200) refuse("Invalid edit request. Refresh the order.", 400);
+  const { products, expectedRevision, clientRequestId, expectedTotal, reviewedStoreTypeVersion } = req.body || {};
+  if (Object.keys(req.body || {}).some(key => !["products", "expectedRevision", "clientRequestId", "expectedTotal", "reviewedStoreTypeVersion"].includes(key)) || !Number.isSafeInteger(expectedRevision) || expectedRevision < 0 || typeof clientRequestId !== "string" || !/^[A-Za-z0-9_-]{8,100}$/.test(clientRequestId) || typeof expectedTotal !== "number" || !Number.isFinite(expectedTotal) || !Array.isArray(products) || !products.length || products.length > 200
+    || (reviewedStoreTypeVersion !== undefined && (!Number.isSafeInteger(reviewedStoreTypeVersion) || reviewedStoreTypeVersion < 1))) refuse("Invalid edit request. Refresh the order.", 400);
   const quantities = new Map();
   for (const item of products) {
     if (!item || Object.keys(item).some(key => !["productId", "quantity"].includes(key)) || typeof item.productId !== "string" || !mongoose.isValidObjectId(item.productId) || typeof item.quantity !== "number" || !Number.isFinite(item.quantity) || item.quantity < 1 || item.quantity > 1000000) refuse("Products and quantities are invalid", 400);
@@ -57,7 +72,7 @@ export const editPlacedOrder = handle(async (req, res) => {
     quantities.set(id, (quantities.get(id) || 0) + item.quantity);
   }
   const lines = [...quantities].sort(([a], [b]) => a.localeCompare(b));
-  const hash = crypto.createHash("sha256").update(JSON.stringify({ orderId: req.params.orderId, expectedRevision, expectedTotal, lines })).digest("hex");
+  const hash = crypto.createHash("sha256").update(JSON.stringify({ orderId: req.params.orderId, expectedRevision, expectedTotal, lines, reviewedStoreTypeVersion })).digest("hex");
   const order = await Order.findOne({ orderId: req.params.orderId }).lean();
   const store = order && await findManagedStore(order.consumerId, req.user.agentId).lean();
   if (!store) refuse("Order not found or store no longer assigned to you", 404);
@@ -72,6 +87,10 @@ export const editPlacedOrder = handle(async (req, res) => {
     const current = await Order.findOne({ orderId: order.orderId }).session(session);
     await editable(current, session);
     if (current.revision !== expectedRevision) refuse("The order changed. Refresh and review it before editing again.");
+    const review = pricingReview(current, store);
+    if (review && reviewedStoreTypeVersion !== review.version) {
+      refuse("The store type changed. Open the updated Agent App to review the current prices and confirm them before saving.");
+    }
     const payments = await Payment.find({ orderId: order.orderId }).session(session).lean();
     const collected = round(payments.reduce((sum, payment) => sum + payment.amount, 0));
     if (Math.abs(collected - current.paidAmount) > 0.005) refuse("Payment records need office review before editing this order.");
@@ -81,6 +100,7 @@ export const editPlacedOrder = handle(async (req, res) => {
     for (const [id, quantity] of lines) {
       const product = await Product.findById(id).session(session);
       if (!product || product.status !== "ACTIVE") refuse("A product is no longer available. Refresh the catalogue.");
+      if (blockedForStore(product, store.storeType)) refuse(`${product.name} is blocked for this store type. Remove it before saving your changes.`, 400);
       const minimum = effectiveMinimum(product, store.storeType);
       if (product.uom === "chain" && !Number.isSafeInteger(quantity)) refuse(`${product.name}: order a whole number of chains.`, 400);
       if (quantity < minimum) refuse(`${product.name}: minimum order is ${minimum} ${product.uom}.`, 400);
@@ -88,17 +108,20 @@ export const editPlacedOrder = handle(async (req, res) => {
       if (price === null || !Number.isFinite(price)) refuse(`${product.name} has no available price. Ask the office.`);
       revised.push({ productId: product._id, sku: product.sku, packetsPerChain: product.packetsPerChain, name: product.name, quantity, unitPrice: price, uom: product.uom, totalPrice: round(price * quantity), gstPercentage: product.gstPercentage || 0, image: product.images?.front?.url });
     }
+    assertAggregateMinimum(await requiredOrderPackets(store.storeType, session), revised);
     const total = round(revised.reduce((sum, line) => sum + line.totalPrice, 0));
     if (!Number.isFinite(total) || Math.abs(total - expectedTotal) > 0.005) refuse("Product prices changed. Refresh and review the new total before saving.");
     if (total < collected || total < 1) refuse(`The revised total cannot be below the recorded collection of ₹${collected}. Payments will not be refunded or changed.`, 400);
     for (const id of [...new Set([...old.keys(), ...quantities.keys()])].sort()) {
       const delta = (quantities.get(id) || 0) - (old.get(id) || 0);
       if (!delta) continue;
-      const changed = await Product.updateOne({ _id: id, ...(delta > 0 && { status: "ACTIVE", stock: { $gte: delta } }) }, { $inc: { stock: -delta } }, { session });
+      const changed = await Product.updateOne({ _id: id, ...(delta > 0 && { status: "ACTIVE", blockedStoreTypes: { $ne: store.storeType }, stock: { $gte: delta } }) }, { $inc: { stock: -delta } }, { session });
       if (!changed.matchedCount) refuse("Stock changed or a previous product is unavailable. Refresh or ask the office.");
     }
     const before = snapshot(current);
     current.products = revised; current.totalAmount = total; current.dueAmount = round(total - collected);
+    current.pricingStoreType = store.storeType;
+    current.pricingStoreTypeVersion = store.storeTypeVersion || 0;
     current.paymentStatus = current.dueAmount === 0 ? "COMPLETED" : "PENDING"; current.revision += 1;
     await current.save({ session });
     await OrderModification.create([{ orderId: current.orderId, consumerId: current.consumerId, agentId: req.user.agentId, clientRequestId, requestHash: hash, revision: current.revision, before, after: snapshot(current) }], { session });

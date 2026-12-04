@@ -63,7 +63,7 @@ export const removeGuessableInvoiceFile = async (invoiceNumber) => {
   }
 };
 
-export const uploadPdfToCloudinary = (buffer, invoiceNumber) => {
+export const uploadPdfToCloudinary = (buffer, invoiceNumber, timeout) => {
   return new Promise((resolve, reject) => {
     const stream = cloudinary.uploader.upload_stream(
       {
@@ -71,6 +71,7 @@ export const uploadPdfToCloudinary = (buffer, invoiceNumber) => {
         public_id: invoicePublicId(invoiceNumber),
         format: "pdf",
         overwrite: true,
+        ...(timeout !== undefined && { timeout }),
       },
       (error, result) => {
         if (result) resolve(result.secure_url);
@@ -78,6 +79,7 @@ export const uploadPdfToCloudinary = (buffer, invoiceNumber) => {
       },
     );
 
-    streamifier.createReadStream(buffer).pipe(stream);
+    stream.once("error", reject);
+    streamifier.createReadStream(buffer).once("error", reject).pipe(stream);
   });
 };

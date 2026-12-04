@@ -4,7 +4,10 @@ import { lazy } from "react";
 import DashboardIcon from "@mui/icons-material/Dashboard";
 import PeopleAltIcon from "@mui/icons-material/PeopleAlt";
 import Groups3Icon from "@mui/icons-material/Groups3";
+import StorefrontIcon from "@mui/icons-material/Storefront";
 import Inventory2Icon from "@mui/icons-material/Inventory2";
+import MenuBookIcon from "@mui/icons-material/MenuBook";
+import RuleIcon from "@mui/icons-material/Rule";
 import ListAltIcon from "@mui/icons-material/ListAlt";
 import NotificationsActive from "@mui/icons-material/NotificationsActive";
 import AddLocationIcon from "@mui/icons-material/AddLocation";
@@ -16,9 +19,14 @@ import { AllInbox, LocalShipping, OutboxOutlined } from "@mui/icons-material";
 
 const AdminDashboard = lazy(() => import("../pages/Admin/Tabs/AdminDashboard/AdminDashboard"));
 const Agent = lazy(() => import("../pages/Admin/Tabs/Agent/Agent"));
+const AgentDuty = lazy(() => import("../pages/Admin/Tabs/Agent/AgentDuty"));
+const StoreManagement = lazy(() => import("../pages/Admin/Tabs/Stores/StoreManagement"));
+const Warehouses = lazy(() => import("../pages/Admin/Tabs/Warehouses/Warehouses"));
 const EmpCreation = lazy(() => import("../pages/Admin/Tabs/EmpCreation/EmpCreation"));
 const ProductCreation = lazy(() => import("../pages/Admin/Tabs/ProductCreation/ProductCreation"));
 const AllProducts = lazy(() => import("../pages/Admin/Tabs/AllProducts/AllProducts"));
+const CataloguePreview = lazy(() => import("../pages/Admin/Tabs/CataloguePreview"));
+const AggregateOrderMinimum = lazy(() => import("../pages/Admin/Tabs/AggregateOrderMinimum"));
 const Delivery = lazy(() => import("../pages/Admin/Tabs/Delivery/Delivery"));
 const OrderManagement = lazy(() => import("../pages/Admin/Tabs/Orders/AdminOrdersWorkspace"));
 const ReturnManagement = lazy(() => import("../pages/Admin/Tabs/Returns/ReturnManagement"));
@@ -38,6 +46,8 @@ export const adminRoutes = [
     icon: DashboardIcon,
     component: AdminDashboard,
   },
+  { label: "Warehouses", path: "warehouses/*", navigationPath: "warehouses", group: "Operations", icon: Inventory2Icon, component: Warehouses },
+  { label: "Attendance & Live Tracking", path: "agent-duty", group: "People", icon: Groups3Icon, component: AgentDuty },
   {
     label: "Agent",
     path: "agent",
@@ -66,6 +76,7 @@ export const adminRoutes = [
     icon: AllInbox,
     component: OrderManagement,
   },
+  { label: "Stores", path: "stores", group: "Operations", icon: StorefrontIcon, component: StoreManagement },
   { label: "Bills", path: "bills", group: "Operations", icon: ListAltIcon, component: Bills },
   {
     label: "Returns",
@@ -89,6 +100,8 @@ export const adminRoutes = [
     icon: ListAltIcon,
     component: AllProducts,
   },
+  { label: "Catalogue Preview", path: "catalogue-preview", group: "Catalog", icon: MenuBookIcon, component: CataloguePreview },
+  { label: "Order Minimum", path: "order-minimum", group: "Catalog", icon: RuleIcon, component: AggregateOrderMinimum },
   {
     label: "Payment Info",
     path: "payment-summary",

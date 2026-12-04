@@ -3,6 +3,7 @@ import { sendAdminNotification } from "../utils/email.js";
 import cloudinary from "../config/cloudinary.js";
 import AgentSalesLocation from "../models/AgentSalesLocation.js";
 import { getAgentDashboard } from "../services/dashboard.service.js";
+import { agentDashboardPeriods, agentDashboardWindow } from "../utils/agentDashboardPeriods.js";
 import { getLeaderboard, leaderboardRange, rankLeaderboard, LEADERBOARD_METRICS } from "../services/leaderboard.service.js";
 import Counter from "../models/Counter.js";
 import DeliveryPartner from "../models/DeliveryPartner.js";
@@ -525,27 +526,33 @@ export const assignSalesLocation = async (req, res) => {
         return res.status(400).json({ success: false, message: parsed.error });
       }
 
-      const ids = parsed.entries.map((entry) => entry.productId);
-      const known = await Product.find({ _id: { $in: ids } })
-        .select("_id")
-        .lean();
-
-      if (known.length !== ids.length) {
-        return res.status(400).json({
-          success: false,
-          message: "One of the priced products no longer exists",
-        });
-      }
-
       update.priceOverrides = parsed.entries;
     }
 
-    // ✅ Upsert (update or create)
-    const location = await AgentSalesLocation.findOneAndUpdate(
-      { agentId: cleanAgentId, state: cleanState },
-      update,
-      { new: true, upsert: true },
-    );
+    const filter = { agentId: cleanAgentId, state: cleanState };
+    const persist = session => AgentSalesLocation.findOneAndUpdate(filter, update, { new: true, upsert: true, session });
+    const location = update.priceOverrides === undefined ? await persist(null)
+      : await mongoose.connection.transaction(async session => {
+        const old = await AgentSalesLocation.findOne(filter).session(session).lean();
+        const sent = new Map((req.body.priceOverrides || []).map(row => [String(row.productId), row]));
+        const ids = update.priceOverrides.map(entry => entry.productId);
+        const affected = [...new Set([...ids, ...(old?.priceOverrides || []).map(row => String(row.productId))])];
+        const known = await Product.find({ _id: { $in: affected } }).select("uom packetsPerChain packetToChainConvertedAt").session(session).lean();
+        const byId = new Map(known.map(product => [String(product._id), product]));
+        if (ids.some(id => !byId.has(id))) throw Object.assign(new Error("One of the priced products no longer exists"), { status: 400 });
+        const stale = () => { throw Object.assign(new Error("A product unit or a territory price changed. Refresh location pricing before saving."), { status: 409 }); };
+        const incomingIds = new Set(ids);
+        for (const product of known) {
+          if (!product.packetToChainConvertedAt) continue;
+          if (req.body.previousLocationUpdatedAt !== (old?.updatedAt?.toISOString() ?? null)) stale();
+          const entry = sent.get(String(product._id));
+          if (incomingIds.has(String(product._id)) && (entry?.uom !== product.uom || entry.packetsPerChain !== product.packetsPerChain)) stale();
+        }
+        // Serialize both insertion and removal of overrides with conversion.
+        if (known.length) await Product.updateMany({ _id: { $in: known.map(product => product._id) } },
+          { $inc: { catalogueWriteVersion: 1 } }, { session, timestamps: false });
+        return persist(session);
+      });
 
     return res.status(200).json({
       success: true,
@@ -553,6 +560,7 @@ export const assignSalesLocation = async (req, res) => {
       data: location,
     });
   } catch (error) {
+    if (error.status) return res.status(error.status).json({ success: false, message: error.message });
     console.error("ASSIGN LOCATION ERROR:", error);
 
     return res.status(500).json({
@@ -565,8 +573,16 @@ export const assignSalesLocation = async (req, res) => {
 // Agent Dashboard
 
 export const agentDashboard = async (req, res) => {
+  res.setHeader("Cache-Control", "no-store");
   const agentId = req.user.agentId; // ✅ FROM TOKEN
   try {
+    const { period } = req.query;
+    if (period !== undefined) {
+      if (!agentDashboardPeriods.includes(period)) return res.status(400).json({ success: false, message: "Choose a daily, weekly or monthly dashboard." });
+      const window = agentDashboardWindow(period);
+      const data = await getAgentDashboard({ agentId, from: window.from, to: window.to, window });
+      return res.json({ success: true, data });
+    }
     const { from, to } = req.query;
 
     // ✅ DEFAULT (1 MONTH before the end date). This used today's date with
@@ -638,9 +654,14 @@ export const leaderboard = async (req, res) => {
       : { rows: await getLeaderboard({ from: range.start, to: range.end, limit: Infinity }), from: range.start.toISOString(), to: range.end.toISOString() };
     const ranked = rankLeaderboard(snapshot.rows, metric, Infinity);
     const mine = ranked.findIndex(row => row.agentId === req.user?.agentId);
-    res.json({ success: true, data: ranked.slice(0, safeLimit), metric,
+    const visible = ranked.filter(row => row.rank !== null);
+    const me = mine >= 0 ? ranked[mine] : null;
+    const nextAbove = metric === "INCENTIVE"
+      ? (me ? visible.findLast(row => row.earnedAmount > me.earnedAmount) || null : null)
+      : (mine > 0 ? ranked[mine - 1] : null);
+    res.json({ success: true, data: visible.slice(0, safeLimit), metric, rankedAgents: visible.length,
       totalAgents: ranked.length, myStanding: mine >= 0 ? ranked[mine] : null,
-      nextAbove: mine > 0 ? ranked[mine - 1] : null,
+      nextAbove,
       period: { from: snapshot.from, to: snapshot.to }, cacheSeconds: LEADERBOARD_TTL_MS / 1000 });
   } catch (err) {
     if (!err.status) console.error(err);

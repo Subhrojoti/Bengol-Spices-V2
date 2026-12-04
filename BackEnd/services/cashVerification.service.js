@@ -7,6 +7,7 @@ import { updateTargetProgress } from "./target.service.js";
 import { syncAfterVerification } from "./salesTarget.service.js";
 import { publish } from "./liveEvents.js";
 import { historyConsumerIds } from "./storeAccess.service.js";
+import { mainOrderLink } from "./warehouseAccess.service.js";
 import { withStoreLocks } from "./storeOperation.service.js";
 import { dateKeyOf, dayRange, isDateKey, monthKeyOf, monthRange } from "../utils/salesTarget.js";
 
@@ -166,6 +167,7 @@ export const verificationSummary = async (now = new Date(), collectorRole = "ALL
 
   const [row] = await Payment.aggregate([
     { $match: { "verification.status": { $in: VERIFICATION_STATUSES }, ...collectorFilter(collectorRole) } },
+    ...mainOrderLink(),
     {
       $facet: {
         pending: sum({ "verification.status": PENDING }),
@@ -243,10 +245,8 @@ export const listCashPayments = async ({ status = PENDING, agentId, from, to, co
         ? { createdAt: -1, _id: -1 }
         : { "verification.decidedAt": -1, _id: -1 };
 
-  const payments = await Payment.find(filter)
-    .sort(sort)
-    .limit(MAX_ROWS + 1)
-    .lean();
+  const payments = await Payment.aggregate([{ $match: filter }, ...mainOrderLink(),
+    { $sort: sort }, { $limit: MAX_ROWS + 1 }, { $unset: "linkedOrder" }]);
 
   const truncated = payments.length > MAX_ROWS;
 
@@ -260,10 +260,10 @@ export const listCashPayments = async ({ status = PENDING, agentId, from, to, co
 export const getCashPayment = async (paymentId) => {
   if (!mongoose.isValidObjectId(paymentId)) return null;
 
-  const payment = await Payment.findOne({
-    _id: paymentId,
+  const [payment] = await Payment.aggregate([{ $match: {
+    _id: new mongoose.Types.ObjectId(paymentId),
     "verification.status": { $in: VERIFICATION_STATUSES },
-  }).lean();
+  } }, ...mainOrderLink(), { $unset: "linkedOrder" }]);
 
   if (!payment) return null;
 
@@ -471,7 +471,9 @@ const rejectCashPaymentUnlocked = async ({ paymentId, reason, actor, now = new D
 
 const withPaymentStoreLock = async (options, work) => {
   if (!mongoose.isValidObjectId(options.paymentId)) return work(options);
-  const payment = await Payment.findById(options.paymentId).select("consumerId").lean();
+  const [payment] = await Payment.aggregate([{ $match: { _id: new mongoose.Types.ObjectId(options.paymentId) } },
+    ...mainOrderLink(), { $project: { consumerId: 1 } }]);
+  if (!payment) return refuse(404, "Payment not found");
   if (!payment?.consumerId) return work(options);
   try { return await withStoreLocks([payment.consumerId], () => work(options)); }
   catch (error) { if (error.status) return refuse(error.status, error.message); throw error; }

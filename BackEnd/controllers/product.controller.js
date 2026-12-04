@@ -1,12 +1,18 @@
 import mongoose from "mongoose";
-import Order from "../models/Order.js";
 import Product from "../models/Product.js";
+import WarehouseStock from "../models/WarehouseStock.js";
+import Order from "../models/Order.js";
+import { readProductCategory } from "./productCategory.controller.js";
 import cloudinary from "../config/cloudinary.js";
 import { UNITS, isKnownUnit, normalizeUnit } from "../utils/uom.js";
 import { sanitizeDescription } from "../utils/sanitizeHtml.js";
 import { publicMessage } from "../utils/publicError.js";
 import { CATEGORY_MINIMUM_FIELDS, parseCategoryMinimums } from "../utils/orderMinimums.js";
-import { readChainProduct } from "../utils/chainPricing.js";
+import { CHAIN_PRICE_FIELDS, readChainProduct } from "../utils/chainPricing.js";
+import { blockedForStore, productRestrictions } from "../utils/productAvailability.js";
+import { effectiveMinimum } from "../utils/orderMinimums.js";
+import { effectivePrice, STORE_TYPES, TIER_FIELDS } from "../utils/pricing.js";
+import { hasStockForMinimum, readAvailableProducts } from "../services/storeCatalogue.service.js";
 
 /* What the catalogue shows.
 
@@ -20,8 +26,80 @@ const PUBLIC_FIELDS =
   "name title description category uom packetsPerChain pricingUnit price discountPrice images gstPercentage minOrderQty";
 const TRADE_FIELDS = "retailerPrice wholesalerPrice distributorPrice horecaPrice";
 
+function previewPricing(product, storeType) {
+  const sellingPrice = effectivePrice(product, storeType).price;
+  // The Agent catalogue can display a saved zero while ordering falls back
+  // to a positive default. Include both when they differ.
+  const agentDisplayPrice = product[TIER_FIELDS[storeType]] ?? product.discountPrice ?? product.price ?? 0;
+  return {
+    sellingPrice,
+    minOrderQty: effectiveMinimum(product, storeType),
+    ...(agentDisplayPrice !== sellingPrice && { agentDisplayPrice }),
+  };
+}
+
+export const getCataloguePreview = async (req, res) => {
+  res.setHeader("Cache-Control", "no-store");
+  const { storeType } = req.query;
+  if (storeType !== undefined && !STORE_TYPES.includes(storeType)) {
+    return res.status(400).json({ success: false, message: "Select a valid store type." });
+  }
+  try {
+    const details = "name title sku category images.front.url uom packetsPerChain pricingUnit";
+    const fields = `${details} price discountPrice`;
+    const sort = { name: 1, _id: 1 };
+    const products = storeType
+      ? await readAvailableProducts(storeType, `${fields} ${TIER_FIELDS[storeType]}`, sort)
+      : await Product.find({ status: "ACTIVE", stock: { $gt: 0 } })
+        .select(`${fields} ${TRADE_FIELDS} blockedStoreTypes stock minOrderQty ${Object.values(CATEGORY_MINIMUM_FIELDS).join(" ")}`)
+        .sort(sort).lean();
+    const rows = [];
+    for (const product of products) {
+      const row = {
+        _id: product._id, name: product.name, title: product.title, sku: product.sku,
+        category: product.category?.trim() || "", imageUrl: product.images?.front?.url,
+        uom: product.uom, packetsPerChain: product.packetsPerChain, pricingUnit: product.pricingUnit,
+      };
+      if (storeType) {
+        rows.push({ ...row, ...previewPricing(product, storeType) });
+        continue;
+      }
+      const storeTypes = Object.fromEntries(STORE_TYPES.map(type => {
+        const pricing = previewPricing(product, type);
+        const availability = blockedForStore(product, type) ? "BLOCKED"
+          : hasStockForMinimum(product, pricing.minOrderQty) ? "AVAILABLE" : "BELOW_MINIMUM";
+        return [type, { ...pricing, availability }];
+      }));
+      if (Object.values(storeTypes).some(tier => tier.availability === "AVAILABLE")) {
+        rows.push({ ...row, storeTypes });
+      }
+    }
+    return res.json({ success: true, ...(storeType && { storeType }), products: rows });
+  } catch {
+    return res.status(500).json({ success: false, message: "Could not load the catalogue preview." });
+  }
+};
+
 const catalogueFields = (req) =>
   req.user ? `${PUBLIC_FIELDS} ${TRADE_FIELDS}` : PUBLIC_FIELDS;
+
+// Agent reference catalogue: includes unavailable categories and out-of-stock
+// products for price comparison, never used as an order authorization decision.
+export const getAgentCatalogue = async (req, res) => {
+  res.setHeader("Cache-Control", "no-store");
+  try {
+    const products = await Product.find({ status: "ACTIVE" })
+      .select(`${PUBLIC_FIELDS} ${TRADE_FIELDS} sku stock blockedStoreTypes ${Object.values(CATEGORY_MINIMUM_FIELDS).join(" ")}`)
+      .sort({ name: 1, _id: 1 }).lean();
+    return res.json({ success: true, products: products.map(product => ({
+      ...product, blockedStoreTypes: product.blockedStoreTypes || [],
+      defaultOrderPrices: Object.fromEntries(STORE_TYPES.map(type => [type, effectivePrice(product, type).price])),
+      minimumOrderQuantities: Object.fromEntries(Object.keys(CATEGORY_MINIMUM_FIELDS).map(type => [type, effectiveMinimum(product, type)])),
+    })) });
+  } catch {
+    return res.status(500).json({ success: false, message: "Could not load the product catalogue" });
+  }
+};
 
 /**
  * An optional price coming off a multipart form: absent, null or blank all
@@ -63,7 +141,6 @@ const EDITABLE_FIELDS = [
   "title",
   "description",
   "brand",
-  "category",
   "sku",
   "uom",
   "price",
@@ -129,12 +206,13 @@ export const createProduct = async (req, res) => {
     }
 
     const product = await Product.create({
+      ...productRestrictions(req),
       ...categoryMinimums(req),
       name,
       title,
       // Only the formatting the editor offers is kept (utils/sanitizeHtml.js)
       description: sanitizeDescription(description),
-      category,
+      category: await readProductCategory(category),
       sku: trimmedSku,
       uom: readUnit(uom),
       price,
@@ -255,8 +333,25 @@ export const updateProduct = async (req, res) => {
       if (!product) {
         throw new Error("Product not found");
       }
+      const savedUnit = product.uom;
+      const dimensionalFields = ["stock", "minOrderQty", ...Object.values(CATEGORY_MINIMUM_FIELDS), ...CHAIN_PRICE_FIELDS];
+      if ((req.body.previousUom !== undefined && normalizeUnit(req.body.previousUom) !== normalizeUnit(savedUnit))
+        || (product.packetToChainConvertedAt && req.body.previousUom !== "chain" && dimensionalFields.some(field => req.body[field] !== undefined))) {
+        throw new Error("The product unit changed or needs confirmation. Refresh the product before editing quantities or prices.");
+      }
+      // Guard ordinary writes racing a conversion even when they loaded Packet first.
+      product.$where = { uom: savedUnit };
 
       const chainFields = readChainProduct(req.body, product);
+      const changesUnit = req.body.uom !== undefined && normalizeUnit(req.body.uom) !== normalizeUnit(savedUnit);
+      const changesChainSize = savedUnit === "chain" && chainFields.packetsPerChain !== product.packetsPerChain;
+      if ((changesUnit || changesChainSize) && await WarehouseStock.exists({ product: product._id,
+        $or: [{ available: { $gt: 0 } }, { reserved: { $gt: 0 } }] }).session(session)) {
+        throw new Error("Reconcile named-warehouse stock before changing this product’s selling unit or chain size.");
+      }
+      if (req.body.category !== undefined) {
+        product.category = await readProductCategory(req.body.category, product.category, session);
+      }
       if (req.body.previousPacketsPerChain !== undefined && Number(req.body.previousPacketsPerChain) !== product.packetsPerChain) {
         throw new Error("The chain size changed. Refresh the product and try again.");
       }
@@ -349,26 +444,27 @@ export const updateProduct = async (req, res) => {
         product.certificates = req.body.certificates.split(",");
       }
 
-      Object.assign(product, chainFields, categoryMinimums(req, product));
+      Object.assign(product, chainFields, categoryMinimums(req, product), productRestrictions(req));
       await product.save({ session });
       if (!session) imagesCommitted = true;
 
       if (stockAdjustment) {
-        await Product.updateOne(
-          { _id: product._id },
+        const adjusted = await Product.updateOne(
+          { _id: product._id, uom: product.uom },
           { $inc: { stock: stockAdjustment } },
           { session },
         );
+        if (!adjusted.matchedCount) throw new Error("The product unit changed. Refresh before changing stock.");
         // Orders may have taken more than the reduction left; never below zero
         await Product.updateOne(
-          { _id: product._id, stock: { $lt: 0 } },
+          { _id: product._id, uom: product.uom, stock: { $lt: 0 } },
           { $set: { stock: 0 } },
           { session },
         );
       }
 
     };
-    if (req.body.packetsPerChain !== undefined) {
+    if (req.body.packetsPerChain !== undefined || (req.body.uom !== undefined && process.env.WAREHOUSE_INVENTORY_ENABLED === "true")) {
       await mongoose.connection.transaction(persist);
     } else {
       await persist();
@@ -424,7 +520,16 @@ export const deleteProduct = async (req, res) => {
     // permanently broken image links. Now, worst case on failure is an
     // orphaned Cloudinary file (wasted storage), not a broken product
     // still shown to users.
-    await product.deleteOne();
+    const stockedWarehouse = { product: product._id, $or: [{ available: { $gt: 0 } }, { reserved: { $gt: 0 } }] };
+    if (process.env.WAREHOUSE_INVENTORY_ENABLED === "true") {
+      await mongoose.connection.transaction(async session => {
+        if (await WarehouseStock.exists(stockedWarehouse).session(session)) throw Object.assign(new Error("Reconcile warehouse stock before deleting this product."), { status: 409 });
+        await product.deleteOne({ session });
+      });
+    } else {
+      if (await WarehouseStock.exists(stockedWarehouse)) return res.status(409).json({ success: false, message: "Reconcile warehouse stock before deleting this product." });
+      await product.deleteOne();
+    }
 
     // The product is already gone; a failed image clean-up is only logged
     await destroyImage(product.images?.front?.publicId);
@@ -435,9 +540,9 @@ export const deleteProduct = async (req, res) => {
       message: "Product deleted successfully",
     });
   } catch (error) {
-    return res.status(500).json({
+    return res.status(error.status || 500).json({
       success: false,
-      message: "Failed to delete product",
+      message: error.status ? error.message : "Failed to delete product",
     });
   }
 };

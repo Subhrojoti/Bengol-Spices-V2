@@ -45,6 +45,8 @@ const employeeSchema = new mongoose.Schema(
 
     permissions: {
       canManageProducts: { type: Boolean, default: false },
+      canViewCatalogue: { type: Boolean, default: false },
+      canManageOrderMinimum: { type: Boolean, default: false },
       canAssignDelivery: { type: Boolean, default: false },
       canConfirmOrders: { type: Boolean, default: false },
       canGetAllOrders: { type: Boolean, default: false },
@@ -64,7 +66,15 @@ const employeeSchema = new mongoose.Schema(
       // Approve or reject the cash agents record, before it counts as a sale
       canVerifyPayments: { type: Boolean, default: false },
       canViewStoreReports: { type: Boolean, default: false },
+      canViewAgentAttendance: { type: Boolean, default: false },
+      canTrackAgentLocations: { type: Boolean, default: false },
+      canViewStores: { type: Boolean, default: false },
+      canEditStores: { type: Boolean, default: false },
+      canChangeStoreType: { type: Boolean, default: false },
+      canTransferStores: { type: Boolean, default: false },
       canViewDeliveryCodes: { type: Boolean, default: false },
+      canBulkRevealDeliveryCodes: { type: Boolean, default: false },
+      canExportUnmaskedDeliveryCodes: { type: Boolean, default: false },
       canReviewStoreChanges: { type: Boolean, default: false },
       canExtendDueDates: { type: Boolean, default: false },
       // NOTE: canGetAllDeliveryPartners is declared once, above. It used to

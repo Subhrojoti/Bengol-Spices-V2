@@ -2,6 +2,7 @@ import mongoose from "mongoose";
 
 const agentSalesLocationSchema = new mongoose.Schema(
   {
+    coverageUseVersion: Number,
     agentId: {
       type: String, // BS2026-001
       required: true,

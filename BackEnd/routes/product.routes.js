@@ -1,6 +1,8 @@
 import express from "express";
 import {
   createProduct,
+  getAgentCatalogue,
+  getCataloguePreview,
   deleteProduct,
   getAllProductsInternal,
   getAllPublicProducts,
@@ -11,8 +13,17 @@ import {
 import { optionalAuth, protect } from "../middleware/auth.js";
 import { upload } from "../middleware/upload.js";
 import { checkPermission } from "../middleware/permission.js";
+import { isAdmin, isAgent } from "../middleware/role.js";
+import { createProductCategory, listProductCategories } from "../controllers/productCategory.controller.js";
+import { convertPacketToChain, previewPacketToChain } from "../controllers/productConversion.controller.js";
 
 const router = express.Router();
+router.get("/agent/catalogue", protect, isAgent, getAgentCatalogue);
+router.get("/catalogue-preview", protect, checkPermission("canViewCatalogue"), getCataloguePreview);
+router.get("/categories", protect, checkPermission("canManageProducts"), listProductCategories);
+router.post("/categories", protect, isAdmin, createProductCategory);
+router.post("/:productId/packet-to-chain/preview", protect, checkPermission("canManageProducts"), previewPacketToChain);
+router.post("/:productId/packet-to-chain", protect, checkPermission("canManageProducts"), convertPacketToChain);
 
 router.post(
   "/create",

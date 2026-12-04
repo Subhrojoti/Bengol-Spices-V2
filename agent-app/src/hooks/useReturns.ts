@@ -11,6 +11,16 @@ export function useMyReturns() {
   });
 }
 
+export function useOrderReturn(orderId: string, enabled: boolean) {
+  const focused = useIsFocused();
+  return useQuery({
+    queryKey: ["returns", "order", orderId],
+    queryFn: ({ signal }) => returnApi.getLatestForOrder(orderId, signal),
+    enabled: focused && enabled && !!orderId,
+    gcTime: 60 * 1000,
+  });
+}
+
 export function useInitiateReturn() {
   const queryClient = useQueryClient();
   return useMutation({

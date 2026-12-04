@@ -5,6 +5,361 @@ Reviewed: **25 October 2026 (Asia/Calcutta)**. Repository HEAD at review:
 
 ## Purpose and scope
 
+**Integration review (Task 17, local, 4 December 2026).** Payment preflight now checks store-type blocking. Main cash verification, delivery alerts/returns and order-linked office events apply saved order scope. Active partner collections and delivery actions check warehouse eligibility. The [regression and release report](deploy/releases/2026-12-04-integration-review.md) records test evidence, release gates, backup rehearsal and rollback. Named warehouse checkout remains intentionally gated. No production changes.
+
+**Office dashboard charts (Task 19, local).** Main Operations and warehouse
+dashboards return a default 30-day order-value and recorded-payment series.
+Their existing dashboard endpoints accept `chartRange` for a chart-only
+response, with inclusive `from` and `to` India dates in custom mode
+(up to 366 days). The presets cover the last 7/30 days, this month, the last
+3/6 calendar months including the current month, and this year. Grouping
+uses India calendar days, Monday-start weeks or months. Buckets preserve
+zeros inside the selected dates, stop at the current instant, and identify
+partial periods. Values sum `Order.totalAmount` and `Order.paidAmount`
+for non-cancelled orders by placement date. Verified-collection KPIs keep
+their existing verification date and financial-adjustment rules.
+
+The dashboard scope is fixed by the authorized route and saved order
+warehouse. Main excludes named warehouse orders and their linked
+transactions. Unlinked payment issues remain visible for office follow-up.
+Warehouse-specific responses still require the existing warehouse dashboard
+grant. The existing summary structure remains available to older clients.
+Release needs the backend and shared office frontend. No migration, mobile
+build or new permission.
+Verified with 171 backend tests, 19 office unit tests, 50 browser tests,
+office lint and the SPA build. Browser previews cover the grouped layout in
+desktop light mode and narrow mobile dark mode.
+
+**Agent dashboard and catalogue (Task 20, local).** The existing protected
+`GET /agent/dashboard` accepts optional `period=day|week|month`. Reports
+cover seven India-time days, eight Monday-start weeks or six calendar months.
+Order metrics follow placement date and saved order balances, with cancelled
+orders excluded from amounts. The current bucket is marked partial. Return
+requests use their own dates and are shown separately. Registered stores,
+completed targets and ledger earnings retain their lifetime definitions.
+Requests without a period retain the legacy response.
+
+Production answered HTTP 200 on `/health` and 404 on the protected
+`/products/agent/catalogue` path on 4 December 2026. Local integration
+tests verify the mounted route and its active-Agent authorization. The
+catalogue includes default selling prices from the checkout pricing rules.
+The separate managed-store picker retains current store-type restrictions,
+location prices, per-product minimums and available stock. No migration.
+The production route needs a backend release. The dashboard and catalogue
+UI changes also need a new Agent App build.
+Verified all 170 backend tests, 79 Agent App tests and TypeScript checking.
+An isolated Android preview exercised period changes, chart details, a
+catalogue 404 followed by a successful retry, category and SKU search,
+and cart retention while filtering in new and editable PLACED orders.
+
+**Agent attendance and live tracking (Task 18, local).** Agent mobile has
+one On Duty / Off Duty control. Clock-in requires permission and a recent
+GPS fix with reported accuracy within 75 metres. A unique partial index
+allows one open shift per agent, and uploads bind to the original device.
+Clock-out stops native tracking locally; an encrypted queue can sync it
+and in-shift GPS samples later. Android uses a user-initiated location
+foreground service and a visible notification. A force-stop, permission
+change or reboot may interrupt location reporting. The office labels stale
+locations instead of estimating missing movement.
+
+The shared office frontend adds Attendance & Live Tracking in Main and
+named warehouse workspaces. Employee grants `canViewAgentAttendance` and
+`canTrackAgentLocations` default off. Warehouse routes check both current
+staff scope and the saved shift warehouse. CSV exports contain attendance
+and activity counts; precise GPS remains behind the tracking grant. Daily
+reports split closed shifts at India midnight and show actual orders
+placed and verified collections. Successful opt-in Agent App sign-ins
+record first/last login separately. There is no productive-hours formula
+or store-visit inference.
+
+New collections and indexes are additive. Raw GPS expires after 30 days
+by default. `AGENT_DUTY_LOCATION_DAYS` (1–90) sets the retention limit on
+reads and the expiry assigned at ingest. `AGENT_DUTY_SAMPLE_SECONDS`
+(60–600, default 120) sets the sample interval, subject to OS scheduling.
+The backend, shared office frontend and a new Agent native build are
+required. Android tracking needs the generated location foreground-service
+permissions and `RECEIVE_BOOT_COMPLETED` for Expo's persisted location jobs.
+Existing Agent and Delivery web clients do not start tracking.
+
+Local verification covered all 169 backend tests, 74 Agent App tests,
+19 office unit tests and seven browser tests. On the connected Android
+phone, an isolated package blocked denied permission, sent a GPS update
+in the background, stopped its foreground service on offline clock-out
+and synced the end when the fixture API returned. Full device reboot,
+battery restriction and iOS checks remain for release-device testing.
+
+**Delivery QR payment verification (Task 23, local).** Delivery QR collection
+uses single-use, fixed-amount Razorpay UPI codes. The signed
+`POST /webhooks/razorpay/delivery-qr` callback can finish recording a capture
+with the phone offline. It requires a dedicated
+`RAZORPAY_DELIVERY_QR_WEBHOOK_SECRET` and a Razorpay subscription to
+`qr_code.credited`. Register that endpoint only after an approved backend
+release. The callback and existing app verification use the same claim,
+order and store locks. They refetch the stored QR and require an exact
+captured INR UPI payment before updating the order, invoice and payment
+history. Active-order QR creation follows the partner's warehouse; eligible
+post-delivery receipts retain the original order warehouse. Main Payment
+Info and Store Dues exclude named warehouse orders. Warehouse Bills and
+dashboard use the saved order scope. The original agent retains sales and
+target credit, and the delivery partner remains the collector. Cash and
+manually recorded UPI still require office verification. No migration.
+The configured Razorpay test credentials returned HTTP 500 on QR creation.
+Tests used simulated gateway captures, including a restart on the connected
+Android phone that cleared the saved QR and showed the updated balance.
+Merchant destination, UPI scanning and bank settlement require an approved
+provider-backed test.
+
+**Sales delivery quantities (Task 16, local).** Product Sales and Agent
+My Sales retain the sold and financial rules. Quantity comparisons use the
+same non-cancelled orders placed during the selected India-time dates.
+Successful delivery credits each order line once, less goods taken back at
+handover. Completed post-delivery returns are separate and reduce only net
+delivered. Gross delivery remains visible after a full financial return.
+Breakdowns use the saved order UOM and chain sizes. Known chains can be
+combined with packets in office summaries, while unrecorded chain sizes,
+weight and volume stay separate. Product and agent views and CSV exports
+display the breakdown. Main Operations and warehouse access use the saved
+order warehouse. Named Product Sales requires the existing warehouse report
+grant. Legacy unlinked payment behavior is retained in Main while warehouse
+operations are disabled. No migration or writes to historical records.
+Release needs the backend, shared office frontend and a new Agent App build.
+Verified 165 backend tests, 23 relevant browser tests, 19 office unit tests,
+72 Agent tests, office lint/build, Agent type checking and an Android
+bundle export. Fixtures cover handover returns, later completed returns,
+legacy whole-order returns, historical chain sizes and warehouse isolation.
+
+**Delivery-code table and exports (Task 15, local).** Orders > Delivery codes
+uses a paginated table in Main Operations and enabled warehouses. Codes stay
+masked until an individual or confirmed bulk reveal. Bulk reveal and
+unmasked export have separate employee permissions, both off by default.
+Masked Excel and PDF exports use the existing order and code-view grants.
+All actions share the scoped active-order and valid six-digit code rules.
+Revealed codes live only in the view and reset on filters, warehouse,
+session changes or refresh. Sensitive responses are sent directly with
+no-store headers. Audit entries capture the actor, workspace, count and
+export format where applicable. Bulk actions accept up to 2,500 matching
+orders and reject a changed confirmed count. Release needs the backend and
+shared office frontend. No data migration or mobile build.
+Verified 163 backend tests, 19 frontend unit tests, 20 relevant browser
+tests, office lint and the SPA build. Inspected the office table and a
+three-page PDF. Export tests verify Excel text typing, formula safety,
+Bengali text and six-digit codes with leading zeros. The PDF embeds
+[Noto Sans Bengali](https://github.com/google/fonts/tree/bd8f81ddb5c74d5c8897b36ad88b440266245103/ofl/notosansbengali)
+when needed.
+
+**Delivery App store search (Task 14, local).** Deliveries, Returns and the
+two store-related History tabs search their authorised lists on-device.
+Search matches store and owner names, phone, address, pincode and order
+number. Deliveries also offers a status filter alongside agent filters and
+the existing sort options. The active orders and pickups endpoints use
+the authenticated partner's current warehouse and the saved order scope.
+Completed history remains authorised by its original delivery or pickup
+assignment, including after a warehouse move. Live store contact details
+are scoped to the current warehouse. History pickup rows receive optional
+store details from authorised order snapshots. There is no new global
+search route or data migration. Release needs the backend and an Android
+Delivery App build.
+Verified 161 backend tests, 33 Delivery App tests, TypeScript checking and a
+release-mode Android export. Tested search, filters and nearest sorting,
+opening an order, clearing search, and Returns and History on a connected
+Android phone using sample data.
+
+**Combined invoice exports (Task 13, local).** Main and Warehouse Bills
+offer Combined PDF and ZIP downloads for all filtered results. The bulk
+routes accept `format=pdf` or `format=zip` and default to ZIP. Each invoice
+uses the same saved snapshots and renderer as its individual download. The
+combined PDF copies complete pages. ZIP contains separate PDFs with unique
+names. Both formats report actual included and skipped counts and include a
+`skipped-invoices.txt` report when some invoices could not be prepared.
+The PDF carries this report as an attachment. Exports require the existing
+Bills permission in the selected workspace and an order link to verify each
+invoice's scope. There are no invoice, counter or storage writes.
+ZIP is prepared on private temporary disk space. The combined PDF caps
+source PDFs at 32 MiB, and both formats bound preparation time. If a combined
+PDF exceeds its size limit, use ZIP or narrower filters. Deploy the backend
+and shared office frontend together. No migration or mobile build.
+Verified with 160 backend tests, 19 frontend unit tests, 11 Bills and
+Warehouse browser tests, office lint and a production-mode SPA build.
+The four sample pages matched their individual PDFs pixel for pixel.
+
+**Store phone on invoices (Task 12, local).** Newly issued invoices add a
+Store Phone row under Buyer (Bill to) using `buyer.phone` from the order's
+saved delivery address. The renderer omits missing or invalid numbers and
+never reads the live store phone. A marker set at invoice creation keeps
+legacy PDFs in their original layout, including if the stored file needs
+recovery. Individual downloads and Bills ZIP exports use the same renderer.
+Only the backend needs to be deployed. No data backfill, API contract,
+permission or client changes are required.
+Verified all 160 backend tests and visually inspected single-page and
+multi-page invoice PDFs. Tests cover individual and ZIP downloads, legacy
+invoices, invalid numbers and store phone changes after issue.
+
+**Bulk order confirmation (Task 11, local).** All Orders and Warehouse
+Orders let permitted staff select PLACED orders individually or select all
+filtered matches and exclude orders across pages. A batch preview freezes
+up to 5,000 eligible orders and shows the total value. A shared confirmation
+service retains the normal inventory, invoice, assignment and notification
+flows. For bulk, the per-order ledger success commits in the same transaction
+as the order and invoice. The panel advances one order per request and can
+resume the latest interrupted batch in the same browser tab. Results show
+confirmed, skipped and failed orders with reasons. Office permissions and
+warehouse scope are checked on each advance. Existing warehouse readiness
+gates are intact. Release needs the backend and shared office frontend with
+no data backfill or mobile release.
+Verified 159 backend tests, 31 browser tests, office lint and the office
+build. The fixtures cover the 25-to-22 filtered selection, repeated
+requests, warehouse permission revocation, an isolated invoice failure and
+resuming an interrupted batch after a browser reload.
+
+**Nearest delivery planning (Task 10, local).** The Main Orders workspace
+adds a nearest-store view alongside the date list. It accepts an office
+starting point and preserves the existing order filters. Warehouse Orders
+uses the warehouse's saved coordinates and the existing warehouse grants.
+The API groups and sorts stores before paginating, using only eligible
+saved GPS in the workspace. Orders at a transferred store can remain in
+the original warehouse while its new location stays outside that scope.
+Missing GPS is listed separately. The Delivery App sorts assigned orders
+from a one-time local GPS reading or an assigned store, and can suggest a
+sequence on the existing map. Applying a suggestion is optional. Distances
+are straight-line estimates and the existing map provides road directions.
+No business writes, data migration or paid routing service. Release needs
+the backend, shared office frontend and a new Delivery App build. Warehouse
+planning follows the existing Task 9 feature gate.
+Verified with 157 backend tests, a focused rerun of the final nearest-store
+query, 21 browser tests, 30 Delivery App tests, office lint/build, Delivery
+type checking and a local Android export. Device GPS was simulated.
+
+**Warehouse Management (Task 9, local foundation).** The new warehouse
+directory, independent employee permissions and staff assignments share a
+warehouse workspace with scoped stores, order reads, bills, dashboard and
+inventory. Main available stock remains on Product. Warehouse stock starts
+at zero and movement confirmation writes the balance and audit together.
+Both warehouse feature flags default to off. Named warehouse checkout is
+blocked pending complete lifecycle scoping. See the
+[warehouse implementation and migration plan](BackEnd/docs/WAREHOUSE_IMPLEMENTATION_PLAN.md)
+for verified scope, remaining modules and rollout gates. No production
+deployment or data movement has been performed.
+
+**Store Management (Task 8, local).** Admin and permitted employees can
+find Stores under Operations. The directory filters by location, type,
+creator, current assignment, status and pending requests. Direct edits share
+the existing detail rules and record before/after values in AdminAudit.
+Changes advance the store details version, so pending Agent requests that
+predate an edit can only be rejected. The office may enter GPS coordinates
+manually within the existing bounds. The new permissions cover viewing,
+editing details, changing type and transfer. Existing request review permission
+covers the Requests view. The legacy Agent transfer workflow shares the
+Transfer Stores permission, destination coverage checks and signed preview
+logic. Transfers retain the existing 1,000-store limit and registration and
+transaction attribution. Store-type changes apply to future orders. A draft
+reprices on save only after Agent approval of the current type and total.
+Existing due dates and credit policy remain attached to the original order.
+Release backend first, then the shared office panel and an Agent build for
+draft price review. No migration is required.
+
+**Aggregate order minimum (Task 7, local).** Catalog → Order Minimum offers
+a common count or four store-type counts. Admin and employees with
+`canManageOrderMinimum` can change it. It starts disabled with zero values,
+and updates write before/after settings and actor into AdminAudit in the
+same transaction. Agents see the selected store's threshold and live cart
+progress when placing or editing an order. Packet lines count one per unit,
+Chain lines use the saved pack size, and other units contribute zero. The
+backend checks the rule alongside product minima in checkout, compatible
+online-payment preflight, and draft edits. Confirmation and replay of an
+already placed order continue to use that order. Deploy backend before
+office frontend and release a new Agent build for progress indicators.
+
+**Packet-to-Chain conversion (Task 6, local).** In Edit Product, select Chain
+for a Packet SKU to review stock, price and minimum conversions. Stock must
+divide exactly. Rates convert in paise using the saved per-packet amounts.
+Minimums round up to whole chains and the preview shows the packet equivalent
+for confirmation. Commit verifies the preview against live data and writes the
+product, territory rates and AdminAudit record in one transaction. Unfinished
+orders and pending returns block conversion. Cancellation now commits the
+stock release with its order status, and stale packet carts are refused.
+Historical records keep their snapshots. Product Sales shows separate unit
+quantities for a SKU that sold in packets and chains in the same reporting
+period. Old test-agent stock restore is blocked for converted SKUs, so office
+staff can reconcile goods in current units. Deploy the backend before the
+office frontend. Existing Agent clients already support Chain SKUs.
+
+**Agent order product search (Task 5, local).** The new-order picker and
+eligible PLACED-order editor share category filters and indexed product
+search. Store-catalogue reads include SKU and edit options include SKU,
+variant title and category. Search and category selection only affect
+visible rows. The cart and draft save still use product IDs and all selected
+quantities. Product availability, price and order validation remain enforced
+by the existing backend. The release needs the backend and a new Agent build
+for full SKU and draft category search. No migration is required.
+
+**Catalogue Preview (Task 4, local).** Both office panels have Catalog →
+Catalogue Preview. Admin has access automatically. The independent employee
+permission `canViewCatalogue` defaults to false and can be granted under
+Employee → Manage permissions → Catalog. The read-only preview shares the
+Agent store catalogue's active, blocked-type, stock and effective-minimum
+checks. Each card displays prices, minimums and availability for all four
+store types. The preview includes products eligible for at least one type.
+Prices use the backend's default store tiers and existing discount/base
+fallback, without an agent or location override. Stock and order quantities
+for Chain SKUs are measured in chains. No stored records need migrating.
+Release the backend and shared office frontend together or backend first.
+
+**Store-type availability (Task 3, local).** Admin and employees with
+`canManageProducts` can block or unblock any combination under Product
+Creation or Edit Product → Role-Based Pricing → Store-type availability.
+Store catalogues and new orders use the managed store's saved type. The
+draft editor now lists blocked order lines separately and requires removal
+before saving. The order-edit API rejects any submitted restricted line,
+including a retained or reduced reservation. A successful edit returns the
+removed quantity to stock once. Changing a restriction alone leaves orders,
+invoices, payments and stock intact. No migration or backfill is required.
+
+**Product categories (Task 2, local):** Product classification keeps the
+existing `Product.category` string. Blended Spices, Whole Spices and Dry Fruits
+are available immediately. Admin can add more from Product Creation or Edit;
+custom names are stored in `productcategories` with a unique normalized key.
+No migration, backfill, or replacement of existing labels is needed. Admin and
+employees with `canManageProducts` list and assign categories. New and changed
+values must come from the category list. An unchanged legacy label or omitted
+field can still be saved. The read-only Agent catalogue now includes SKU for
+search and displays filters for the defaults and categories represented by
+visible products. All Products includes uncategorized records. Existing store
+catalogue clients get an empty category string for legacy records without a
+value; availability, tier prices, minimum quantities and order handling are
+unchanged. Deploy backend before the Admin/Employee panel and release an Agent
+build to expose its filters. No deployment or publication performed.
+Validation: 147 backend tests, 67 Agent tests, 28 Admin/Employee browser tests,
+Agent TypeScript, and Admin lint/build passed. The Pixel emulator verified the
+category chips and combined category/SKU search with synthetic products.
+
+**Agent Catalogue route fix (Task 1, local):** A read-only production probe
+returned HTTP 404 `Route not found` for `GET /products/agent/catalogue` while the
+existing `/products/public/allProduct` endpoint returned 200. The Agent Home
+link, authenticated Expo Router screen, and production API host agree. The
+protected endpoint already existed in the local product router/controller and
+was excluded from the recorded chain-size release. Reuse that endpoint under
+`protect` and `isAgent`. The app now distinguishes a missing endpoint, invalid
+response and valid empty catalogue, supports retry, and retains previously
+loaded results during refresh failures. It does not substitute another feed.
+The read-only route needs no database migration. Release its route and handler
+without bundling pending product-write, store, order or other features. Older
+clients keep their existing public/store catalogue paths. An installed client
+already requesting this endpoint will need only the backend release for data;
+the app update is needed for the improved error/retry UI or if the installed
+version has no Catalogue screen. No deployment or mobile publication was made.
+Validation: 146 backend tests, 66 Agent tests, TypeScript and Android export
+passed. The Pixel emulator with a synthetic API verified Home → Catalogue →
+Back, HTTP 404 recovery via retry, product images and category rates/minima,
+keeping loaded items after an HTTP 500 refresh, and the valid empty state.
+
+**30 November 2026 rollback:** The owner cancelled the 28 November feature
+request. Removed its local Agent category filters, Admin catalogue preview and
+invoice phone rendering changes. Warehouse, aggregate minimum, direct office
+store editing and Packet-to-Chain conversion were not implemented. This request
+is cancelled rather than pending clarification. Earlier local work and deployed
+chain-size release 8017a34 remain in place. The reverted changes had never been
+pushed or deployed, so production needs no rollback.
+
 **Editable chain size (deployed 26 November 2026, commit 8017a34):** All Products > Edit >
 Classification now provides a numeric Packets per chain field for existing
 Chain products. Product updates accept a changed positive integer size with
@@ -16,7 +371,8 @@ from committing an order with the old packing. Closed order/invoice snapshots
 are not rewritten. Stock and minimums remain counts of chains; Admin must check
 physical packing. Per-chain input prices stay unchanged unless edited; per-packet
 input prices are submitted against the new size and converted once by the server.
-Unit conversion to/from Chain still requires a separate SKU. Existing clients'
+The subsequent Task 6 adds guarded Packet-to-Chain conversion. Other
+conversions still require a separate SKU. Existing clients'
 request formats remain supported. Released to the Admin website and backend. The isolated release passed
 142 backend tests and three browser checks. Live verification matched all 197 API
 files and 222 website files and confirmed database and portal availability. Regression coverage: backend chain-size/checkout tests and
@@ -24,6 +380,45 @@ files and 222 website files and confirmed database and portal availability. Regr
 9 targeted Admin browser tests, Admin lint and SPA build passed. Browser checks
 also exposed and fixed narrow-screen edit-footer overflow; desktop layout stays
 the same. No production data was changed.
+
+**Incentive ranking and store-filter follow-up (26 November 2026, local):**
+Incentive rankings now require a positive rounded earned amount; zero/nonpositive
+amounts have `rank: null` and no medal. Positive equal amounts share competition
+rank (1, 1, 3); Agent ID stabilizes display order within ties without changing
+their rank. The endpoint's incentive `data` contains only earners; `totalAgents`
+still counts all eligible agents, `rankedAgents` counts positive earners, and
+`myStanding` retains the unranked agent. `nextAbove` skips equal earners and
+identifies the nearest strictly higher earnings group. The underlying cached
+snapshot retains zero earners so SALES mode still includes all agents. SALES
+ranking and earnings calculation/date period are unchanged. Agent incentive
+view uses a ranked list and explicit unranked/empty states instead of an
+arbitrary three-person podium; Home uses the same qualification rule.
+Store-type chips wrap so HoReCa is visible without horizontal scrolling.
+Other segmented controls retain scrolling with padding inside the scrollable
+content, avoiding clipped trailing chips. Store searches reuse normalized
+strings/road keys and unchanged cards are memoized; no timing improvement is
+claimed without device measurements. Prior local catalogue/restriction work
+is preserved. This follow-up requires backend and Agent releases; it is not
+deployed. Physical-device layout/performance checks have not been performed.
+
+**Road filter, Agent catalogue and product restrictions (26 November 2026,
+local only):** Agent My Stores adds a searchable road/area selector from the
+agent's existing stores, combined with text/type filters. Whitespace/case
+variants group together; different cities/states remain separate. Registration
+already has assigned state/city/pincode choices; it now also suggests existing
+roads in the selected city, with manual entry retained. No address/GPS rules
+were relaxed. Agent Home opens a dedicated authenticated product catalogue
+with images, all four default category prices/effective minimums, stock and
+blocked-category indicators. The earlier local comparison inside the ordering
+product modal is removed; checkout still uses the chosen store's location price.
+Admin Product Creation and All Products > Edit > Role-Based Pricing add
+store-type blocking. Missing `blockedStoreTypes` means unrestricted for existing
+products; omission on edits preserves restrictions and `[]` clears them.
+Only Admin/product-authorized employees may set restrictions. Store catalogues,
+order placement, transactional stock reservation and draft edits enforce them.
+Existing orders/payments/invoices are untouched. Task 3 supersedes the
+original draft exception and requires blocked lines to be removed. No deployment
+was requested for this change. [Details and tests](BackEnd/docs/CATALOGUE_AND_ROAD_FILTERS_2026-11-26.md).
 
 **Leaderboard correction (25 November 2026):** `d0996d2` pushed; backend deployed
 and verified on the VPS. Agent mobile source now

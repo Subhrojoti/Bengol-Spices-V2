@@ -4,6 +4,8 @@ import Counter from "../models/Counter.js";
 import { sendEmployeeWelcomeMail } from "../utils/email.js";
 import { createNotification } from "../services/notification.service.js";
 import cloudinary from "../config/cloudinary.js";
+import WarehouseMembership from "../models/WarehouseMembership.js";
+import { warehouseManagementEnabled } from "../services/warehouseAccess.service.js";
 
 // Every permission an employee can be given, as the Employee model lists them
 const PERMISSION_KEYS = Object.keys(Employee.schema.paths)
@@ -356,6 +358,7 @@ export const getEmployeeProfile = async (req, res) => {
     return res.status(200).json({
       success: true,
       employee,
+      ...(warehouseManagementEnabled() && { hasWarehouses: Boolean(await WarehouseMembership.exists({ employee: employeeId, active: true })) }),
     });
   } catch (error) {
     console.error("GET EMPLOYEE PROFILE ERROR:", error);

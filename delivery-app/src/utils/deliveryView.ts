@@ -1,15 +1,15 @@
 import type { AssignedOrder } from "@/types/api";
 
 export type Point = { latitude: number; longitude: number };
-export const validMapPoint = (point: Point | null | undefined): point is Point => Boolean(point && Number.isFinite(point.latitude) && Number.isFinite(point.longitude) && Math.abs(point.latitude) <= 85 && Math.abs(point.longitude) <= 180);
+export const validMapPoint = (point: Point | null | undefined): point is Point => Boolean(point && Number.isFinite(point.latitude) && Number.isFinite(point.longitude) && Math.abs(point.latitude) <= 85 && Math.abs(point.longitude) <= 180 && (point.latitude !== 0 || point.longitude !== 0));
 export const deliveryPoint = (order: AssignedOrder) => validMapPoint(order.store?.location) ? order.store.location : validMapPoint(order.orderLocation) ? order.orderLocation : null;
 export interface DeliveryDestination extends Point { id: string; name: string; detail: string; orders: string[] }
-export function deliveryDestinations(orders: AssignedOrder[]): DeliveryDestination[] {
+export function deliveryDestinations(orders: AssignedOrder[], savedOnly = false): DeliveryDestination[] {
   const points = new Map<string, DeliveryDestination>();
   for (const order of orders) {
     if (!["ASSIGNED", "SHIPPED", "OUT_FOR_DELIVERY"].includes(order.status)) continue;
-    const point = deliveryPoint(order);
-    if (!point || !order.consumerId) continue;
+    const point = savedOnly ? order.store?.location : deliveryPoint(order);
+    if (!validMapPoint(point) || !order.consumerId) continue;
     const existing = points.get(order.consumerId);
     if (existing) { if (!existing.orders.includes(order.orderId)) existing.orders.push(order.orderId); }
     else points.set(order.consumerId, { id: order.consumerId, name: order.store?.storeName || order.deliveryAddress?.storeName || order.consumerId, ...point, detail: [order.deliveryAddress?.street, order.deliveryAddress?.city].filter(Boolean).join(", "), orders: [order.orderId] });

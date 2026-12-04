@@ -29,6 +29,7 @@ import usePagination from "../../../../hooks/usePagination";
 import { useChartChrome } from "../../../../theme/useChartChrome";
 import { downloadCsv, fileDate } from "../../../../utils/csv";
 import { quantityWithUnit } from "../../../../utils/uom";
+import { SALES_QUANTITY_FIELDS, salesQuantityLabels } from "../../../../utils/salesQuantities";
 
 /* Single-series bar: validated categorical slot 1. One series at a time
    needs no legend — the switch above the chart names what is drawn. */
@@ -241,9 +242,9 @@ const TrendTooltip = ({ active, payload, label }) => {
       <p className="tabular-nums text-slate-600">
         Ordered {inr(row.orderValue)}
       </p>
-      <p className="tabular-nums text-slate-400">
-        {n(row.quantity).toLocaleString("en-IN")} units ordered
-      </p>
+      {SALES_QUANTITY_FIELDS.slice(0, 3).map(([metric, label]) => (
+        <p key={metric} className="tabular-nums text-slate-600">{label} · {salesQuantityLabels(row, metric, true).join(" + ")}</p>
+      ))}
     </div>
   );
 };
@@ -261,7 +262,15 @@ const TrendTooltip = ({ active, payload, label }) => {
  * for the whole business or one agent. Cancelled orders and orders that
  * came back as returns are left out of all three.
  */
-export default function ProductSales() {
+function QuantityCells({ row, aggregate = false }) {
+  return SALES_QUANTITY_FIELDS.map(([metric]) => (
+    <td key={metric} className="px-3 py-3 text-right align-top tabular-nums text-slate-800">
+      {salesQuantityLabels(row, metric, aggregate).map(value => <div key={value}>{value}</div>)}
+    </td>
+  ));
+}
+
+export default function ProductSales({ warehouseId, warehouseName }) {
   const beginRequest = useLatestRequest();
   const chrome = useChartChrome();
 
@@ -336,17 +345,18 @@ export default function ProductSales() {
   const [status, setStatus] = useState("loading");
   const [refreshing, setRefreshing] = useState(false);
   const [loadedQuery, setLoadedQuery] = useState("");
-  const reportQuery = `${from}|${to}|${groupBy}|${agentId}|${productId}`;
+  const reportQuery = `${warehouseId || ""}|${from}|${to}|${groupBy}|${agentId}|${productId}`;
   const staleReport = loadedQuery !== reportQuery;
 
   useEffect(() => {
+    if (warehouseId) return undefined;
     const controller = new AbortController();
     // Staff who may see this report but not set targets simply get no list
     getTargetAgents({ signal: controller.signal })
       .then((res) => { if (!controller.signal.aborted) setAgents(res?.data || []); })
       .catch(() => { if (!controller.signal.aborted) setAgents([]); });
     return () => controller.abort();
-  }, []);
+  }, [warehouseId]);
 
   const load = useCallback(
     async (isRefresh = false) => {
@@ -363,10 +373,10 @@ export default function ProductSales() {
           groupBy,
           ...(agentId ? { agentId } : {}),
           ...(productId ? { productId } : {}),
-        }, { signal: request.signal });
+        }, { signal: request.signal }, warehouseId);
         if (!request.current()) return;
         setReport(res);
-        setLoadedQuery(`${from}|${to}|${groupBy}|${agentId}|${productId}`);
+        setLoadedQuery(reportQuery);
         setStatus("ready");
       } catch (error) {
         if (!request.current()) return;
@@ -377,7 +387,7 @@ export default function ProductSales() {
         if (request.current()) setRefreshing(false);
       }
     },
-    [from, to, groupBy, agentId, productId, beginRequest],
+    [from, to, groupBy, agentId, productId, warehouseId, reportQuery, beginRequest],
   );
 
   useEffect(() => {
@@ -431,7 +441,8 @@ export default function ProductSales() {
 
   const ordered = useMemo(() => products.filter((p) => p.quantity > 0), [products]);
   // Nothing ordered and nothing collected in the period
-  const idle = products.filter((p) => p.quantity === 0 && p.collected === 0).length;
+  const hasDelivered = p => p.quantitiesByUnit?.some(unit => unit.deliveredQuantity > 0);
+  const idle = products.filter((p) => p.quantity === 0 && p.collected === 0 && !hasDelivered(p)).length;
   const best = ordered[0] || null;
   // The weakest product that was still ordered; with one product it is the best too
   const weakest = ordered.length > 1 ? ordered[ordered.length - 1] : null;
@@ -461,18 +472,20 @@ export default function ProductSales() {
   const exportCsv = () => {
     if (refreshing || staleReport) return;
     const count = downloadCsv(
-      `product-sales-${from}-to-${to}${agentId ? `-${agentId}` : ""}.csv`,
+      `product-sales-${warehouseId ? `${warehouseId}-` : ""}${from}-to-${to}${agentId ? `-${agentId}` : ""}.csv`,
       [
         { header: "Product", value: (p) => p.name },
-        { header: "Unit", value: (p) => p.uom },
-        { header: "Quantity ordered", value: (p) => p.quantity },
+        { header: "Unit", value: (p) => p.quantityByUnit ? "Mixed" : p.uom },
+        { header: "Quantity ordered", value: (p) => p.quantityByUnit
+          ? p.quantityByUnit.map(item => quantityWithUnit(item.quantity, item.uom)).join(" + ") : p.quantity },
+        ...SALES_QUANTITY_FIELDS.map(([metric, label]) => ({ header: label, value: p => salesQuantityLabels(p, metric).join(" + ") })),
         { header: "Order value", value: (p) => p.orderValue },
         { header: "Collected", value: (p) => p.collected },
         { header: "Outstanding", value: (p) => p.outstanding },
         { header: "Orders", value: (p) => p.orders },
         { header: "Share of order value %", value: (p) => p.share },
       ],
-      products,
+      productId ? products.filter(product => product.productId === productId) : products,
     );
     toast.success(`${count} products exported`);
   };
@@ -498,7 +511,7 @@ export default function ProductSales() {
   return (
     <div
       ref={pageTop}
-      className="min-h-screen scroll-mt-24 space-y-4 bg-slate-50 px-5 pb-10 pt-5 lg:px-8 lg:pt-6">
+      className={`min-w-0 scroll-mt-24 space-y-4 ${warehouseId ? "" : "min-h-screen bg-slate-50 px-5 pb-10 pt-5 lg:px-8 lg:pt-6"}`}>
       {/* ===== ONE AGENT: the way back to every agent ===== */}
       {agentId && (
         <div className="flex flex-wrap items-center gap-3">
@@ -612,18 +625,17 @@ export default function ProductSales() {
         <p className="mt-3 flex items-start gap-2 text-[12.5px] leading-relaxed text-slate-500">
           <Info size={13} className="mt-0.5 shrink-0 text-slate-400" />
           <span>
-            {agentId ? `${agentName}'s business` : "Every agent and store"}
+            {agentId ? `${agentName}'s business` : warehouseName || "Main operations"}
             {productName ? `, ${productName} only` : ""}, {periodLabel(from)} to{" "}
             {periodLabel(to)}. <strong className="font-semibold text-slate-600">Order value</strong>{" "}
-            and quantity are the orders placed in this period.{" "}
+            and sold quantity use orders placed in this period. Delivered and returned quantities follow those same placement dates, even if the goods moved later. Gross delivered excludes goods taken back at handover. Returned shows completed post-delivery returns.{" "}
             <strong className="font-semibold text-slate-600">Collected</strong> is the
             money received in this period, on whichever order, shared across
             that order&apos;s products by value. Agents&apos; sales targets count only
             the part of it collected on orders placed in the same month.{" "}
             <strong className="font-semibold text-slate-600">Outstanding</strong>{" "}
-            is what is still owed today on this period&apos;s orders. Cancelled and
-            returned orders are in none of them. Cash is collected only once
-            it has been verified; cash still waiting is shown apart.
+            is what is still owed today on this period&apos;s orders. Existing return rules still apply to sales and payments. Cash is collected only once
+            it has been verified.
           </span>
         </p>
       </Card>
@@ -648,7 +660,7 @@ export default function ProductSales() {
             <Stat
               label="Order value"
               value={inr(data.totals.orderValue)}
-              hint={`${n(data.totals.orders).toLocaleString("en-IN")} order${data.totals.orders === 1 ? "" : "s"} placed · ${n(data.totals.quantity).toLocaleString("en-IN")} units`}
+              hint={`${n(data.totals.orders).toLocaleString("en-IN")} order${data.totals.orders === 1 ? "" : "s"} placed`}
               icon={<Package size={17} />}
               tint="#f0edfd"
               ink="#5b4bc4"
@@ -773,6 +785,13 @@ export default function ProductSales() {
             )}
           </Card>
 
+          <Card className="grid grid-cols-2 gap-3 p-4 lg:grid-cols-4">
+            {SALES_QUANTITY_FIELDS.map(([metric, label]) => <div key={metric} className="min-w-0">
+              <div className="text-xs font-semibold text-slate-500">{label}</div>
+              {salesQuantityLabels(data.totals, metric, true).map(value => <div key={value} className="mt-0.5 break-words text-sm font-semibold tabular-nums text-slate-900">{value}</div>)}
+            </div>)}
+          </Card>
+
           {/* ===== PRODUCTS ===== */}
           <Card className="overflow-hidden">
             <div className="border-b border-slate-100 px-5 py-4">
@@ -786,11 +805,11 @@ export default function ProductSales() {
             </div>
 
             <div ref={pagerTop} className="scroll-mt-24 overflow-x-auto">
-              <table className="w-full min-w-[58rem] text-[13.5px]">
+              <table className="w-full min-w-[76rem] text-[13.5px]">
                 <thead>
                   <tr className="border-b border-slate-100 bg-slate-50/60 text-left text-[11.5px] font-bold uppercase tracking-wide text-slate-400">
                     <th className="px-5 py-2.5">Product</th>
-                    <th className="px-3 py-2.5 text-right">Quantity ordered</th>
+                    {SALES_QUANTITY_FIELDS.map(([metric, label]) => <th key={metric} className="px-3 py-2.5 text-right">{label}</th>)}
                     <th className="px-3 py-2.5 text-right">Order value</th>
                     <th className="px-3 py-2.5 text-right">Collected</th>
                     <th className="px-3 py-2.5 text-right">Outstanding</th>
@@ -802,7 +821,7 @@ export default function ProductSales() {
                   {pager.pageItems.map((p) => {
                     const top = best && p === best && ordered.length > 1;
                     const low = weakest && p === weakest;
-                    const none = p.quantity === 0 && p.collected === 0;
+                    const none = p.quantity === 0 && p.collected === 0 && !hasDelivered(p);
 
                     return (
                       <tr
@@ -833,9 +852,7 @@ export default function ProductSales() {
                             )}
                           </div>
                         </td>
-                        <td className="px-3 py-3 text-right tabular-nums text-slate-800">
-                          {quantityWithUnit(p.quantity, p.uom)}
-                        </td>
+                        <QuantityCells row={p} />
                         <td className="px-3 py-3 text-right tabular-nums text-slate-800">
                           {inr(p.orderValue)}
                         </td>
@@ -872,9 +889,7 @@ export default function ProductSales() {
                       <td className="px-5 py-3 text-slate-800">
                         {productName ? productName : "All products"}
                       </td>
-                      <td className="px-3 py-3 text-right tabular-nums text-slate-700">
-                        {n(data.totals.quantity).toLocaleString("en-IN")} units
-                      </td>
+                      <QuantityCells row={data.totals} aggregate />
                       <td className="px-3 py-3 text-right tabular-nums text-slate-900">
                         {inr(data.totals.orderValue)}
                       </td>
@@ -928,11 +943,11 @@ export default function ProductSales() {
               </div>
 
               <div ref={agentPagerTop} className="scroll-mt-24 overflow-x-auto">
-                <table className="w-full min-w-[48rem] text-[13.5px]">
+                <table className="w-full min-w-[67rem] text-[13.5px]">
                   <thead>
                     <tr className="border-b border-slate-100 bg-slate-50/60 text-left text-[11.5px] font-bold uppercase tracking-wide text-slate-400">
                       <th className="px-5 py-2.5">Agent</th>
-                      <th className="px-3 py-2.5 text-right">Units ordered</th>
+                      {SALES_QUANTITY_FIELDS.map(([metric, label]) => <th key={metric} className="px-3 py-2.5 text-right">{label}</th>)}
                       <th className="px-3 py-2.5 text-right">Order value</th>
                       <th className="px-3 py-2.5 text-right">Collected</th>
                       <th className="px-3 py-2.5 text-right">Outstanding</th>
@@ -962,9 +977,7 @@ export default function ProductSales() {
                             </span>
                           </button>
                         </td>
-                        <td className="px-3 py-3 text-right tabular-nums text-slate-800">
-                          {n(a.quantity).toLocaleString("en-IN")}
-                        </td>
+                        <QuantityCells row={a} aggregate />
                         <td className="px-3 py-3 text-right tabular-nums text-slate-800">
                           {inr(a.orderValue)}
                         </td>

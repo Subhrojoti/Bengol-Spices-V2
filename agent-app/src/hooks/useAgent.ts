@@ -1,22 +1,24 @@
 import { useIsFocused } from "expo-router";
 import { useQuery } from "@tanstack/react-query";
 import { agentApi } from "@/api/agent.api";
-import type { LeaderboardMetric } from "@/types/api";
+import type { DashboardPeriod, LeaderboardMetric } from "@/types/api";
 
 export function useProfile() {
   return useQuery({
     queryKey: ["profile"],
-    queryFn: agentApi.getProfile,
+    queryFn: ({ signal }) => agentApi.getProfile(signal),
     staleTime: 5 * 60 * 1000,
   });
 }
 
-export function useDashboard() {
+export function useDashboard(period: DashboardPeriod = "day") {
   const focused = useIsFocused();
   return useQuery({
-    queryKey: ["dashboard"],
-    queryFn: ({ signal }) => agentApi.getDashboard(undefined, undefined, signal),
+    queryKey: ["dashboard", period],
+    queryFn: ({ signal }) => agentApi.getDashboard(undefined, undefined, signal, period),
     enabled: focused,
+    staleTime: 0,
+    refetchInterval: focused ? 60_000 : false,
   });
 }
 

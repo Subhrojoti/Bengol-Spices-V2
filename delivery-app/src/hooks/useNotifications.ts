@@ -14,6 +14,16 @@ export function useNotifications() {
   });
 }
 
+export function useUnreadNotificationCount() {
+  const focused = useIsFocused();
+  return useQuery({
+    queryKey: ["notifications", "unread"],
+    queryFn: ({ signal }) => notificationApi.getUnreadCount(signal),
+    enabled: focused,
+    refetchInterval: 60 * 1000,
+  });
+}
+
 export function useMarkNotificationRead() {
   const queryClient = useQueryClient();
   return useMutation({

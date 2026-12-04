@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { Box, CircularProgress } from "@mui/material";
-import { useNavigate } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 import PanelLayout from "../../components/layout/PanelLayout";
 import NotificationBell from "../../components/notifications/NotificationBell";
 import { employeeRoutes } from "../../config/employeeRoutes";
@@ -18,6 +18,7 @@ const EMPLOYEE_ACCENT = {
 
 const EmployeeBase = () => {
   const navigate = useNavigate();
+  const { pathname } = useLocation();
 
   // New orders arrive as a toast with a chime; the server only sends them
   // to employees allowed to see all orders
@@ -28,6 +29,7 @@ const EmployeeBase = () => {
 
   const [loading, setLoading] = useState(true);
   const [profile, setProfile] = useState(null);
+  const [hasWarehouses, setHasWarehouses] = useState(false);
   // The employee's own record could not be read (no connection, a server error)
   const [failed, setFailed] = useState(false);
 
@@ -41,6 +43,7 @@ const EmployeeBase = () => {
       if (!isCurrent()) return;
 
       const permissions = res?.employee?.permissions || {};
+      setHasWarehouses(res?.hasWarehouses === true);
       localStorage.setItem("permissions", JSON.stringify(permissions));
 
       if (res?.employee) setProfile(res.employee);
@@ -57,6 +60,12 @@ const EmployeeBase = () => {
   useEffect(() => {
     loadProfile();
   }, [loadProfile]);
+
+  useEffect(() => {
+    if (hasWarehouses && !Object.values(profile?.permissions || {}).some(value => value === true) && /^\/employee(?:\/dashboard)?\/?$/.test(pathname)) {
+      navigate("/employee/warehouses", { replace: true });
+    }
+  }, [hasWarehouses, navigate, pathname, profile]);
 
   const handleLogout = useCallback(() => {
     const token = localStorage.getItem("employeeToken");
@@ -76,8 +85,8 @@ const EmployeeBase = () => {
   /* Only advertise tabs this employee can actually open — the sidebar used
      to list every tab and walk them into an "Access Restricted" wall. */
   const visibleItems = employeeRoutes.filter(
-    (route) => route.path !== "profile" && canAccessRoute(route),
-  );
+    (route) => route.path !== "profile" && (!route.warehouseMembership || hasWarehouses) && (!route.mainOnly || !hasWarehouses) && canAccessRoute(route),
+  ).map(item => item.navigationPath ? { ...item, path: item.navigationPath } : item);
 
   if (loading) {
     return (

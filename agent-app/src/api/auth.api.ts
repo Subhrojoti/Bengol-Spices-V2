@@ -27,7 +27,7 @@ function appendFile(form: FormData, field: string, uri: string, name: string, mi
 
 export const authApi = {
   login: (agentId: string, password: string) =>
-    api.post<{ success: true; token: string; agent: Agent }>("/auth/agent/login", { agentId, password }).then((r) => r.data),
+    api.post<{ success: true; token: string; agent: Agent }>("/auth/agent/login", { agentId, password, client: "agent-app" }).then((r) => r.data),
 
   /** Tells the server this session is over. The token is passed in, because
    * by the time this is sent it has already been removed from the phone. */
@@ -56,13 +56,16 @@ export const authApi = {
   /** Changing the password signs out every other device. The backend hands
    * this one a fresh token in the same answer; it is kept here, or the very
    * next request would be refused and the agent thrown back to sign-in. */
-  changePassword: (oldPassword: string, newPassword: string, confirmPassword: string) =>
-    api
-      .post<{ success: true; message: string; token?: string }>("/auth/change-password", { oldPassword, newPassword, confirmPassword })
-      .then(async (r) => {
-        if (r.data.token) await tokenStorage.set(r.data.token);
-        return r.data;
-      }),
+  changePassword: async (oldPassword: string, newPassword: string, confirmPassword: string) => {
+    const session = await tokenStorage.get();
+    if (!session) throw new Error("Please sign in again to change your password.");
+    const { data } = await api.post<{ success: true; message: string; token?: string }>(
+      "/auth/change-password", { oldPassword, newPassword, confirmPassword },
+      { headers: { Authorization: `Bearer ${session}` } },
+    );
+    if (typeof data.token === "string" && data.token) await tokenStorage.replace(session, data.token);
+    return data;
+  },
 
   applyAgent: (input: ApplyAgentInput) => {
     const form = new FormData();

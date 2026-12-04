@@ -20,6 +20,7 @@ import { AuthProvider, useAuth } from "@/context/AuthContext";
 import { toastConfig } from "@/theme/toastConfig";
 import { Confetti } from "@/components/ui/Confetti";
 import { useReactQueryAppStateFocus } from "@/hooks/useReactQueryAppStateFocus";
+import { DutyLifecycle } from "@/components/duty/AgentDutyCard";
 
 SplashScreen.preventAutoHideAsync().catch(() => {});
 
@@ -46,6 +47,7 @@ export default function RootLayout() {
     <GestureHandlerRootView style={{ flex: 1 }}>
       <QueryClientProvider client={queryClient}>
         <AuthProvider>
+          <DutyLifecycle />
           <StatusBar style="dark" />
           <RootNavigator fontsReady={fontsReady} />
           {/* Drawn over whichever screen is open (a target is usually reached on an order or a collection); never takes a touch */}
@@ -85,6 +87,7 @@ function RootNavigator({ fontsReady }: { fontsReady: boolean }) {
         <Stack.Screen name="profile/index" />
         <Stack.Screen name="profile/change-password" />
         <Stack.Screen name="leaderboard" />
+        <Stack.Screen name="catalogue" />
         <Stack.Screen name="sales" />
         <Stack.Screen name="target-history" />
         <Stack.Screen name="cash-payments" />

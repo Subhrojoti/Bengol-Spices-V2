@@ -7,11 +7,15 @@ import Employee from "../models/Employee.js";
 import Product from "../models/Product.js";
 import DeliveryPartner from "../models/DeliveryPartner.js";
 import AgentIncentiveLedger from "../models/AgentIncentiveLedger.js";
+import { dateKeyOf, monthRange } from "../utils/salesTarget.js";
+import { orderValueSums } from "./dashboardActivity.service.js";
+import { mainOrderLink, warehouseFilter, warehouseManagementEnabled } from "./warehouseAccess.service.js";
+import { assignmentFilter } from "./storeAccess.service.js";
 
-export const getAgentDashboard = async ({ agentId, from, to }) => {
+export const getAgentDashboard = async ({ agentId, from, to, window }) => {
   const start = new Date(from);
   const end = new Date(to);
-  end.setHours(23, 59, 59, 999);
+  if (!window) end.setHours(23, 59, 59, 999);
 
   const orderMatch = {
     agentId,
@@ -28,7 +32,7 @@ export const getAgentDashboard = async ({ agentId, from, to }) => {
   };
 
   // =========================
-  // 🚀 PARALLEL (EXCEPT INCENTIVE)
+  // Parallel order, return, target and store reads.
   // =========================
   const [orderData, returnData, progressData, storeCount] = await Promise.all([
     Order.aggregate([
@@ -39,6 +43,7 @@ export const getAgentDashboard = async ({ agentId, from, to }) => {
             {
               $group: {
                 _id: null,
+                totalOrdersPlaced: { $sum: 1 },
                 totalOrdersDelivered: {
                   $sum: {
                     $cond: [{ $eq: ["$status", "DELIVERED"] }, 1, 0],
@@ -73,9 +78,12 @@ export const getAgentDashboard = async ({ agentId, from, to }) => {
             {
               $group: {
                 _id: {
-                  month: { $month: "$createdAt" },
-                  year: { $year: "$createdAt" },
+                  ...(window
+                    ? { bucket: { $dateTrunc: { date: "$createdAt", unit: window.unit, timezone: "Asia/Kolkata",
+                      ...(window.unit === "week" && { startOfWeek: "monday" }) } } }
+                    : { month: { $month: "$createdAt" }, year: { $year: "$createdAt" } }),
                 },
+                ordersPlaced: { $sum: 1 },
                 ordersDelivered: {
                   $sum: {
                     $cond: [{ $eq: ["$status", "DELIVERED"] }, 1, 0],
@@ -103,7 +111,7 @@ export const getAgentDashboard = async ({ agentId, from, to }) => {
                 },
               },
             },
-            { $sort: { "_id.year": 1, "_id.month": 1 } },
+            { $sort: window ? { "_id.bucket": 1 } : { "_id.year": 1, "_id.month": 1 } },
           ],
         },
       },
@@ -138,9 +146,6 @@ export const getAgentDashboard = async ({ agentId, from, to }) => {
     Store.countDocuments(storeMatch),
   ]);
 
-  // =========================
-  // 💰 INCENTIVE (EXACT COPY FROM WORKING API)
-  // =========================
   const incentiveSummary = await AgentIncentiveLedger.aggregate([
     {
       $match: { agentId },
@@ -164,7 +169,6 @@ export const getAgentDashboard = async ({ agentId, from, to }) => {
 
   const earned = incentiveSummary[0]?.totalEarned || 0;
   const paid = incentiveSummary[0]?.totalPaid || 0;
-  const netIncentive = earned - paid;
 
   // =========================
   // 🧠 FORMAT
@@ -189,7 +193,8 @@ export const getAgentDashboard = async ({ agentId, from, to }) => {
     "Dec",
   ];
 
-  const monthly = (orderData[0]?.monthly || []).map((m) => ({
+  const chartRows = orderData[0]?.monthly || [];
+  const monthly = window ? [] : chartRows.map((m) => ({
     month: monthNames[m._id.month],
     year: m._id.year,
     ordersDelivered: m.ordersDelivered,
@@ -241,7 +246,20 @@ export const getAgentDashboard = async ({ agentId, from, to }) => {
     return result;
   };
 
-  const finalMonthly = fillMissingMonths(monthly, from, to);
+  const finalMonthly = window ? [] : fillMissingMonths(monthly, from, to);
+  const rows = new Map(window ? chartRows.map(row => [+row._id.bucket, row]) : []);
+  const performance = window && {
+    unit: window.unit, from: dateKeyOf(start), through: dateKeyOf(end),
+    buckets: window.buckets.map(bucket => {
+      const row = rows.get(+bucket.start);
+      return {
+        from: dateKeyOf(bucket.start), through: dateKeyOf(new Date(Math.min(+bucket.end - 1, +end))),
+        partial: bucket.end > end,
+        ordersPlaced: row?.ordersPlaced ?? 0, ordersDelivered: row?.ordersDelivered ?? 0,
+        sales: row?.sales ?? 0, collected: row?.collected ?? 0, due: row?.due ?? 0,
+      };
+    }),
+  };
 
   const calculateGrowth = (monthly) => {
     if (monthly.length < 2) return 0;
@@ -264,6 +282,7 @@ export const getAgentDashboard = async ({ agentId, from, to }) => {
   // =========================
   return {
     summary: {
+      ...(window && { totalOrdersPlaced: summary.totalOrdersPlaced || 0 }),
       totalOrdersDelivered: summary.totalOrdersDelivered || 0,
       totalCancelled: summary.totalCancelled || 0,
       totalReturns: returns,
@@ -282,15 +301,23 @@ export const getAgentDashboard = async ({ agentId, from, to }) => {
     },
 
     monthly: finalMonthly,
+    ...(performance && { performance }),
     growth: {
       salesGrowth: calculateGrowth(finalMonthly),
     },
   };
 };
 // Admin Dashboard Service
-export const getAdminDashboard = async ({ year }) => {
-  const startOfYear = new Date(year, 0, 1);
-  const endOfYear = new Date(year, 11, 31, 23, 59, 59);
+export const getAdminDashboard = async ({ year, now = new Date() }) => {
+  const startOfYear = monthRange(`${year}-01`).start;
+  const endOfYear = new Date(Math.min(+now, +monthRange(`${year}-12`).end - 1));
+  const orderScope = warehouseFilter(null);
+  const yearDates = { createdAt: { $gte: startOfYear, $lte: endOfYear } };
+  const calendarMonth = { $month: { date: "$createdAt", timezone: "Asia/Kolkata" } };
+  const warehousesEnabled = warehouseManagementEnabled();
+  const mainReturns = mainOrderLink();
+  const storeCount = warehousesEnabled ? Agent.distinct("agentId", orderScope).then(ids =>
+    Store.countDocuments(assignmentFilter({ $in: ids }))) : Store.countDocuments();
 
   const months = [
     "Jan",
@@ -336,22 +363,22 @@ export const getAdminDashboard = async ({ year }) => {
     inProgressOrders,
   ] = await Promise.all([
     // ================= COUNTS =================
-    Order.countDocuments(),
-    Agent.countDocuments(),
+    Order.countDocuments(orderScope),
+    Agent.countDocuments(orderScope),
     Employee.countDocuments(),
-    Store.countDocuments(),
+    storeCount,
     Product.countDocuments(),
-    DeliveryPartner.countDocuments(),
+    DeliveryPartner.countDocuments(orderScope),
 
     // ================= ORDER STATS =================
-    Order.countDocuments({ status: "DELIVERED" }),
-    Order.countDocuments({ status: "CANCELLED" }),
+    Order.countDocuments({ ...orderScope, status: "DELIVERED" }),
+    Order.countDocuments({ ...orderScope, status: "CANCELLED" }),
     // A cancelled order keeps its due, but nobody will collect it
-    Order.countDocuments({ paymentStatus: "PENDING", status: { $ne: "CANCELLED" } }),
+    Order.countDocuments({ ...orderScope, paymentStatus: "PENDING", status: { $ne: "CANCELLED" } }),
     /* All time, like the other order counts beside it on the dashboard; a
        cancelled return request is not a return. This counted only this
        year, while every other figure on the card covered all time. */
-    Return.countDocuments({ status: { $ne: "CANCELLED" } }),
+    Return.aggregate([{ $match: { status: { $ne: "CANCELLED" } } }, ...mainReturns, { $count: "total" }]),
 
     // ================= REVENUE =================
     // Cancelled orders excluded here and below: their totals and dues were
@@ -359,15 +386,14 @@ export const getAdminDashboard = async ({ year }) => {
     Order.aggregate([
       {
         $match: {
-          createdAt: { $gte: startOfYear, $lte: endOfYear },
+          ...orderScope, ...yearDates,
           status: { $ne: "CANCELLED" },
         },
       },
       {
         $group: {
-          _id: { $month: "$createdAt" },
-          sales: { $sum: "$totalAmount" },
-          collected: { $sum: "$paidAmount" },
+          _id: calendarMonth,
+          ...orderValueSums,
           due: { $sum: "$dueAmount" },
           profit: { $sum: "$paidAmount" }, // ✅ consistent logic
         },
@@ -377,14 +403,10 @@ export const getAdminDashboard = async ({ year }) => {
 
     // ================= RETURNS =================
     Return.aggregate([
-      {
-        $match: {
-          createdAt: { $gte: startOfYear, $lte: endOfYear },
-        },
-      },
+      { $match: yearDates }, ...mainReturns,
       {
         $group: {
-          _id: { $month: "$createdAt" },
+          _id: calendarMonth,
           returns: { $sum: 1 },
         },
       },
@@ -394,12 +416,12 @@ export const getAdminDashboard = async ({ year }) => {
     Order.aggregate([
       {
         $match: {
-          createdAt: { $gte: startOfYear, $lte: endOfYear },
+          ...orderScope, ...yearDates,
         },
       },
       {
         $group: {
-          _id: { $month: "$createdAt" },
+          _id: calendarMonth,
           delivered: {
             $sum: {
               $cond: [{ $eq: ["$status", "DELIVERED"] }, 1, 0],
@@ -419,7 +441,7 @@ export const getAdminDashboard = async ({ year }) => {
       {
         $match: {
           status: "DELIVERED",
-          createdAt: { $gte: startOfYear, $lte: endOfYear },
+          ...orderScope, ...yearDates,
         },
       },
       {
@@ -428,7 +450,7 @@ export const getAdminDashboard = async ({ year }) => {
           sales: { $sum: "$totalAmount" },
         },
       },
-      { $sort: { sales: -1 } },
+      { $sort: { sales: -1, _id: 1 } },
       { $limit: 5 },
     ]),
 
@@ -436,7 +458,7 @@ export const getAdminDashboard = async ({ year }) => {
     Order.aggregate([
       {
         $match: {
-          createdAt: { $gte: startOfYear, $lte: endOfYear },
+          ...orderScope, ...yearDates,
           status: { $ne: "CANCELLED" },
         },
       },
@@ -447,7 +469,7 @@ export const getAdminDashboard = async ({ year }) => {
           revenue: { $sum: "$products.totalPrice" },
         },
       },
-      { $sort: { revenue: -1 } },
+      { $sort: { revenue: -1, _id: 1 } },
       { $limit: 5 },
     ]),
 
@@ -455,7 +477,7 @@ export const getAdminDashboard = async ({ year }) => {
     Order.aggregate([
       {
         $match: {
-          createdAt: { $gte: startOfYear, $lte: endOfYear },
+          ...orderScope, ...yearDates,
           status: { $ne: "CANCELLED" },
         },
       },
@@ -465,7 +487,7 @@ export const getAdminDashboard = async ({ year }) => {
           sales: { $sum: "$totalAmount" },
         },
       },
-      { $sort: { sales: -1 } },
+      { $sort: { sales: -1, _id: 1 } },
     ]),
 
     // ================= PROFIT =================
@@ -473,7 +495,7 @@ export const getAdminDashboard = async ({ year }) => {
       {
         $match: {
           status: "DELIVERED",
-          createdAt: { $gte: startOfYear, $lte: endOfYear },
+          ...orderScope, ...yearDates,
         },
       },
       {
@@ -487,11 +509,7 @@ export const getAdminDashboard = async ({ year }) => {
 
     // ================= REFUNDS =================
     Return.aggregate([
-      {
-        $match: {
-          createdAt: { $gte: startOfYear, $lte: endOfYear },
-        },
-      },
+      { $match: yearDates }, ...mainReturns,
       {
         $group: {
           _id: null,
@@ -504,6 +522,7 @@ export const getAdminDashboard = async ({ year }) => {
        accounts for every order, so the dashboard can show a breakdown that
        adds up to the total. */
     Order.countDocuments({
+      ...orderScope,
       status: {
         $in: ["PLACED", "CONFIRMED", "ASSIGNED", "SHIPPED", "OUT_FOR_DELIVERY"],
       },
@@ -572,9 +591,10 @@ export const getAdminDashboard = async ({ year }) => {
   /* Share of delivered orders that came back. Only a delivered order can be
      returned, so orders still on their way or cancelled do not belong in
      the base; dividing by all orders understated the rate. */
+  const returnCount = totalReturns[0]?.total || 0;
   const returnRate =
     deliveredOrders > 0
-      ? Number(((totalReturns / deliveredOrders) * 100).toFixed(2))
+      ? Number(((returnCount / deliveredOrders) * 100).toFixed(2))
       : 0;
 
   const profit = totalCollected - totalRefund;
@@ -594,7 +614,7 @@ export const getAdminDashboard = async ({ year }) => {
       delivered: deliveredOrders,
       cancelled: cancelledOrders,
       pendingPayments,
-      totalReturns,
+      totalReturns: returnCount,
       returnRate,
     },
 

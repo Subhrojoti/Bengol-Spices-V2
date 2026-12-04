@@ -11,12 +11,18 @@ import { upload } from "../middleware/upload.js";
 import { setPassword } from "../controllers/auth.controller.js";
 import { protect } from "../middleware/auth.js";
 import { isAgent } from "../middleware/role.js";
+import { endAgentDuty, getAgentDuty, getAgentDutyHistory, recordAgentDutyLocations, startAgentDuty } from "../controllers/agentDuty.controller.js";
 import {
   limitApplications,
   limitPasswordRequests,
 } from "../middleware/rateLimit.js";
 
 const router = express.Router();
+router.get("/duty", protect, isAgent, getAgentDuty);
+router.get("/duty/history", protect, isAgent, getAgentDutyHistory);
+router.post("/duty/start", protect, isAgent, startAgentDuty);
+router.post("/duty/:shiftId/locations", protect, isAgent, recordAgentDutyLocations);
+router.post("/duty/:shiftId/end", protect, isAgent, endAgentDuty);
 
 router.post(
   "/apply",

@@ -12,6 +12,14 @@ const TOKEN_KEY = "bengol_agent_token";
    `undefined` means "not read yet"; `null` means "read, and there is none". */
 let cached: string | null | undefined;
 let reading: Promise<string | null> | null = null;
+let writing = Promise.resolve();
+
+function persist(token: string | null) {
+  writing = writing.then(() => token === null
+    ? SecureStore.deleteItemAsync(TOKEN_KEY)
+    : SecureStore.setItemAsync(TOKEN_KEY, token)).catch(() => {});
+  return writing;
+}
 
 export const tokenStorage = {
   async get(): Promise<string | null> {
@@ -25,7 +33,7 @@ export const tokenStorage = {
          it stopped the app on its opening screen for good, since nothing
          could ever be read. The entry that cannot be opened is removed. */
       .catch(() => {
-        SecureStore.deleteItemAsync(TOKEN_KEY).catch(() => {});
+        if (cached === undefined) void persist(null);
         return null;
       })
       .then((token) => {
@@ -46,10 +54,17 @@ export const tokenStorage = {
      app looking signed in with no token to send. */
   async set(token: string): Promise<void> {
     cached = token;
-    await SecureStore.setItemAsync(TOKEN_KEY, token).catch(() => {});
+    await persist(token);
   },
-  async clear(): Promise<void> {
+  async replace(expected: string, token: string): Promise<boolean> {
+    if (cached !== expected) return false;
+    await this.set(token);
+    return cached === token;
+  },
+  async clear(expected?: string): Promise<boolean> {
+    if (expected !== undefined && cached !== expected) return false;
     cached = null;
-    await SecureStore.deleteItemAsync(TOKEN_KEY).catch(() => {});
+    await persist(null);
+    return cached === null;
   },
 };

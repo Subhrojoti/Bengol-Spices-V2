@@ -49,7 +49,7 @@ const AdminBase = () => {
 
   return (
     <StorePhotoProvider><PanelLayout
-      items={adminRoutes}
+      items={adminRoutes.map(item => item.navigationPath ? { ...item, path: item.navigationPath } : item)}
       basePath="/admin"
       brandTitle="Admin Panel"
       accent={ADMIN_ACCENT}

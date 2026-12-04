@@ -7,7 +7,7 @@
 /** "3 packets", "1 packet", "5 kg". With no unit, just the number. */
 export function formatQuantity(quantity: number, uom?: string | null): string {
   if (!uom) return String(quantity);
-  if (uom === "packet") return `${quantity} ${quantity === 1 ? "packet" : "packets"}`;
+  if (uom === "packet" || uom === "chain") return `${quantity} ${uom}${quantity === 1 ? "" : "s"}`;
   return `${quantity} ${uom}`;
 }
 

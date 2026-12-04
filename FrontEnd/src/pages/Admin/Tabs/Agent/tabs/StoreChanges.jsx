@@ -29,24 +29,25 @@ function RequestCard({ request, reason, onReason, disabled, busy, onReview, prob
         <h4 className="border-b border-slate-100 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-700">{labels[key] || key}</h4>
         <div className="grid sm:grid-cols-2"><div className="min-w-0 p-3"><p className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-slate-400">Before request</p><div className="break-words text-sm text-slate-600 [overflow-wrap:anywhere]">{render(key, request.before?.[key])}</div></div><div className="min-w-0 border-t border-slate-100 bg-blue-50/40 p-3 sm:border-l sm:border-t-0"><p className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-blue-600">Requested change</p><div className="break-words text-sm font-medium text-slate-900 [overflow-wrap:anywhere]">{render(key, value)}</div></div></div>
       </section>)}</div>
+      {request.approvalStale && <p className="rounded-lg bg-amber-50 p-3 text-sm text-amber-900 dark:bg-amber-950/50 dark:text-amber-100">The store changed after this request. Reject it with a reason and ask for a fresh request.</p>}
       {problem && <p role="alert" className="rounded-lg bg-rose-50 p-3 text-sm text-rose-700">{problem}</p>}
       {request.status === "PENDING" ? <div className="space-y-3 border-t border-slate-100 pt-4">
         <label className="block text-sm font-medium text-slate-700">Review reason <span className="font-normal text-slate-400">(required)</span><textarea aria-label={`Review reason for ${request.consumerId}`} aria-describedby={`reason-help-${request._id}`} rows={3} maxLength={500} disabled={disabled} value={reason} onChange={e => onReason(e.target.value)} placeholder="Explain why these changes should be approved or rejected..." className="mt-2 w-full resize-y rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm font-normal text-slate-800 outline-none placeholder:text-slate-400 focus:border-blue-400 focus:ring-2 focus:ring-blue-100 disabled:opacity-60" /></label>
         <div className="flex flex-wrap items-start justify-between gap-2 text-xs text-slate-500"><p id={`reason-help-${request._id}`}>Add a reason to enable approval or rejection. It is saved in the request history.</p><span>{reason.length}/500</span></div>
-        <div className="flex flex-col gap-2 pt-1 sm:flex-row sm:justify-end"><button disabled={disabled || !reason.trim()} onClick={() => onReview("REJECTED")} className="inline-flex items-center justify-center gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm font-medium text-rose-700 hover:bg-rose-100 disabled:cursor-not-allowed disabled:opacity-50"><X size={15} />Reject request</button><button disabled={disabled || !reason.trim()} onClick={() => onReview("APPROVED")} className="inline-flex items-center justify-center gap-2 rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50"><Check size={15} />{busy ? "Saving review..." : "Approve changes"}</button></div>
+        <div className="flex flex-col gap-2 pt-1 sm:flex-row sm:justify-end"><button disabled={disabled || !reason.trim()} onClick={() => onReview("REJECTED")} className="inline-flex items-center justify-center gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm font-medium text-rose-700 hover:bg-rose-100 disabled:cursor-not-allowed disabled:opacity-50"><X size={15} />Reject request</button><button disabled={disabled || !reason.trim() || request.approvalStale} onClick={() => onReview("APPROVED")} className="inline-flex items-center justify-center gap-2 rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50"><Check size={15} />{busy ? "Saving review..." : "Approve changes"}</button></div>
       </div> : <div className="rounded-xl bg-slate-50 p-3 text-sm text-slate-600"><p className="font-medium text-slate-800">Reviewed by {request.reviewedBy?.name || request.reviewedBy?.role || "Office"}</p><p className="mt-1 whitespace-pre-wrap break-words">{request.reason || "No reason recorded"}</p><p className="mt-2 text-xs text-slate-500">{date(request.reviewedAt)}</p></div>}
     </div>
   </article>;
 }
 
-export default function StoreChanges() {
+export default function StoreChanges({ consumerId } = {}) {
   const [status, setStatus] = useState("PENDING"), [page, setPage] = useState(1), [data, setData] = useState(null), [error, setError] = useState(""), [revision, setRevision] = useState(0);
   const [reasons, setReasons] = useState({}), [busy, setBusy] = useState(""), [loading, setLoading] = useState(true), [problems, setProblems] = useState({});
   const begin = useLatestRequest(), running = useRef(false);
   useEffect(() => {
     const request = begin(); setLoading(true);
-    getStoreChanges({ status, page }, { signal: request.signal }).then(result => { if (request.current()) { setData(result); setError(""); } }).catch(e => { if (request.current()) { setData(null); setError(e.response?.data?.message || "Could not load store requests"); } }).finally(() => { if (request.current()) setLoading(false); });
-  }, [status, page, revision, begin]);
+    getStoreChanges({ status, page, consumerId }, { signal: request.signal }).then(result => { if (request.current()) { setData(result); setError(""); } }).catch(e => { if (request.current()) { setData(null); setError(e.response?.data?.message || "Could not load store requests"); } }).finally(() => { if (request.current()) setLoading(false); });
+  }, [status, page, revision, consumerId, begin]);
   const review = async (id, decision) => {
     const reason = reasons[id]?.trim();
     if (running.current || loading || !reason) return;

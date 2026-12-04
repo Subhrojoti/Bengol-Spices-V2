@@ -18,8 +18,13 @@ const sample = (count, state) => ({
 for (const [count, state] of [[2, "WEST BENGAL"], [65, "BIHAR"]]) {
   test(`invoice PDF: ${count} rows, bundled logo on every page, heading, tax and amounts retained`, async () => {
     const invoice = sample(count, state);
+    invoice.showStorePhone = true;
+    invoice.buyer.phone = "9123456789";
     const before = structuredClone(invoice);
-    const order = { createdAt: invoice.invoiceDate, paymentMode: "CASH", deliveryAddress: { storeName: "Sample Store", street: "Sample Road", city: "Kolkata", pincode: "700001", state } };
+    const order = { createdAt: invoice.invoiceDate, paymentMode: "CASH", deliveryAddress: {
+      storeName: "Sample Store", street: count === 2 ? "Sample Road" : "117 Example Road, near the community market and the main post office, beside the bus terminus",
+      phone: "9333333333", city: "Kolkata", pincode: "700001", state,
+    } };
     // Root working directory differs from backend: logo resolution must still work.
     const buffer = await generateInvoicePDFBuffer(invoice, order);
     assert.deepEqual(invoice, before);
@@ -35,6 +40,14 @@ for (const [count, state] of [[2, "WEST BENGAL"], [65, "BIHAR"]]) {
       const text = content.items.map((i) => i.str).join(" "); allText += text;
       assert.match(text, /Ordered Confirm Invoice/); assert.match(text, /Tax Invoice/);
       assert.match(text, /BENGOL SPICES/); assert.match(text, /19AANCB7545D1ZF/);
+      const buyer = content.items.find(item => item.str === "Buyer (Bill to)");
+      const phoneRows = content.items.filter(item => item.str === "Store Phone");
+      const phoneNumber = content.items.find(item => item.str.includes("9123456789"));
+      const tableHeader = content.items.find(item => item.str === "Description of Goods");
+      assert.equal(phoneRows.length, 1, `one phone row on page ${n}`);
+      assert(phoneNumber && !text.includes("9333333333"));
+      assert.equal(phoneRows[0].transform[5], phoneNumber.transform[5]);
+      assert(buyer.transform[5] > phoneNumber.transform[5] && phoneNumber.transform[5] > tableHeader.transform[5]);
       const operations = await page.getOperatorList();
       assert(operations.fnArray.includes(OPS.paintImageXObject), `logo image on page ${n}`);
       const viewport = page.getViewport({ scale: 1.5 });
@@ -48,6 +61,28 @@ for (const [count, state] of [[2, "WEST BENGAL"], [65, "BIHAR"]]) {
     await loadingTask.destroy();
   });
 }
+
+test("legacy invoices and new invoices without a usable saved phone retain the original billing layout", async () => {
+  const legacy = sample(2, "WEST BENGAL");
+  const order = { deliveryAddress: { phone: "9333333333", street: "Sample Road", state: "WEST BENGAL" } };
+  const textItems = async invoice => {
+    const data = await generateInvoicePDFBuffer(invoice, order);
+    const task = getDocument({ data: new Uint8Array(data), standardFontDataUrl });
+    try {
+      const pdf = await task.promise;
+      const page = await pdf.getPage(1);
+      const { items, styles } = await page.getTextContent();
+      // PDF.js assigns document-specific identifiers to the same fonts.
+      return items.map(({ fontName, ...item }) => ({ ...item, font: styles[fontName] }));
+    } finally {
+      await task.destroy();
+    }
+  };
+  const original = await textItems(legacy);
+  assert.deepEqual(await textItems({ ...legacy, buyer: { ...legacy.buyer, phone: "9123456789" } }), original);
+  for (const phone of [undefined, null, "undefined", "null", "123", "0000000000"])
+    assert.deepEqual(await textItems({ ...legacy, showStorePhone: true, buyer: { ...legacy.buyer, phone } }), original, String(phone));
+});
 
 test("invoice PDF retains packet units, precise net rates and the reported four-line totals", async () => {
   const gross = [36, 75, 35, 36], tax = [1.71, 3.57, 1.67, 1.71];

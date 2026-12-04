@@ -1,8 +1,27 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+const ts = require('typescript');
 // Runs the actual component effects/callbacks with deterministic hooks/timers.
 // No WebView, payment provider, native bridge, credentials or network is used.
 const {component}=require('./helpers/component.cjs');
+
+test('incomplete order payment history uses the retry state and valid zero balances remain readable', async () => {
+  let request;
+  let payload = { data: [] };
+  const screen = component('../src/components/payments/OrderPayments.tsx', {
+    'expo-router': { useIsFocused: () => true },
+    '@tanstack/react-query': { useQuery: options => { request = options; return { isError: true }; } },
+    '@/api/client': { api: { get: async () => ({ data: payload }) } },
+    '@/utils/date': { formatDateTime: () => '' },
+  });
+  screen.render({ orderId: 'TEST-ORDER' });
+  assert.match(screen.text(), /Tap to retry/);
+  await assert.rejects(request.queryFn({}), /incomplete/);
+  payload = { recordedAmount: 0, verifiedAmount: 0, pendingVerificationAmount: 0, rejectedAmount: 0, payments: [] };
+  assert.equal(await request.queryFn({}), payload);
+});
 
 const qrProps=(id,onPaid)=>({visible:true,qrCodeId:id,imageUrl:'https://fixture.invalid/'+id,amount:25,onClose(){},onPaid});
 
@@ -18,18 +37,23 @@ test('delayed QR A confirmation keeps its original callback after QR B replaces 
 
 for(const method of ['QR','ONLINE'])test(`${method} initial payment verifies the original cart and advance after the form changes`,async()=>{
   const verified=[];
+  let starts = 0;
   const api={
-    createInitialPaymentQr:async()=>({qrCodeId:'qr_original',imageUrl:'https://fixture.invalid/qr.png',amount:10}),
-    createInitialPayment:async()=>({razorpayOrderId:'order_original',key:'test_fixture',amount:1000}),
+    createInitialPaymentQr:async()=>{ starts++; return {qrCodeId:'qr_original',imageUrl:'https://fixture.invalid/qr.png',amount:10}; },
+    createInitialPayment:async()=>{ starts++; return {razorpayOrderId:'order_original',key:'test_fixture',amount:1000}; },
     verifyQrAndPlaceOrder:async(id,amount,payload)=>{verified.push(payload);return {orderId:'PLACED'};},
     verifyInitialPaymentAndPlaceOrder:async fields=>{verified.push(fields.orderPayload);return {orderId:'PLACED'};},
   };
   const c=component('../app/(tabs)/stores/[consumerId]/create-order.tsx',{
+    __route:true, 'axios':{isAxiosError:()=>false},
     'expo-router':{useLocalSearchParams:()=>({consumerId:'S',storeType:'RETAILER'}),useRouter:()=>({canGoBack:()=>false,push(){}})},
     '@tanstack/react-query':{useQueryClient:()=>({invalidateQueries(){}})},
-    '@/hooks/useCatalog':{},'@/hooks/useOrders':{usePlaceOrder:()=>({}),useRefreshAfterOrderActivity:()=>()=>{}},
+    '@/hooks/useCatalog':{},'@/hooks/useProductSearch':{},'@/hooks/useOrders':{usePlaceOrder:()=>({}),useRefreshAfterOrderActivity:()=>()=>{}},
+    '@/hooks/useOrderMinimum':{useOrderMinimum:()=>({data:0})},
+    '@/utils/aggregateOrderMinimum':require('../src/utils/aggregateOrderMinimum.ts'),
+    '@/hooks/useAgent':{useProfile:()=>({data:{_id:'AGENT'}})},'@/utils/cashCheckout':{readCashCheckout:()=>null},
     '@/api/order.api':{orderApi:api},'@/utils/paymentAmount':{advancePaymentAmount:t=>Number(t)},
-    '@/utils/pricing':{resolveProductPrice:()=>20,isLocationPrice:()=>false},'@/utils/uom':{unitForCounting:()=> 'packets'},
+    '@/utils/pricing':{formatProductPrice:()=>'',resolveProductPrice:()=>20,isLocationPrice:()=>false},'@/utils/uom':{unitForCounting:()=> 'packets'},
     '@/utils/image':{sizedImage:x=>x},'@/utils/requestId':{newRequestId:()=> 'synthetic_request_reference'},
     '@/api/client':{getErrorMessage:e=>e.message,isRetryableFailure:()=>false,isSettledPaymentFailure:()=>false},
     '@/utils/toast':{toast:{success(){},error(title,message){throw Error(title+message);}}},
@@ -38,13 +62,109 @@ for(const method of ['QR','ONLINE'])test(`${method} initial payment verifies the
   c.nodes().find(n=>n.type?.name==='ProductPickerModal').props.onSelect({_id:'P',name:'Spice',uom:'packet',minOrderQty:10});c.render({});
   c.nodes().find(n=>n.props?.label==='Advance to Collect Now').props.onChangeText('10');
   c.nodes().find(n=>Array.isArray(n.props?.segments)).props.onChange(method);c.render({});
-  await c.nodes().find(n=>n.props?.label===(method==='QR'?'Generate QR Code':'Pay & Place Order')).props.onPress();c.render({});
+  const submit = c.nodes().find(n=>n.props?.label===(method==='QR'?'Generate QR Code':'Pay & Place Order')).props.onPress;
+  await Promise.all([submit(), submit()]);
+  assert.equal(starts, 1);
+  c.render({});
   const list=c.nodes().find(n=>n.type==='FlatList');const cartLine=list.props.renderItem({item:list.props.data[0],index:0});
   c.nodes(cartLine).find(n=>n.type==='QuantityStepper').props.onChange(11);
   c.nodes().find(n=>n.props?.label==='Advance to Collect Now').props.onChangeText('20');c.render({});
   if(method==='QR')await c.nodes().find(n=>n.type==='QrPaymentModal').props.onPaid();
   else await c.nodes().find(n=>n.type==='RazorpayCheckout').props.onSuccess({razorpay_order_id:'order_original',razorpay_payment_id:'pay_original',razorpay_signature:'signature'});
   assert.equal(verified.length,1);assert.equal(verified[0].products[0].quantity,10);assert.equal(verified[0].paidAmount,10);
+});
+
+test('an uncertain cash order survives reopening and can only retry the same checkout',async()=>{
+  let saved=null, loseReply=true;
+  const sent=[];
+  const imports={
+    __route:true, 'axios':{isAxiosError:()=>false},
+    'expo-router':{useLocalSearchParams:()=>({consumerId:'S',storeType:'RETAILER'}),useRouter:()=>({canGoBack:()=>false,push(){}})},
+    '@tanstack/react-query':{useQueryClient:()=>({invalidateQueries(){}})},
+    '@/hooks/useCatalog':{},'@/hooks/useProductSearch':{},'@/hooks/useOrders':{usePlaceOrder:()=>({mutateAsync:async request=>{
+      sent.push(request);if(loseReply)throw Error('Lost response');return {success:true,orderId:'PLACED'};
+    }}),useRefreshAfterOrderActivity:()=>()=>{}},
+    '@/hooks/useOrderMinimum':{useOrderMinimum:()=>({data:30})},
+    '@/utils/aggregateOrderMinimum':require('../src/utils/aggregateOrderMinimum.ts'),
+    '@/hooks/useAgent':{useProfile:()=>({data:{_id:'AGENT'}})},
+    '@/api/order.api':{orderApi:{}},'@/utils/paymentAmount':{advancePaymentAmount:t=>Number(t)},
+    '@/utils/pricing':{formatProductPrice:()=>'',resolveProductPrice:()=>20,isLocationPrice:()=>false},'@/utils/uom':{unitForCounting:()=> 'packets'},
+    '@/utils/image':{sizedImage:x=>x},'@/utils/requestId':{newRequestId:()=> 'synthetic_request_reference'},
+    '@/utils/cashCheckout':{readCashCheckout:()=>saved,saveCashCheckout:(_actor,attempt)=>{saved=attempt;},clearCashCheckout:()=>{saved=null;}},
+    '@/api/client':{getErrorMessage:e=>e.message},'@/utils/toast':{toast:{success(){},error(){}}},
+  };
+  const c=component('../app/(tabs)/stores/[consumerId]/create-order.tsx',imports);
+  c.render({});
+  c.nodes().find(n=>n.type?.name==='ProductPickerModal').props.onSelect({_id:'P',name:'Spice',uom:'packet',minOrderQty:10});c.render({});
+  c.nodes().find(n=>n.type?.name==='ProductPickerModal').props.onSelect({_id:'P',name:'Spice',uom:'packet',minOrderQty:10}, 20);c.render({});
+  const placeButton = () => c.nodes().find(n=>n.props?.label==='Place Order Without Advance');
+  assert.equal(placeButton().props.disabled,true);
+  await placeButton().props.onPress();
+  assert.equal(sent.length,0);
+  c.nodes().find(n=>n.type?.name==='ProductPickerModal').props.onSelect({_id:'C',name:'Chain',uom:'chain',packetsPerChain:10,minOrderQty:2});c.render({});
+  assert.equal(placeButton().props.disabled,false);
+  await c.nodes().find(n=>n.props?.label==='Place Order Without Advance').props.onPress();
+  assert.equal(saved.products.length,2);
+  assert.equal(saved.products[0].quantity,10);
+  const reopened=component('../app/(tabs)/stores/[consumerId]/create-order.tsx',imports);
+  reopened.render({});
+  assert(!reopened.nodes().some(n=>n.props?.label==='Add Products'));
+  loseReply=false;
+  await reopened.nodes().find(n=>n.props?.label==='Retry saved order').props.onPress();
+  assert.deepEqual(sent[1],sent[0]);
+  assert.equal(saved,null);
+});
+
+test('cash checkout storage waits for the file move and scopes recovery by account and store',async()=>{
+  const files = new Map();
+  let finishMove;
+  class File {
+    constructor(root,name){this.name=name;this.uri=`${root}/${name}`;}
+    get exists(){return files.has(this.uri);}
+    create(){files.set(this.uri,'');}
+    write(value){files.set(this.uri,value);}
+    textSync(){return files.get(this.uri);}
+    delete(){files.delete(this.uri);}
+    async move(target){
+      await new Promise(resolve=>{finishMove=resolve;});
+      assert.equal(target.exists,false);
+      files.set(target.uri,files.get(this.uri));this.delete();this.uri=target.uri;
+    }
+  }
+  const source=ts.transpileModule(fs.readFileSync(require.resolve('../src/utils/cashCheckout.ts'),'utf8'),{
+    compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022},
+  }).outputText;
+  const exports={};
+  vm.runInNewContext(source,{exports,require:name=>{
+    assert.equal(name,'expo-file-system');return {File,Paths:{document:'/private'}};
+  }});
+  const snapshot={consumerId:'STORE',requestId:'synthetic_request_reference',paymentMode:'CASH',paidAmount:0,
+    products:[{productId:'P',name:'Spice',uom:'packet',quantity:10,unitPrice:20}]};
+  let saved=false;
+  const writing=exports.saveCashCheckout('ACTOR',snapshot).then(()=>{saved=true;});
+  assert.equal(exports.readCashCheckout('ACTOR','STORE'),null);
+  assert.equal(saved,false);
+  finishMove();await writing;
+  assert.equal(exports.readCashCheckout('ACTOR','STORE').requestId,snapshot.requestId);
+  assert.equal(exports.readCashCheckout('OTHER','STORE'),null);
+  assert.equal(exports.readCashCheckout('ACTOR','OTHER'),null);
+  exports.clearCashCheckout('ACTOR',{...snapshot,requestId:'other_request_reference'});
+  assert.equal(exports.readCashCheckout('ACTOR','STORE').requestId,snapshot.requestId);
+  exports.clearCashCheckout('ACTOR',snapshot);
+  assert.equal(exports.readCashCheckout('ACTOR','STORE'),null);
+});
+
+test('a recovered QR hides its image until checked and while settlement is pending',async()=>{
+  let status={paid:false,status:'closed',awaitingSettlement:true};
+  const c=component('../src/components/payments/QrPaymentModal.tsx',{'@/api/order.api':{orderApi:{checkQrPaymentStatus:async()=>status}}});
+  const props={...qrProps('qr_saved',async()=>true),checkBeforeShowing:true};
+  c.render(props);await c.settle();c.render(props);
+  assert(!c.nodes().some(n=>n.type===c.Image));
+  assert.match(c.text(),/still checking this payment/);
+  status={paid:false,status:'closed'};
+  await c.tick();c.render(props);
+  assert(!c.nodes().some(n=>n.type===c.Image));
+  assert.match(c.text(),/expired or closed/);
 });
 
 test('paid QR hide/reopen and rapid retry clicks cannot overlap or switch the recorded callback',async()=>{
@@ -65,6 +185,40 @@ test('an unpaid closed QR stops polling and explains expiration instead of waiti
   const p=qrProps('qr_A',async()=>{throw Error('Unpaid QR must not record a collection');});
   c.render(p);await c.tick();c.render(p);
   assert.equal(c.intervals.size,0);assert.match(c.text(),/expired or closed without payment/);
+});
+
+test('background QR polling aborts the active check and resumes without recording its stale result', async () => {
+  let appStateChange, signal, finish, checks = 0, recorded = 0;
+  const appState = {
+    currentState: 'active',
+    addEventListener(_event, listener) {
+      appStateChange = state => { this.currentState = state; listener(state); };
+      return { remove() {} };
+    },
+  };
+  const c = component('../src/components/payments/QrPaymentModal.tsx', {
+    __native: { AppState: appState },
+    '@/api/order.api': { orderApi: { checkQrPaymentStatus(_id, requestSignal) {
+      checks++;
+      if (checks > 1) return Promise.resolve({ paid: true, status: 'closed' });
+      signal = requestSignal;
+      return new Promise(resolve => { finish = resolve; });
+    } } },
+  });
+  c.render(qrProps('QR', async () => { recorded++; return true; }));
+  const inFlight = c.tick();
+  appStateChange('background');
+  assert.equal(signal.aborted, true);
+  assert.equal(c.intervals.size, 0);
+  finish({ paid: true, status: 'closed' });
+  await inFlight;
+  await c.confirm();
+  assert.equal(recorded, 0);
+  appStateChange('active');
+  await c.tick();
+  await c.confirm();
+  assert.equal(checks, 2);
+  assert.equal(recorded, 1);
 });
 
 test('a late image-size result from a previous QR cannot distort the current QR',()=>{
@@ -118,7 +272,7 @@ test('product preview releases hidden images and follows current screen dimensio
   let width = 390;
   const c = component('../src/components/products/ProductDetailModal.tsx', {
     'react-native': { View:'View', Text:'Text', Image:'Image', Modal:'Modal', Pressable:'Pressable', ScrollView:'ScrollView', useWindowDimensions: () => ({ width, height: 844 }) },
-    '@/utils/pricing': { resolveProductPrice: () => 20 }, '@/utils/uom': { unitForCounting: () => 'packets' },
+    '@/utils/pricing': { formatProductPrice: () => '', resolveProductPrice: () => 20, isLocationPrice: () => false }, '@/utils/uom': { unitForCounting: () => 'packets', formatQuantity: value => String(value) },
     '@/utils/htmlToText': { htmlToText: () => '' }, '@/utils/image': { sizedImage: (url, points) => `${url}?width=${points}` },
   });
   const props = { visible:false, product:{ _id:'P', name:'Spice', minOrderQty:10, images:{ front:{url:'https://fixture.invalid/photo'} } }, storeType:'RETAILER', onClose(){}, onAdd(){} };
@@ -135,7 +289,7 @@ test('Payments downloads and pull-refreshes only the selected history, without i
     'expo-router':{useRouter:()=>({})},
     '@/hooks/useOrders':{
       useDueOrders:opts=>{dueEnabled=opts?.enabled;return {data:[],refetch:async()=>{dueReads++;}};},
-      useMyOrders:opts=>{completedEnabled=opts?.enabled;return {refetch:async()=>{completedReads++;}};},
+      useCompletedOrders:opts=>{completedEnabled=opts?.enabled;return {refetch:async()=>{completedReads++;}};},
     },
     '@/hooks/useStores':{useMyStores:()=>({data:[]})},
     '@/hooks/useInvoiceDownload':{useInvoiceDownload:()=>({})},
@@ -183,7 +337,8 @@ test('registration state changes clear dependent address fields and failed choic
     'react-hook-form':{useForm:()=>form,Controller:'Controller'},'@hookform/resolvers/zod':{zodResolver:()=>({})},
     'expo-router':{useRouter:()=>({}),useIsFocused:()=>true},
     '@tanstack/react-query':{useQuery:()=>coverage,useQueryClient:()=>({})},
-    '@/hooks/useStores':{useCreateStore:()=>({})},'@/api/store.api':{},
+    '@/hooks/useStores':{useCreateStore:()=>({}),useMyStores:()=>({data:[]})},'@/api/store.api':{},
+    '@/utils/storeRoads':require('../src/utils/storeRoads.ts'),
     '@/hooks/useLocationCapture':{useLocationCapture:()=>({capturing:false})},
     '@/utils/validators':{createStoreSchema:{}},'@/utils/toast':{},
     '@/utils/coverageChoices':require('../src/utils/coverageChoices.ts'),

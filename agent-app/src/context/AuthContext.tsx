@@ -3,6 +3,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { authApi } from "@/api/auth.api";
 import { setUnauthorizedHandler } from "@/api/client";
 import { tokenStorage } from "@/utils/tokenStorage";
+import { dutyAvailable, endDuty } from "@/utils/dutyTracking";
 
 interface AuthContextValue {
   isAuthenticated: boolean;
@@ -18,23 +19,32 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [isBootstrapping, setIsBootstrapping] = useState(true);
   const queryClient = useQueryClient();
 
+  const endSession = useCallback(async (token: string | null, notifyServer: boolean) => {
+    if (!token) return;
+    if (await tokenStorage.clear(token)) {
+      if (!notifyServer) void dutyAvailable().then(async available => {
+        if (available) await endDuty(token, false);
+      }).catch(() => {});
+      queryClient.clear();
+      setIsAuthenticated(false);
+    }
+    if (notifyServer) void authApi.logout(token).catch(() => {});
+  }, [queryClient]);
+
   const logout = useCallback(async () => {
     // Read first: the server is told with the token this phone was signed
     // in with, and only if there was one (see the note in api/client.ts)
     const token = await tokenStorage.get();
-    await tokenStorage.clear();
-    queryClient.clear();
-    setIsAuthenticated(false);
-    // A courtesy to the server. Signed out here whatever it answers.
-    if (token) authApi.logout(token).catch(() => {});
-  }, [queryClient]);
+    if (token && await dutyAvailable().catch(() => false)) await endDuty(token).catch(() => {});
+    await endSession(token, true);
+  }, [endSession]);
 
   useEffect(() => {
-    setUnauthorizedHandler(() => {
-      void logout();
+    setUnauthorizedHandler(token => {
+      void endSession(token, false);
     });
     return () => setUnauthorizedHandler(null);
-  }, [logout]);
+  }, [endSession]);
 
   useEffect(() => {
     (async () => {
@@ -47,7 +57,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const login = useCallback(
     async (agentId: string, password: string) => {
       const { token } = await authApi.login(agentId, password);
+      if (typeof token !== "string" || !token) throw new Error("Couldn't start a session. Please sign in again.");
       await tokenStorage.set(token);
+      if (await tokenStorage.get() !== token) return;
       queryClient.clear();
       setIsAuthenticated(true);
     },

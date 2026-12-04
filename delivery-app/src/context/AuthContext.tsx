@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useState, useCallback, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useMemo, useState, useCallback, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { authApi } from "@/api/auth.api";
 import { setUnauthorizedHandler } from "@/api/client";
@@ -18,23 +18,25 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [isBootstrapping, setIsBootstrapping] = useState(true);
   const queryClient = useQueryClient();
 
-  const logout = useCallback(async () => {
-    // Read first: the server is told with the token this phone was signed
-    // in with, and only if there was one (see the note in api/client.ts)
-    const token = await tokenStorage.get();
-    await tokenStorage.clear();
-    queryClient.clear();
-    setIsAuthenticated(false);
-    // A courtesy to the server. Signed out here whatever it answers.
-    if (token) authApi.logout(token).catch(() => {});
+  const endSession = useCallback(async (token: string | null, notifyServer: boolean) => {
+    if (!token) return;
+    if (await tokenStorage.clear(token)) {
+      queryClient.clear();
+      setIsAuthenticated(false);
+    }
+    if (notifyServer) void authApi.logout(token).catch(() => {});
   }, [queryClient]);
 
+  const logout = useCallback(async () => {
+    await endSession(await tokenStorage.get(), true);
+  }, [endSession]);
+
   useEffect(() => {
-    setUnauthorizedHandler(() => {
-      void logout();
+    setUnauthorizedHandler(token => {
+      void endSession(token, false);
     });
     return () => setUnauthorizedHandler(null);
-  }, [logout]);
+  }, [endSession]);
 
   useEffect(() => {
     (async () => {
@@ -47,15 +49,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const login = useCallback(
     async (phone: string, password: string) => {
       const { token } = await authApi.login(phone, password);
+      if (typeof token !== "string" || !token) throw new Error("Couldn't start a session. Please sign in again.");
       await tokenStorage.set(token);
+      if (await tokenStorage.get() !== token) return;
       queryClient.clear();
       setIsAuthenticated(true);
     },
     [queryClient],
   );
 
+  const value = useMemo(() => ({ isAuthenticated, isBootstrapping, login, logout }), [isAuthenticated, isBootstrapping, login, logout]);
   return (
-    <AuthContext.Provider value={{ isAuthenticated, isBootstrapping, login, logout }}>
+    <AuthContext.Provider value={value}>
       {children}
     </AuthContext.Provider>
   );

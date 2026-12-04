@@ -15,16 +15,25 @@ import { formatDate } from "@/utils/date";
 import { getErrorMessage } from "@/api/client";
 import { colors } from "@/theme/colors";
 import type { AssignedOrder, CompletedReturn } from "@/types/api";
+import { DeliverySearchField } from "@/components/ui/DeliverySearchField";
+import { useDeliverySearch } from "@/hooks/useDeliverySearch";
+import { hasDeliverySearch, orderSearchFields, pickupSearchFields } from "@/utils/deliverySearch";
 
 type Tab = "DELIVERIES" | "RETURNS" | "COLLECTIONS";
+const NO_DELIVERIES: AssignedOrder[] = [];
+const NO_RETURNS: CompletedReturn[] = [];
 
 export default function HistoryScreen() {
   const [tab, setTab] = useState<Tab>("DELIVERIES");
+  const [search, setSearch] = useState("");
   const { data, isLoading, isError, refetch, error } = useDeliveryHistory(tab !== "COLLECTIONS");
   const { pulling, onPull } = usePullToRefresh(refetch);
 
-  const deliveries = data?.deliveredOrders ?? [];
-  const returns = data?.completedReturns ?? [];
+  const deliveries = data?.deliveredOrders ?? NO_DELIVERIES;
+  const returns = data?.completedReturns ?? NO_RETURNS;
+  const deliveryResults = useDeliverySearch(deliveries, orderSearchFields, search);
+  const returnResults = useDeliverySearch(returns, pickupSearchFields, search);
+  const searching = hasDeliverySearch(search);
 
   return (
     <SafeAreaView className="flex-1 bg-cream" edges={["top"]}>
@@ -40,6 +49,8 @@ export default function HistoryScreen() {
           onChange={setTab}
         />
       </ScreenPadding>
+      {tab !== "COLLECTIONS" && <DeliverySearchField label={tab === "DELIVERIES" ? "Search completed deliveries" : "Search completed pickups"}
+        value={search} onChange={setSearch} />}
 
       <View className="flex-1">
         {tab === "COLLECTIONS" ? <MyCollections /> : isLoading ? (
@@ -51,13 +62,16 @@ export default function HistoryScreen() {
           initialNumToRender={6}
           maxToRenderPerBatch={6}
           windowSize={5}
-            data={deliveries}
+            data={deliveryResults}
+            keyboardShouldPersistTaps="handled"
+            keyboardDismissMode="on-drag"
             keyExtractor={(item) => item._id}
             contentContainerStyle={{ padding: 20, paddingTop: 8, gap: 10 }}
             refreshing={pulling}
             onRefresh={onPull}
             ListEmptyComponent={
-              <EmptyState icon={<HistoryIcon size={22} color={colors.ink[500]} />} title="No completed deliveries yet" />
+              <EmptyState icon={<HistoryIcon size={22} color={colors.ink[500]} />} title={searching ? "No matching completed deliveries" : "No completed deliveries yet"}
+                subtitle={searching ? "Try another store, phone number or order." : undefined} />
             }
             renderItem={({ item }) => <DeliveryHistoryRow order={item} />}
           />
@@ -66,13 +80,16 @@ export default function HistoryScreen() {
           initialNumToRender={6}
           maxToRenderPerBatch={6}
           windowSize={5}
-            data={returns}
+            data={returnResults}
+            keyboardShouldPersistTaps="handled"
+            keyboardDismissMode="on-drag"
             keyExtractor={(item) => item._id}
             contentContainerStyle={{ padding: 20, paddingTop: 8, gap: 10 }}
             refreshing={pulling}
             onRefresh={onPull}
             ListEmptyComponent={
-              <EmptyState icon={<HistoryIcon size={22} color={colors.ink[500]} />} title="No completed pickups yet" />
+              <EmptyState icon={<HistoryIcon size={22} color={colors.ink[500]} />} title={searching ? "No matching completed pickups" : "No completed pickups yet"}
+                subtitle={searching ? "Try another store, order or return number." : undefined} />
             }
             renderItem={({ item }) => <ReturnHistoryRow item={item} />}
           />
@@ -106,20 +123,18 @@ function DeliveryHistoryRow({ order }: { order: AssignedOrder }) {
   );
 }
 
-/* A finished pickup. The history holds the return record alone (no store
-   or item details), and this row used to read a refund status that record
-   does not carry, so the Returns tab crashed as soon as a partner had one
-   completed pickup. It now shows what the record has. */
 function ReturnHistoryRow({ item }: { item: CompletedReturn }) {
   return (
     <View className="rounded-2xl border border-sand bg-white p-4">
       <View className="flex-row flex-wrap items-start justify-between gap-x-2 gap-y-1.5">
         <View className="max-w-full shrink">
-          <Text className="font-sans-bold text-sm text-ink" numberOfLines={1}>{item.returnId}</Text>
+          <Text className="font-sans-bold text-sm text-ink" numberOfLines={2}>{item.storeDetails?.storeName || item.returnId}</Text>
+          {item.storeDetails?.storeName ? <Text className="mt-0.5 font-sans text-xs text-ink-500">{item.returnId}</Text> : null}
           <Text className="mt-0.5 font-sans text-xs text-ink-500">Order {item.orderId} · {formatDate(item.updatedAt)}</Text>
         </View>
         <ReturnStatusBadge status={item.status} />
       </View>
+      {item.storeDetails?.address ? <Text className="mt-2 font-sans text-xs text-ink-500" numberOfLines={2}>{item.storeDetails.address}</Text> : null}
       {item.reason ? <Text className="mt-2 font-sans text-xs text-ink-500" numberOfLines={2}>{item.reason}</Text> : null}
     </View>
   );

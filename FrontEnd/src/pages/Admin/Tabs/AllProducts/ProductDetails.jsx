@@ -372,6 +372,7 @@ export default function ProductDetails() {
             <p className="mt-0.5 text-[13px] text-slate-500">
               What each store type is charged.
             </p>
+            <p className="mt-2 text-sm text-slate-500">{product.blockedStoreTypes?.length ? `Blocked for: ${product.blockedStoreTypes.map(type => ({ RETAILER: "Retailer", WHOLESALER: "Wholesaler", DISTRIBUTOR: "Distributor", HORECA: "HoReCa" })[type] || type).join(", ")}` : "Available to all store types"}</p>
 
             <div className="mt-3">
               {hasTiers ? (

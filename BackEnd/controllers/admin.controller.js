@@ -15,6 +15,8 @@ import { getAdminDashboard } from "../services/dashboard.service.js";
 import { getAttention } from "../services/attention.service.js";
 import { actorOf } from "../services/adminManagement.service.js";
 import { getSalesOverview } from "../services/dashboardSales.service.js";
+import { getDashboardActivity } from "../services/dashboardActivity.service.js";
+import { dateKeyOf } from "../utils/salesTarget.js";
 
 /* The status change is saved before the email goes out. When the email
    failed, the admin used to get an error for a change that had already
@@ -186,10 +188,16 @@ export const rejectAgent = async (req, res) => {
 
 // GET DASHBOARD SUMMARY (ADMIN / EMPLOYEE with permission)
 export const getDashboardSummary = async (req, res) => {
+  res.setHeader("Cache-Control", "private, no-store");
   try {
+    const now = new Date();
+    if (req.query.chartRange !== undefined) {
+      const activity = await getDashboardActivity(req.query, null, now);
+      return res.json({ success: true, activity });
+    }
     const year = req?.query?.year
       ? parseInt(req.query.year)
-      : new Date().getFullYear();
+      : Number(dateKeyOf(now).slice(0, 4));
 
     // 🔥 FIX: an invalid year query param (e.g. "abc") silently became
     // NaN here, which turns into an Invalid Date downstream in
@@ -201,19 +209,22 @@ export const getDashboardSummary = async (req, res) => {
       });
     }
 
-    const [data, salesOverview] = await Promise.all([getAdminDashboard({ year }), getSalesOverview()]);
+    const [data, salesOverview, activity] = await Promise.all([
+      getAdminDashboard({ year, now }), getSalesOverview(now), getDashboardActivity(undefined, null, now),
+    ]);
     data.salesOverview = salesOverview;
-    res.setHeader("Cache-Control", "no-store");
+    data.charts.activity = activity;
 
     res.json({
       success: true,
       data,
       meta: {
         year,
-        generatedAt: new Date(),
+        generatedAt: now,
       },
     });
   } catch (error) {
+    if (error.status === 400) return res.status(400).json({ success: false, message: error.message });
     console.error("ADMIN DASHBOARD ERROR:", error);
 
     res.status(500).json({

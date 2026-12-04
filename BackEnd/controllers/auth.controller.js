@@ -8,6 +8,8 @@ import { sendPasswordResetMail } from "../utils/email.js";
 import { frontendBaseUrl } from "../utils/frontendUrl.js";
 import { agentMaySignIn } from "../utils/agentAccess.js";
 import { revokeSession } from "../utils/sessionRevocation.js";
+import { AgentDutyLogin } from "../models/AgentDuty.js";
+import { dateKeyOf } from "../utils/salesTarget.js";
 
 const signAgentSession = (agent) => jwt.sign({
   id: agent._id, agentId: agent.agentId, role: agent.role, sessionVersion: agent.sessionVersion || 0,
@@ -98,7 +100,7 @@ export const agentLogin = async (req, res) => {
     // Agent IDs are issued in capitals (BS2026-001); forgive the case typed
     const agent = await Agent.findOne({
       agentId: agentId.trim().toUpperCase(),
-    }).select("password agentId role sessionVersion accessStatus status").lean();
+    }).select("password agentId role sessionVersion accessStatus status +warehouseId").lean();
 
     const dummyHash = "$2b$10$T73UknC5svP/XseMHtJ6CO4OhRvgUy9IhDJevHMjH3giH1L2uTIWG";
     const isMatch = await bcrypt.compare(password, agent?.password || dummyHash);
@@ -117,6 +119,14 @@ export const agentLogin = async (req, res) => {
     }
 
     const token = signAgentSession(agent);
+    if (req.body.client === "agent-app") {
+      const at = new Date();
+      const day = { agentId: agent.agentId, warehouseId: agent.warehouseId ?? null, date: dateKeyOf(at) };
+      const update = { $min: { firstAt: at }, $max: { lastAt: at }, $setOnInsert: { expiresAt: new Date(+at + 365 * 86_400_000) } };
+      void AgentDutyLogin.updateOne(day, update, { upsert: true })
+        .catch(error => error.code === 11000 ? AgentDutyLogin.updateOne(day, update) : Promise.reject(error))
+        .catch(() => console.warn("Agent attendance login could not be recorded"));
+    }
 
     res.json({
       success: true,

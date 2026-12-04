@@ -4,10 +4,12 @@ import { API_URL } from "./baseUrl";
 
 export const api = axios.create({
   baseURL: API_URL,
+  allowAbsoluteUrls: false,
   timeout: 20000,
 });
 
 api.interceptors.request.use(async (config) => {
+  if (config.headers.Authorization === false) return config;
   const token = await tokenStorage.get();
   if (token && !config.headers.Authorization) {
     config.headers.Authorization = `Bearer ${token}`;
@@ -15,7 +17,7 @@ api.interceptors.request.use(async (config) => {
   return config;
 });
 
-type UnauthorizedHandler = () => void;
+type UnauthorizedHandler = (token: string) => void;
 let unauthorizedHandler: UnauthorizedHandler | null = null;
 export function setUnauthorizedHandler(handler: UnauthorizedHandler | null) {
   unauthorizedHandler = handler;
@@ -41,7 +43,7 @@ api.interceptors.response.use(
     if (error.response?.status === 401 && sentWithSession && !isSignOut) {
       // A response from an old session cannot sign out a newer login.
       const current = await tokenStorage.get().catch(() => null);
-      if (current && config?.headers?.Authorization === `Bearer ${current}`) unauthorizedHandler?.();
+      if (current && config?.headers?.Authorization === `Bearer ${current}`) unauthorizedHandler?.(current);
     }
     return Promise.reject(error);
   },
@@ -50,7 +52,7 @@ api.interceptors.response.use(
 export function getErrorMessage(error: unknown, fallback = "Something went wrong. Please try again."): string {
   if (axios.isAxiosError(error)) {
     const data = error.response?.data as { message?: string } | undefined;
-    if (data?.message) return data.message;
+    if (typeof data?.message === "string" && data.message.trim()) return data.message;
     if (error.code === "ECONNABORTED") return "Request timed out. Check your connection and try again.";
     if (!error.response) return "Can't reach the server. Check your internet connection.";
   }

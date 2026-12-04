@@ -309,6 +309,7 @@ const fitLines = (
 const buildInvoiceData = (invoice, order) => {
   const address = order?.deliveryAddress ?? {};
   const state = resolveState(address.state);
+  const savedPhone = invoice.showStorePhone === true && typeof invoice.buyer?.phone === "string" ? invoice.buyer.phone.trim() : "";
 
   const items = (invoice.items ?? []).map((item, index) => {
     const total = Number(item.totalAmount) || 0;
@@ -396,6 +397,7 @@ const buildInvoiceData = (invoice, order) => {
         [address.city, address.pincode].filter(Boolean).join(" - "),
       ].filter(Boolean),
       gstin: invoice.buyer?.gstin ?? "",
+      phone: /^(?!0{10}$)\d{10}$/.test(savedPhone) ? savedPhone : "",
       state,
     },
     items,
@@ -435,7 +437,7 @@ const layoutHeader = (doc, data) => {
   const sellerBottom = seller[seller.length - 1].y + 12;
 
   /* Consignee and buyer are the same store, printed twice as Tally does */
-  const partyBlock = (label, top) => {
+  const partyBlock = (label, top, phone) => {
     const rows = [];
     let y = top + 11;
     rows.push({ kind: "label", text: label, y });
@@ -463,6 +465,7 @@ const layoutHeader = (doc, data) => {
           : data.party.state.name,
       ]);
     }
+    if (phone) pairs.push(["Store Phone", phone]);
     pairs.forEach(([key, value]) => {
       const text = `: ${value}`;
       rows.push({
@@ -480,7 +483,7 @@ const layoutHeader = (doc, data) => {
   };
 
   const consignee = partyBlock("Consignee (Ship to)", sellerBottom);
-  const buyer = partyBlock("Buyer (Bill to)", consignee.bottom);
+  const buyer = partyBlock("Buyer (Bill to)", consignee.bottom, data.party.phone);
 
   return {
     seller,

@@ -20,8 +20,24 @@ function count(value: unknown) {
 }
 export function profileData(value: unknown): DeliveryPartner {
   const data = record(value);
-  text(data._id); text(data.name); record(data.address);
-  return data as unknown as DeliveryPartner;
+  const address = record(data.address);
+  const documents = data.documents ? record(data.documents) : null;
+  const idType = documents?.idType;
+  const idNumber = documents?.idLast4 ?? documents?.idNumber;
+  text(data._id); text(data.name);
+  return {
+    _id: data._id as string,
+    name: data.name as string,
+    phone: typeof data.phone === "string" ? data.phone : "",
+    email: typeof data.email === "string" ? data.email : undefined,
+    status: data.status as DeliveryPartner["status"],
+    address: {
+      state: String(address.state ?? ""), city: String(address.city ?? ""),
+      street: String(address.street ?? ""), pincode: String(address.pincode ?? ""),
+    },
+    documents: idType === "AADHAAR" || idType === "DRIVING_LICENSE"
+      ? { idType, idLast4: typeof idNumber === "string" ? idNumber.slice(-4) : "" } : null,
+  };
 }
 export function dashboardData(value: unknown): DeliveryDashboardData {
   const data = record(value), summary = record(data.summary);

@@ -17,6 +17,7 @@ export default function ProfileScreen() {
   const router = useRouter();
   const { data: agent, isLoading, isError, refetch, error } = useProfile();
   const { logout } = useAuth();
+  const goBack = () => router.canGoBack() ? router.back() : router.replace("/(tabs)");
 
   const confirmLogout = () => {
     Alert.alert("Log out", "Are you sure you want to log out?", [
@@ -30,7 +31,7 @@ export default function ProfileScreen() {
       {isLoading ? (
         <View className="flex-1">
           <View className="flex-row items-center px-5 pt-2">
-            <IconButton onPress={() => router.back()} className="bg-white">
+            <IconButton accessibilityLabel="Back" onPress={goBack} className="bg-white">
               <ChevronLeft size={22} color={colors.ink.DEFAULT} />
             </IconButton>
           </View>
@@ -39,11 +40,14 @@ export default function ProfileScreen() {
       ) : isError || !agent ? (
         <View className="flex-1">
           <View className="flex-row items-center px-5 pt-2">
-            <IconButton onPress={() => router.back()} className="bg-white">
+            <IconButton accessibilityLabel="Back" onPress={goBack} className="bg-white">
               <ChevronLeft size={22} color={colors.ink.DEFAULT} />
             </IconButton>
           </View>
           <ErrorState message={getErrorMessage(error, "Couldn't load your profile.")} onRetry={refetch} />
+          <View className="px-5 pb-10">
+            <Button label="Logout" variant="danger" onPress={confirmLogout} fullWidth />
+          </View>
         </View>
       ) : (
         <ScrollView contentContainerStyle={{ paddingBottom: 40 }} showsVerticalScrollIndicator={false}>
@@ -55,7 +59,7 @@ export default function ProfileScreen() {
             colors={gradients.hero}
             style={{ borderBottomLeftRadius: 32, borderBottomRightRadius: 32, paddingHorizontal: 20, paddingBottom: 32, paddingTop: 12 }}
           >
-            <IconButton onPress={() => router.back()} className="bg-white/15">
+            <IconButton accessibilityLabel="Back" onPress={goBack} className="bg-white/15">
               <ChevronLeft size={20} color={colors.white} />
             </IconButton>
 

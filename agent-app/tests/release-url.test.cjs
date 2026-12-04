@@ -10,3 +10,10 @@ test('release bundles cannot target the loopback fixture API or a plaintext offi
   assert.equal(resolve(false,' https://api.bengolspices.com/ '),'https://api.bengolspices.com');
   assert.equal(resolve(true,'http://127.0.0.1:8768'),'http://127.0.0.1:8768');
 });
+test('Expo Router query-string decoding retains Unicode and reserved characters', () => {
+  const query = require('query-string');
+  const params = query.parse('store=Ramkrishna%20Enterprises&name=%E0%A6%95&token=sample%26a%2Bb');
+  assert.equal(params.store, 'Ramkrishna Enterprises');
+  assert.equal(params.name, '\u0995');
+  assert.equal(params.token, 'sample&a+b');
+});

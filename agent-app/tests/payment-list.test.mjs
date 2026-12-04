@@ -6,11 +6,10 @@ const order = (id, extra = {}) => ({ _id: id, orderId: id, consumerId: "S", stat
 test("payment partition uses the saved deadline and moves an order once time crosses it", () => {
   const now = Date.parse("2026-11-05T12:00:00Z");
   const rows = [order("PAST", { dueDate: new Date(now - 1).toISOString() }), order("EXACT", { dueDate: new Date(now).toISOString() }), order("EXTENDED", { dueDate: new Date(now + 86400000).toISOString() }), order("NO-DATE"), order("INVALID", { dueDate: "bad" })];
-  const first = paymentBuckets(rows, [order("PAID", { dueAmount: 0 }), order("CANCELLED", { dueAmount: 0, status: "CANCELLED" })], now);
+  const first = paymentBuckets(rows, now);
   assert.deepEqual(first.overdue.map(r => r.orderId), ["PAST"]);
   assert.deepEqual(first.due.map(r => r.orderId), ["EXACT", "EXTENDED", "NO-DATE", "INVALID"]);
-  assert.deepEqual(first.completed.map(r => r.orderId), ["PAID"]);
-  assert.deepEqual(paymentBuckets(rows, [], now + 1).overdue.map(r => r.orderId), ["PAST", "EXACT"]);
+  assert.deepEqual(paymentBuckets(rows, now + 1).overdue.map(r => r.orderId), ["PAST", "EXACT"]);
 });
 
 test("expanded payment rows preserve every order, store order and stable keys without a nested full render", () => {

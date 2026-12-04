@@ -11,7 +11,7 @@ import { Card } from "@/components/ui/Card";
 import { Button, IconButton } from "@/components/ui/Button";
 import { OrderStatusBadge } from "@/components/ui/Badge";
 import { LoadingState, ErrorState } from "@/components/ui/States";
-import { useAssignedOrders, useDeliveryRules, useReportCouldNotDeliver, useUpdateDeliveryStatus } from "@/hooks/useOrders";
+import { useAssignedOrder, useReportCouldNotDeliver, useUpdateDeliveryStatus } from "@/hooks/useOrders";
 import { useDeliveryHistory } from "@/hooks/useProfile";
 import { usePullToRefresh } from "@/hooks/usePullToRefresh";
 import { formatQuantity } from "@/utils/uom";
@@ -63,10 +63,10 @@ function DeliveryDetailScreen({ orderId }: { orderId: string }) {
   const router = useRouter();
   const mounted = useRef(true), actionRunning = useRef(false);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
-  const { data: orders, isLoading, isError, refetch, error } = useAssignedOrders();
-  const { data: rules } = useDeliveryRules();
-  const activeOrder = orders?.find(o => o.orderId === orderId);
-  const { data: history, isPending: historyLoading, isError: historyError, error: historyProblem, refetch: refetchHistory } = useDeliveryHistory(!isLoading && !activeOrder);
+  const { data, isLoading, isError, refetch, error } = useAssignedOrder(orderId);
+  const rules = data?.rules;
+  const activeOrder = data?.orders.find(o => o.orderId === orderId);
+  const { data: history, isPending: historyLoading, isError: historyError, error: historyProblem, refetch: refetchHistory } = useDeliveryHistory(!isLoading && !activeOrder, { orderId });
   const updateStatus = useUpdateDeliveryStatus();
   const reportFailure = useReportCouldNotDeliver();
   const { pulling, onPull } = usePullToRefresh(activeOrder ? refetch : refetchHistory);
@@ -94,13 +94,14 @@ function DeliveryDetailScreen({ orderId }: { orderId: string }) {
   const [failReason, setFailReason] = useState<string | null>(null);
   const [failNote, setFailNote] = useState("");
   const [failError, setFailError] = useState<string | null>(null);
-  const [returnVisible, setReturnVisible] = useState(false);
+  const [returnMode, setReturnMode] = useState<"items" | "order" | null>(null);
 
   // 🔥 FIX: an order disappears from useAssignedOrders() the moment it's
   // marked DELIVERED (that query only returns active work). Falling back
   // to history data means this screen still resolves correctly if reached
   // from the History tab, or if the active list hasn't refetched yet.
   const order = activeOrder ?? history?.deliveredOrders.find((o) => o.orderId === orderId);
+  const fullyReturned = !!order?.products.length && order.products.every(item => item.remainingDeliveryQuantity === 0);
 
   const storePoint = order ? deliveryPoint(order) : null;
   const report = order?.delivery?.couldNotDeliver;
@@ -122,7 +123,7 @@ function DeliveryDetailScreen({ orderId }: { orderId: string }) {
         return Boolean(data?.deliveredOrders.some((o) => o.orderId === orderId && o.status === "DELIVERED"));
       }
       const { data } = await refetch();
-      return data?.find((o) => o.orderId === orderId)?.status === status;
+      return data?.orders.find((o) => o.orderId === orderId)?.status === status;
     } catch {
       return false;
     }
@@ -239,7 +240,7 @@ function DeliveryDetailScreen({ orderId }: { orderId: string }) {
   const handleUpdateStatus = () => {
     if (!order || actionRunning.current) return;
     const nextStatus = NEXT_STATUS[order.status];
-    if (!nextStatus) return;
+    if (!nextStatus || fullyReturned) return;
 
     // Delivery is confirmed at the store with the store's code, not a plain "are you sure"
     if (nextStatus === "DELIVERED") {
@@ -423,8 +424,9 @@ function DeliveryDetailScreen({ orderId }: { orderId: string }) {
               </View>
             ))}
             {order.status === "OUT_FOR_DELIVERY" && <View className="mt-3 gap-2 border-t border-sand pt-3">
-              <Text className="font-sans text-xs text-ink-500">Taking back a specific item? Record its quantity before completing delivery. Financial adjustments await office review.</Text>
-              <Button label="Return Specific Items" variant="outline" icon={<PackageX size={16} color={colors.ink.DEFAULT} />} disabled={busy} onPress={() => setReturnVisible(true)} fullWidth />
+              {fullyReturned ? <Text className="font-sans-semibold text-sm text-chili-700">Order returned · Awaiting office review</Text>
+                : <Button label="Return Specific Items" variant="outline" icon={<PackageX size={16} color={colors.ink.DEFAULT} />} disabled={busy} onPress={() => setReturnMode("items")} fullWidth />}
+              <Button label={fullyReturned ? "Review return" : "Return entire order"} variant="outline" disabled={busy} onPress={() => setReturnMode("order")} fullWidth />
             </View>}
           </Card>
 
@@ -444,7 +446,7 @@ function DeliveryDetailScreen({ orderId }: { orderId: string }) {
             ))}
           </Card>
 
-          {NEXT_STATUS[order.status] ? (
+          {NEXT_STATUS[order.status] && !fullyReturned ? (
             <Button
               label={locating && !failVisible ? "Checking your location…" : ACTION_LABEL[order.status] ?? "Update Status"}
               onPress={handleUpdateStatus}
@@ -471,7 +473,7 @@ function DeliveryDetailScreen({ orderId }: { orderId: string }) {
 
       {/* The sheet sits near the top of the screen so the number pad, which
           covers the lower half, never hides the code box or the buttons. */}
-      <ReturnItemsModal orderId={orderId} visible={returnVisible} atDelivery onClose={() => setReturnVisible(false)} />
+      <ReturnItemsModal orderId={orderId} visible={returnMode !== null} wholeOrder={returnMode === "order"} atDelivery onClose={() => setReturnMode(null)} />
       <Modal visible={codeModalVisible} transparent animationType="fade" onRequestClose={closeCodeModal}>
         <KeyboardAvoidingView behavior={Platform.OS === "ios" ? "padding" : undefined} className="flex-1 bg-black/50">
           <ScrollView contentContainerStyle={{ flexGrow: 1, paddingHorizontal: 20, paddingTop: 72, paddingBottom: 24 }} keyboardShouldPersistTaps="handled">

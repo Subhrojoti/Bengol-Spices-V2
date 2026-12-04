@@ -17,6 +17,7 @@ import {
 import { checkPermission } from "../middleware/permission.js";
 import { getStoreReport, getStoreReportAgents, revealStoreDeliveryCode } from "../controllers/storeReports.controller.js";
 import { submitStoreChanges, listStoreChanges, reviewStoreChanges } from "../controllers/storeChanges.controller.js";
+import { getStoreOrderMinimum } from "../controllers/aggregateOrderMinimum.controller.js";
 
 const router = express.Router();
 
@@ -38,6 +39,7 @@ router.get("/my-stores", protect, isAgent, getMyStores);
 
 // Products with the prices that apply to one of the agent's stores
 router.get("/:consumerId/products", protect, isAgent, getStoreCatalog);
+router.get("/:consumerId/order-minimum", protect, isAgent, getStoreOrderMinimum);
 
 // Assign Sales Location to Agent (Admin and Employees with Permission)
 router.post(

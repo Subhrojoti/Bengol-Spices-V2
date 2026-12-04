@@ -1,3 +1,5 @@
+import { useMyStores } from "@/hooks/useStores";
+import { suggestedRoads } from "@/utils/storeRoads";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { View, Text, KeyboardAvoidingView, Platform, ScrollView } from "react-native";
 import { Controller } from "react-hook-form";
@@ -15,7 +17,7 @@ import { FormInput } from "@/components/forms/FormInput";
 import { RadioGroup } from "@/components/forms/RadioGroup";
 import { ImagePickerField } from "@/components/forms/ImagePickerField";
 import { Button, IconButton } from "@/components/ui/Button";
-import { getErrorMessage } from "@/api/client";
+import { getErrorMessage, isRetryableFailure } from "@/api/client";
 import { toast } from "@/utils/toast";
 import { colors } from "@/theme/colors";
 import { ChoiceField } from "@/components/forms/ChoiceField";
@@ -38,6 +40,7 @@ export default function CreateStoreScreen() {
   const defaultedAddress = useRef(false);
   const { captureLocation, capturing } = useLocationCapture();
   const [submitting, setSubmitting] = useState(false);
+  const submissionInProgress = useRef(false);
   const [imageUri, setImageUri] = useState<string | null>(null);
   const [location, setLocation] = useState<{ latitude: number; longitude: number; accuracy: number; capturedAt: number } | null>(null);
   const photoTakenAt = useRef(0);
@@ -49,6 +52,9 @@ export default function CreateStoreScreen() {
     defaultValues: { storeName: "", ownerName: "", phone: "", state: "", city: "", street: "", pincode: "", gstNumber: "" },
   });
   const state = watch("state");
+  const city = watch("city");
+  const { data: existingStores } = useMyStores();
+  const streets = useMemo(() => suggestedRoads(existingStores || [], state, city), [existingStores, state, city]);
   const area = areas.find(choice => choice.state === coverageState(state || ""));
   useEffect(() => {
     if (!coverage.isSuccess || defaultedAddress.current) return;
@@ -101,6 +107,7 @@ export default function CreateStoreScreen() {
   };
 
   const onSubmit = async (values: CreateStoreForm) => {
+    if (submissionInProgress.current) return;
     let hasError = false;
     if (!imageUri) {
       setImageError("Upload a store photo");
@@ -115,6 +122,7 @@ export default function CreateStoreScreen() {
     }
     if (hasError) return;
 
+    submissionInProgress.current = true;
     setSubmitting(true);
     try {
       await createStore.mutateAsync({
@@ -133,11 +141,8 @@ export default function CreateStoreScreen() {
          itself; the first copy registers the store and the second is
          refused ("already registered with this phone"), or the answer to
          the first never arrives. Look before reporting a failure. */
-      const phone = values.phone.trim();
-      const registered = await storeApi
-        .getMyStores()
-        .then((stores) => stores.some((s) => s.phone === phone && s.storeName === values.storeName.trim()))
-        .catch(() => false);
+      const registered = isRetryableFailure(e) && await storeApi
+        .checkRegisteredStore(values.phone.trim(), values.storeName.trim()).catch(() => false);
       if (registered) {
         ["stores", "dashboard", "targets"].forEach((key) => queryClient.invalidateQueries({ queryKey: [key] }));
         toast.success("Store created");
@@ -146,6 +151,7 @@ export default function CreateStoreScreen() {
       }
       toast.error("Couldn't create store", getErrorMessage(e));
     } finally {
+      submissionInProgress.current = false;
       setSubmitting(false);
     }
   };
@@ -193,7 +199,7 @@ export default function CreateStoreScreen() {
           {coverage.isSuccess && !areas.length && <Text className="mb-3 font-sans text-xs text-ink-500">No assigned pincodes found. Ask Admin to check your sales coverage before registration.</Text>}
           {areas.length ? <Controller control={control} name="state" render={({ field, fieldState }) => <ChoiceField label="State" value={field.value} options={areas.map(choice => choice.state)} onChange={selectState} onBlur={field.onBlur} error={fieldState.error?.message} disabled={submitting} />} /> : <FormInput control={control} name="state" label="State" required placeholder="e.g. WEST BENGAL" autoCapitalize="characters" />}
           {area?.cities.length ? <Controller control={control} name="city" render={({ field, fieldState }) => <ChoiceField label="City" value={field.value} options={area.cities} onChange={field.onChange} onBlur={field.onBlur} error={fieldState.error?.message} allowCustom disabled={submitting} />} /> : <FormInput control={control} name="city" label="City" required placeholder="e.g. Kolkata" />}
-          <FormInput control={control} name="street" label="Street" required placeholder="e.g. Kancha Road" />
+          {streets.length ? <Controller control={control} name="street" render={({ field, fieldState }) => <ChoiceField label="Street" value={field.value} options={streets} onChange={field.onChange} onBlur={field.onBlur} error={fieldState.error?.message} allowCustom disabled={submitting} />} /> : <FormInput control={control} name="street" label="Street" required placeholder="e.g. Kancha Road" />}
           {area?.pincodes.length ? <Controller control={control} name="pincode" render={({ field, fieldState }) => <ChoiceField label="Pincode" value={field.value} options={area.pincodes} onChange={field.onChange} onBlur={field.onBlur} error={fieldState.error?.message} disabled={submitting} />} /> : <FormInput control={control} name="pincode" label="Pincode" required placeholder="6-digit pincode" keyboardType="number-pad" maxLength={6} />}
           <FormInput control={control} name="gstNumber" label="GST Number (optional)" placeholder="15-character GSTIN" autoCapitalize="characters" maxLength={15} />
 

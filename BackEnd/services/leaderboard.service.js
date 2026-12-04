@@ -37,9 +37,19 @@ const money = value => Math.round((Number(value) || 0) * 100) / 100;
 export function rankLeaderboard(rows, metric = "INCENTIVE", limit = 10) {
   if (!LEADERBOARD_METRICS.includes(metric)) invalid("Choose INCENTIVE or SALES ranking");
   const field = metric === "SALES" ? "sales" : "earnedAmount";
-  return [...rows].sort((a, b) => money(b[field]) - money(a[field]) ||
-    (a.agentId < b.agentId ? -1 : a.agentId > b.agentId ? 1 : 0))
-    .slice(0, limit).map((row, index) => ({ ...row, rank: index + 1, medal: ["\u{1F947}", "\u{1F948}", "\u{1F949}"][index] || null }));
+  const sorted = [...rows].sort((a, b) => money(b[field]) - money(a[field]) ||
+    (a.agentId < b.agentId ? -1 : a.agentId > b.agentId ? 1 : 0));
+  const counts = new Map();
+  if (metric === "INCENTIVE") for (const row of sorted) counts.set(money(row[field]), (counts.get(money(row[field])) || 0) + 1);
+  let previous, rank = 0;
+  return sorted.slice(0, limit).map((row, index) => {
+    const amount = money(row[field]);
+    if (metric === "SALES" || amount !== previous) rank = index + 1;
+    previous = amount;
+    const position = metric === "INCENTIVE" && amount <= 0 ? null : rank;
+    return { ...row, rank: position, tied: metric === "INCENTIVE" && position !== null && counts.get(amount) > 1,
+      medal: position === null ? null : ["\u{1F947}", "\u{1F948}", "\u{1F949}"][position - 1] || null };
+  });
 }
 
 export const getLeaderboard = async ({ from, to, limit = 10, metric = "INCENTIVE" }) => {

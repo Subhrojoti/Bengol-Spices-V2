@@ -36,6 +36,8 @@ const deliveryPartnerSchema = new mongoose.Schema(
     revokedSessions: revokedSessionField,
     // Serializes new assignments against permanent test-account cleanup.
     activityVersion: { type: Number, default: 0, select: false },
+    warehouseId: { type: String, index: true, select: false },
+    warehouseRevision: { type: Number, default: 0, select: false },
 
     address: {
       state: {

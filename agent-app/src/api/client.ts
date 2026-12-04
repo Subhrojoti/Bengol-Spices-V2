@@ -4,10 +4,20 @@ import { API_URL } from "./baseUrl";
 
 export const api = axios.create({
   baseURL: API_URL,
+  allowAbsoluteUrls: false,
   timeout: 20000,
 });
 
+const publicPaths = new Set([
+  "/auth/agent/login", "/auth/agent/forgot-password", "/auth/agent/reset-password",
+  "/agent/auth/set-password", "/agent/apply",
+]);
+
 api.interceptors.request.use(async (config) => {
+  if (publicPaths.has(config.url ?? "")) {
+    config.headers.delete("Authorization");
+    return config;
+  }
   const token = await tokenStorage.get();
   if (token && !config.headers.Authorization) {
     config.headers.Authorization = `Bearer ${token}`;
@@ -15,7 +25,7 @@ api.interceptors.request.use(async (config) => {
   return config;
 });
 
-type UnauthorizedHandler = () => void;
+type UnauthorizedHandler = (token: string) => void;
 let unauthorizedHandler: UnauthorizedHandler | null = null;
 export function setUnauthorizedHandler(handler: UnauthorizedHandler | null) {
   unauthorizedHandler = handler;
@@ -41,7 +51,7 @@ api.interceptors.response.use(
     if (error.response?.status === 401 && sentWithSession && !isSignOut) {
       const current = await tokenStorage.get().catch(() => null);
       // A response belonging to an older login cannot expire the new one.
-      if (current && config?.headers?.Authorization === `Bearer ${current}`) unauthorizedHandler?.();
+      if (current && config?.headers?.Authorization === `Bearer ${current}`) unauthorizedHandler?.(current);
     }
     return Promise.reject(error);
   },
@@ -54,8 +64,8 @@ api.interceptors.response.use(
  */
 export function isSettledPaymentFailure(error: unknown): boolean {
   if (!axios.isAxiosError(error)) return false;
-  const data = error.response?.data as { refunded?: unknown } | undefined;
-  return typeof data?.refunded === "boolean";
+  const data = error.response?.data as { refunded?: unknown; terminal?: boolean } | undefined;
+  return typeof data?.refunded === "boolean" || data?.terminal === true;
 }
 
 /**
@@ -72,7 +82,7 @@ export function isRetryableFailure(error: unknown): boolean {
 export function getErrorMessage(error: unknown, fallback = "Something went wrong. Please try again."): string {
   if (axios.isAxiosError(error)) {
     const data = error.response?.data as { message?: string } | undefined;
-    if (data?.message) return data.message;
+    if (typeof data?.message === "string" && data.message.trim()) return data.message;
     if (error.code === "ECONNABORTED") return "Request timed out. Check your connection and try again.";
     if (!error.response) return "Can't reach the server. Check your internet connection.";
   }

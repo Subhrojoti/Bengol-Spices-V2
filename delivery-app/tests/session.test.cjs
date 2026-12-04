@@ -70,10 +70,13 @@ test('logout preserves its explicit old token and cannot expire a new session', 
 
 test('unauthenticated wrong-password responses do not trigger logout', async () => {
   const { api, storage, setUnauthorizedHandler } = sessionClient();
-  storage.value = null;
+  storage.value = 'stored-session';
   let signedOut = 0;
   setUnauthorizedHandler(() => signedOut++);
-  api.defaults.adapter = config => Promise.reject(new axios.AxiosError('Wrong password', 'ERR_BAD_REQUEST', config, null, { status: 401 }));
-  await assert.rejects(api.post('/delivery-partner/login'));
+  api.defaults.adapter = config => {
+    assert.equal(config.headers.toJSON().Authorization, undefined);
+    return Promise.reject(new axios.AxiosError('Wrong password', 'ERR_BAD_REQUEST', config, null, { status: 401 }));
+  };
+  await assert.rejects(api.post('/delivery-partner/login', {}, { headers: { Authorization: false } }));
   assert.equal(signedOut, 0);
 });

@@ -12,7 +12,16 @@ export type LoginForm = z.infer<typeof loginSchema>;
 const strongPassword = z
   .string()
   .min(6, "Password must be at least 6 characters")
-  .regex(/^(?=.*[A-Za-z])(?=.*\d).+$/, "Password must contain letters and numbers");
+  .regex(/^(?=.*[A-Za-z])(?=.*\d).+$/, "Password must contain letters and numbers")
+  .refine(value => {
+    let bytes = 0;
+    for (const character of value) {
+      const codePoint = character.codePointAt(0)!;
+      bytes += codePoint <= 0x7f ? 1 : codePoint <= 0x7ff ? 2 : codePoint <= 0xffff ? 3 : 4;
+      if (bytes > 72) return false;
+    }
+    return true;
+  }, "Password must be 72 bytes or fewer");
 
 export const registerSchema = z
   .object({

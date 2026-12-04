@@ -235,13 +235,15 @@ test("already-open employee streams stop disclosing events when permissions or a
   const response = await fetch(origin + "/api/events/stream", { headers: { Authorization: `Bearer ${sign(user, "EMPLOYEE")}` } });
   assert.equal(response.status, 200);
   await publish("ORDER_PLACED", { marker: "allowed-before-change" }, "canGetAllOrders");
+  await mongoose.connection.collection("orders").insertOne({ orderId: "SSE-NAMED", warehouseId: "WH-0000000000000019" });
+  await publish("ORDER_PLACED", { order: { orderId: "SSE-NAMED" } }, "canGetAllOrders");
   await Employee.updateOne({ _id: user._id }, { $set: { "permissions.canGetAllOrders": false } });
   await publish("ORDER_PLACED", { marker: "forbidden-after-change" }, "canGetAllOrders");
   await Employee.updateOne({ _id: user._id }, { $set: { status: "INACTIVE" } });
   await publish("ORDER_PLACED", { marker: "forbidden-inactive" }, "canGetAllOrders");
   const text = await response.text();
   assert.match(text, /allowed-before-change/);
-  assert.doesNotMatch(text, /forbidden-after-change|forbidden-inactive/);
+  assert.doesNotMatch(text, /forbidden-after-change|forbidden-inactive|SSE-NAMED/);
 });
 
 test("partial stock reservations are restored when a later database operation throws", async () => {

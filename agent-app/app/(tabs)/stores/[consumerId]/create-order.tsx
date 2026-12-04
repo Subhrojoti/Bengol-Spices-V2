@@ -1,10 +1,11 @@
-import { useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { isAxiosError } from "axios";
 import { useQueryClient } from "@tanstack/react-query";
 import { advancePaymentAmount } from "@/utils/paymentAmount";
 import { View, Text, Image, FlatList, Pressable, Modal } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useLocalSearchParams, useRouter } from "expo-router";
-import { ChevronLeft, Plus, Trash2, Search, X, PackageSearch, Wallet2, Landmark, QrCode as QrCodeIcon } from "lucide-react-native";
+import { ChevronLeft, Plus, Trash2, X, PackageSearch, Wallet2, Landmark, QrCode as QrCodeIcon } from "lucide-react-native";
 import { Button, IconButton } from "@/components/ui/Button";
 import { Card } from "@/components/ui/Card";
 import { Input } from "@/components/ui/Input";
@@ -15,15 +16,23 @@ import { RazorpayCheckout, type RazorpaySuccessPayload } from "@/components/paym
 import { QrPaymentModal } from "@/components/payments/QrPaymentModal";
 import { UnrecordedPaymentModal } from "@/components/payments/UnrecordedPaymentModal";
 import { ProductDetailModal } from "@/components/products/ProductDetailModal";
+import { ProductThumbnail } from "@/components/products/ProductThumbnail";
+import { ProductSearchControls, OrderProductEmptyState } from "@/components/products/ProductSearchControls";
 import { useCatalog } from "@/hooks/useCatalog";
+import { useProductSearch } from "@/hooks/useProductSearch";
+import { useOrderMinimum } from "@/hooks/useOrderMinimum";
+import { OrderMinimumSummary } from "@/components/products/OrderMinimumSummary";
+import { orderMinimumProblem, orderPacketCount } from "@/utils/aggregateOrderMinimum";
+import { useProfile } from "@/hooks/useAgent";
 import { usePlaceOrder, useRefreshAfterOrderActivity } from "@/hooks/useOrders";
 import { orderApi, type PlaceOrderInput, type RazorpaySessionResponse, type QrSessionResponse } from "@/api/order.api";
 import { formatCurrency } from "@/utils/currency";
-import { unitForCounting } from "@/utils/uom";
-import { isLocationPrice, resolveProductPrice } from "@/utils/pricing";
+import { formatQuantity, unitForCounting } from "@/utils/uom";
+import { formatProductPrice, isLocationPrice, resolveProductPrice } from "@/utils/pricing";
 import { getErrorMessage, isRetryableFailure, isSettledPaymentFailure } from "@/api/client";
 import { sizedImage } from "@/utils/image";
 import { newRequestId } from "@/utils/requestId";
+import { readCashCheckout, saveCashCheckout, clearCashCheckout, type CashCheckout } from "@/utils/cashCheckout";
 import { toast } from "@/utils/toast";
 import { colors } from "@/theme/colors";
 import type { CartItem, PublicProduct, StoreType } from "@/types/api";
@@ -41,17 +50,48 @@ interface UnrecordedOnlinePayment {
   problem: string;
 }
 
-export default function CreateOrderScreen() {
-  const { consumerId, storeName, storeType } = useLocalSearchParams<{ consumerId: string; storeName: string; storeType: StoreType }>();
+export default function CreateOrderRoute() {
+  const params = useLocalSearchParams<{ consumerId: string; storeName: string; storeType: StoreType }>();
+  return <CreateOrderScreen key={params.consumerId} {...params} />;
+}
+
+function CreateOrderScreen({ consumerId, storeName, storeType }: { consumerId: string; storeName?: string; storeType?: StoreType }) {
   const router = useRouter();
   const queryClient = useQueryClient();
   const refreshAfterOrderActivity = useRefreshAfterOrderActivity();
   const resolvedStoreType = (storeType ?? "RETAILER") as StoreType;
 
   const [cart, setCart] = useState<CartItem[]>([]);
+  const cartQuantities = useMemo(() => new Map(cart.map(item => [item.productId, item.quantity])), [cart]);
+  const minimum = useOrderMinimum(consumerId);
+  const packetCount = useMemo(() => orderPacketCount(cart), [cart]);
+  const requiredPackets = minimum.isError ? undefined : minimum.data;
+  const aggregateProblem = requiredPackets === undefined ? "Wait for the store minimum to load." : orderMinimumProblem(requiredPackets, packetCount);
+  const refreshMinimumOnRejection = (error: unknown) => {
+    if (isAxiosError(error) && [400, 409].includes(error.response?.status || 0)) void minimum.refetch();
+  };
   const [pickerOpen, setPickerOpen] = useState(false);
   const [method, setMethod] = useState<PaymentMethod>("CASH");
   const [submitting, setSubmitting] = useState(false);
+  const startingPayment = useRef(false);
+  const mounted = useRef(true);
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+  const profile = useProfile();
+  const actorId = profile.data?._id;
+  const [saved, setSaved] = useState<CashCheckout | null>(null);
+  const [cashReady, setCashReady] = useState(false);
+  const [cashRecoveryError, setCashRecoveryError] = useState("");
+  const [recoveryVersion, reloadRecovery] = useState(0);
+  useEffect(() => {
+    setCashReady(false); setCashRecoveryError(""); setSaved(null);
+    if (!actorId) return;
+    try {
+      setSaved(readCashCheckout(actorId, consumerId));
+      setCashReady(true);
+    } catch {
+      setCashRecoveryError("Couldn't check for a pending order. If retrying fails, contact the office before placing another order.");
+    }
+  }, [actorId, consumerId, recoveryVersion]);
 
   const [razorpaySession, setRazorpaySession] = useState<(RazorpaySessionResponse & { orderPayload: PlaceOrderInput; paidNow: number }) | null>(null);
   const [razorpayVisible, setRazorpayVisible] = useState(false);
@@ -62,18 +102,6 @@ export default function CreateOrderScreen() {
   const [unrecorded, setUnrecorded] = useState<UnrecordedOnlinePayment | null>(null);
 
   const placeOrder = usePlaceOrder();
-
-  /* The reference sent with a cash order. It stays the same for as long as
-     the order is the same, so "Place Order" pressed again after a reply
-     that never arrived gets the order already placed and not a second one;
-     a cart that has been changed since is a different order and gets a new
-     reference. */
-  const placement = useRef<{ order: string; requestId: string } | null>(null);
-  const requestIdFor = (payload: PlaceOrderInput) => {
-    const order = JSON.stringify(payload);
-    if (placement.current?.order !== order) placement.current = { order, requestId: newRequestId() };
-    return placement.current.requestId;
-  };
 
   // Rounded to paise: a raw float sum (12.1 × 3 = 36.300000000000004) showed
   // up in the amount field and was sent as the amount paid.
@@ -101,7 +129,7 @@ export default function CreateOrderScreen() {
     paidAmount: payNowAmount,
   });
 
-  const addToCart = (product: PublicProduct, quantity?: number) => {
+  const addToCart = useCallback((product: PublicProduct, quantity?: number) => {
     setCart((prev) => {
       if (prev.some((i) => i.productId === product._id)) return prev;
       return [
@@ -110,6 +138,8 @@ export default function CreateOrderScreen() {
           productId: product._id,
           name: product.name,
           uom: product.uom,
+          packetsPerChain: product.packetsPerChain,
+          pricingUnit: product.pricingUnit,
           unitPrice: resolveProductPrice(product, resolvedStoreType),
           quantity: quantity ?? product.minOrderQty ?? 1,
           minOrderQty: product.minOrderQty || 1,
@@ -118,7 +148,7 @@ export default function CreateOrderScreen() {
       ];
     });
     setPickerOpen(false);
-  };
+  }, [resolvedStoreType]);
 
   // The quantity as typed or stepped. It can be below the minimum (or 0, for
   // a cleared box) while it is being typed; cartProblem() refuses to place
@@ -139,6 +169,10 @@ export default function CreateOrderScreen() {
         "Check the quantity",
         short.quantity > 0 ? `${short.name}: the minimum order is ${short.minOrderQty}.` : `Enter a quantity for ${short.name}.`,
       );
+      return true;
+    }
+    if (aggregateProblem) {
+      toast.error("Check order minimum", aggregateProblem);
       return true;
     }
     if (enteredAdvance === null) {
@@ -163,31 +197,52 @@ export default function CreateOrderScreen() {
     setRazorpaySession(null);
     setQrSession(null);
     setUnrecorded(null);
-    placement.current = null;
     if (router.canGoBack()) router.back();
     router.push(`/orders/${orderId}?placed=1`);
   };
 
   const handleCashSubmit = async () => {
-    if (cartProblem()) return;
+    if (!actorId || !cashReady || startingPayment.current || (!saved && cartProblem())) return;
+    startingPayment.current = true;
     setSubmitting(true);
+    let attempt: CashCheckout | null = saved;
+    let sent = false;
     try {
-      const payload = buildOrderPayload();
-      const result = await placeOrder.mutateAsync({ ...payload, requestId: requestIdFor(payload) });
+      if (!attempt) {
+        const existing = readCashCheckout(actorId, consumerId);
+        if (existing) { setSaved(existing); return; }
+        attempt = { ...buildOrderPayload(), paymentMode: "CASH", requestId: newRequestId() };
+      }
+      await saveCashCheckout(actorId, attempt);
+      if (!mounted.current) return;
+      setSaved(attempt);
+      sent = true;
+      const result = await placeOrder.mutateAsync(attempt);
+      if (result.success !== true || typeof result.orderId !== "string" || !result.orderId) {
+        throw new Error("The confirmation was incomplete. Retry the saved order.");
+      }
+      try { clearCashCheckout(actorId, attempt); } catch { /* A later replay still returns the same confirmed order. */ }
+      if (!mounted.current) return;
       // Cash counts toward the agent's sales only once the office has verified it
-      toast.success("Order placed", payNowAmount === 0 ? `${result.orderId} · No advance collected. ${formatCurrency(cartTotal)} remains due.` : `${result.orderId} · ${formatCurrency(payNowAmount)} cash will count toward your target once the office verifies it`);
+      toast.success("Order placed", attempt.paidAmount === 0 ? `${result.orderId} · No advance collected.` : `${result.orderId} · ${formatCurrency(attempt.paidAmount)} cash will count toward your target once the office verifies it`);
       finishOrder(result.orderId);
     } catch (e) {
-      toast.error("Couldn't place order", getErrorMessage(e));
+      if (attempt && sent && isAxiosError(e) && [400, 422].includes(e.response?.status ?? 0)) {
+        try { clearCashCheckout(actorId, attempt); if (mounted.current) setSaved(null); } catch { /* Keep recovery available until the file can be read. */ }
+      }
+      if (mounted.current) toast.error("Couldn't place order", getErrorMessage(e));
+      refreshMinimumOnRejection(e);
     } finally {
-      setSubmitting(false);
+      startingPayment.current = false;
+      if (mounted.current) setSubmitting(false);
     }
   };
 
   const handleOnlineSubmit = async () => {
-    if (cartProblem()) return;
+    if (!cashReady || saved || startingPayment.current || cartProblem()) return;
     if (payNowAmount === 0) return handleCashSubmit();
     if (payNowAmount < 1) { toast.error("Minimum online payment is ₹1", "Choose Cash for a smaller advance, or enter 0 to place without payment."); return; }
+    startingPayment.current = true;
     setSubmitting(true);
     try {
       const orderPayload = buildOrderPayload(), paidNow = payNowAmount;
@@ -196,7 +251,9 @@ export default function CreateOrderScreen() {
       setRazorpayVisible(true);
     } catch (e) {
       toast.error("Couldn't start payment", getErrorMessage(e));
+      refreshMinimumOnRejection(e);
     } finally {
+      startingPayment.current = false;
       setSubmitting(false);
     }
   };
@@ -254,9 +311,10 @@ export default function CreateOrderScreen() {
   // payment), store owner scans and pays via their own UPI app. Verified
   // server-side against Razorpay before the order is placed.
   const handleGenerateQr = async () => {
-    if (cartProblem()) return;
+    if (!cashReady || saved || startingPayment.current || cartProblem()) return;
     if (payNowAmount === 0) return handleCashSubmit();
     if (payNowAmount < 1) { toast.error("Minimum QR payment is ₹1", "Choose Cash for a smaller advance, or enter 0 to place without payment."); return; }
+    startingPayment.current = true;
     setSubmitting(true);
     try {
       const orderPayload = buildOrderPayload(), paidNow = payNowAmount;
@@ -265,7 +323,9 @@ export default function CreateOrderScreen() {
       setQrVisible(true);
     } catch (e) {
       toast.error("Couldn't generate QR code", getErrorMessage(e));
+      refreshMinimumOnRejection(e);
     } finally {
+      startingPayment.current = false;
       setSubmitting(false);
     }
   };
@@ -307,7 +367,18 @@ export default function CreateOrderScreen() {
         </Text>
       </View>
 
-      <FlatList
+      {!cashReady ? (
+        cashRecoveryError || profile.isError ? <ErrorState message={cashRecoveryError || "Couldn't check your account."} onRetry={() => { void profile.refetch(); reloadRecovery(n => n + 1); }} /> : <LoadingState message="Checking for saved orders…" />
+      ) : saved ? (
+        <View className="gap-3 p-5">
+          <Card>
+            <Text className="font-display-bold text-base text-ink">Order confirmation pending</Text>
+            <Text className="mt-2 font-sans text-sm text-ink-700">{saved.products.length} product lines · {formatCurrency(saved.paidAmount)} advance</Text>
+            <Text className="mt-2 font-sans text-xs text-ink-500">Retry the saved order to get its confirmation. Collect cash only once for this order.</Text>
+          </Card>
+          <Button label="Retry saved order" onPress={handleCashSubmit} loading={submitting} fullWidth />
+        </View>
+      ) : <FlatList
         data={cart}
         keyExtractor={(item) => item.productId}
         contentContainerStyle={{ padding: 20, paddingTop: 8, paddingBottom: 24, gap: 10 }}
@@ -315,7 +386,10 @@ export default function CreateOrderScreen() {
         // still answer the first tap instead of only closing the keyboard
         keyboardShouldPersistTaps="handled"
         ListHeaderComponent={
-          <Button label="Add Products" variant="outline" icon={<Plus size={16} color={colors.ink.DEFAULT} />} onPress={() => setPickerOpen(true)} fullWidth className="mb-2" />
+          <View className="gap-2">
+            <Button label="Add Products" variant="outline" icon={<Plus size={16} color={colors.ink.DEFAULT} />} onPress={() => setPickerOpen(true)} fullWidth />
+            <OrderMinimumSummary required={requiredPackets} count={packetCount} failed={minimum.isError || minimum.isPaused} onRefresh={() => { void minimum.refetch(); }} />
+          </View>
         }
         ListEmptyComponent={<EmptyState icon={<PackageSearch size={22} color={colors.ink[500]} />} title="No products added yet" subtitle="Tap “Add Products” to build this order." />}
         renderItem={({ item }) => (
@@ -326,7 +400,7 @@ export default function CreateOrderScreen() {
                 {item.name}
               </Text>
               <Text className="font-sans text-xs text-ink-500">
-                {formatCurrency(item.unitPrice)} / {item.uom}
+                {formatProductPrice(item.unitPrice, item)}
               </Text>
               {/* What this line comes to, so a typed quantity can be checked at a glance */}
               <Text className="mt-0.5 font-sans-semibold text-xs text-ink-700">{formatCurrency(Math.round(item.unitPrice * item.quantity * 100) / 100)}</Text>
@@ -382,7 +456,7 @@ export default function CreateOrderScreen() {
               </View>
 
               {method === "CASH" || payNowAmount === 0 ? (
-                <Button label={payNowAmount === 0 ? "Place Order Without Advance" : "Place Order"} icon={<Wallet2 size={16} color={colors.white} />} onPress={handleCashSubmit} loading={submitting} fullWidth size="lg" className="mt-4" />
+                <Button label={payNowAmount === 0 ? "Place Order Without Advance" : "Place Order"} icon={<Wallet2 size={16} color={colors.white} />} onPress={handleCashSubmit} loading={submitting} disabled={!!aggregateProblem} fullWidth size="lg" className="mt-4" />
               ) : method === "ONLINE" ? (
                 <View className="mt-4">
                   <View className="mb-3 flex-row items-center gap-2.5 rounded-xl bg-saffron-50 p-3.5">
@@ -391,7 +465,7 @@ export default function CreateOrderScreen() {
                       For emergencies — you pay on the store owner's behalf using your own card/UPI.
                     </Text>
                   </View>
-                  <Button label="Pay & Place Order" icon={<Landmark size={16} color={colors.white} />} onPress={handleOnlineSubmit} loading={submitting} fullWidth size="lg" />
+                  <Button label="Pay & Place Order" icon={<Landmark size={16} color={colors.white} />} onPress={handleOnlineSubmit} loading={submitting} disabled={!!aggregateProblem} fullWidth size="lg" />
                 </View>
               ) : (
                 <View className="mt-4">
@@ -401,20 +475,20 @@ export default function CreateOrderScreen() {
                       The store owner scans this to pay {formatCurrency(payNowAmount)} directly via their own UPI app.
                     </Text>
                   </View>
-                  <Button label="Generate QR Code" icon={<QrCodeIcon size={16} color={colors.white} />} onPress={handleGenerateQr} loading={submitting} fullWidth size="lg" />
+                  <Button label="Generate QR Code" icon={<QrCodeIcon size={16} color={colors.white} />} onPress={handleGenerateQr} loading={submitting} disabled={!!aggregateProblem} fullWidth size="lg" />
                 </View>
               )}
             </View>
           ) : null
         }
-      />
+      />}
 
       <ProductPickerModal
         consumerId={consumerId}
         visible={pickerOpen}
         onClose={() => setPickerOpen(false)}
         storeType={resolvedStoreType}
-        excludeIds={cart.map((i) => i.productId)}
+        cartQuantities={cartQuantities}
         onSelect={addToCart}
       />
 
@@ -460,59 +534,60 @@ function ProductPickerModal({
   onClose,
   consumerId,
   storeType,
-  excludeIds,
+  cartQuantities,
   onSelect,
 }: {
   visible: boolean;
   onClose: () => void;
   consumerId: string;
   storeType: StoreType;
-  excludeIds: string[];
+  cartQuantities: ReadonlyMap<string, number>;
   onSelect: (product: PublicProduct, quantity?: number) => void;
 }) {
   // Priced for this store, so a location price the admin set shows here and
   // matches what the server charges
-  const { data: products, isLoading, isError, error, refetch } = useCatalog(consumerId, { enabled: visible });
-  const [query, setQuery] = useState("");
-  const [detailProduct, setDetailProduct] = useState<PublicProduct | null>(null);
-
-  const filtered = useMemo(() => {
-    const list = (products ?? []).filter((p) => !excludeIds.includes(p._id));
-    const q = query.trim().toLowerCase();
-    if (!q) return list;
-    return list.filter((p) => p.name.toLowerCase().includes(q) || p.category.toLowerCase().includes(q));
-  }, [products, excludeIds, query]);
+  const { data: products, isFetching, isPaused, isError, error, refetch } = useCatalog(consumerId, { enabled: visible && !!consumerId });
+  const filters = useProductSearch(consumerId ? products : undefined);
+  const [detailId, setDetailId] = useState<string | null>(null);
+  const list = useRef<FlatList<PublicProduct>>(null);
+  const detailProduct = visible && !isFetching && !isPaused && !isError
+    ? products?.find(product => product._id === detailId) ?? null
+    : null;
 
   return (
     <Modal visible={visible} animationType="slide" presentationStyle="pageSheet" onRequestClose={onClose}>
       <SafeAreaView className="flex-1 bg-cream" edges={["top"]}>
         <View className="flex-row items-center justify-between px-5 pt-3">
           <Text className="font-display-bold text-xl text-ink">Add Products</Text>
-          <IconButton onPress={onClose} className="bg-white">
+          <IconButton onPress={onClose} accessibilityLabel="Close product picker" className="bg-white">
             <X size={18} color={colors.ink.DEFAULT} />
           </IconButton>
         </View>
 
-        <View className="px-5 pt-3">
-          <Input placeholder="Search products…" value={query} onChangeText={setQuery} leftIcon={<Search size={16} color={colors.ink[500]} />} />
-        </View>
+        <ProductSearchControls {...filters}
+          setSearch={value => { list.current?.scrollToOffset({ offset: 0, animated: false }); filters.setSearch(value); }}
+          setCategory={value => { list.current?.scrollToOffset({ offset: 0, animated: false }); filters.setCategory(value); }} />
 
-        {isLoading ? (
+        {isFetching ? (
           <LoadingState message="Loading products…" />
+        ) : isPaused ? (
+          <ErrorState message="Connect to the internet to check which products this store can order." onRetry={refetch} />
         ) : isError ? (
           <ErrorState message={getErrorMessage(error, "Couldn't load products.")} onRetry={refetch} />
         ) : (
           <FlatList
-            data={filtered}
+            ref={list}
+            data={filters.filtered}
             keyExtractor={(item) => item._id}
             contentContainerStyle={{ padding: 20, paddingTop: 4, gap: 10 }}
             // The search box above keeps its keyboard up while a product is tapped
             keyboardShouldPersistTaps="handled"
             initialNumToRender={10}
             windowSize={7}
-            ListEmptyComponent={<EmptyState icon={<PackageSearch size={22} color={colors.ink[500]} />} title="No products found" />}
+            ListEmptyComponent={<OrderProductEmptyState hasFilters={!!(filters.search.trim() || filters.category)} />}
             renderItem={({ item }) => (
-              <ProductPickerRow item={item} storeType={storeType} onSelect={() => onSelect(item)} onOpenDetail={() => setDetailProduct(item)} />
+              <ProductPickerRow item={item} storeType={storeType} cartQuantity={cartQuantities.get(item._id)}
+                onSelect={onSelect} onOpenDetail={setDetailId} />
             )}
           />
         )}
@@ -521,10 +596,11 @@ function ProductPickerModal({
       <ProductDetailModal
         visible={!!detailProduct}
         product={detailProduct}
+        cartQuantity={detailProduct ? cartQuantities.get(detailProduct._id) : undefined}
         storeType={storeType}
-        onClose={() => setDetailProduct(null)}
+        onClose={() => setDetailId(null)}
         onAdd={(product, quantity) => {
-          setDetailProduct(null);
+          setDetailId(null);
           onSelect(product, quantity);
         }}
       />
@@ -532,42 +608,49 @@ function ProductPickerModal({
   );
 }
 
-function ProductPickerRow({
+const ProductPickerRow = memo(function ProductPickerRow({
   item,
   storeType,
+  cartQuantity,
   onSelect,
   onOpenDetail,
 }: {
   item: PublicProduct;
   storeType: StoreType;
-  onSelect: () => void;
-  onOpenDetail: () => void;
+  cartQuantity?: number;
+  onSelect: (product: PublicProduct) => void;
+  onOpenDetail: (id: string) => void;
 }) {
   return (
-    <Pressable onPress={onOpenDetail} className="rounded-2xl border border-sand bg-white p-3 active:opacity-90">
+    <Pressable onPress={() => onOpenDetail(item._id)} className="rounded-2xl border border-sand bg-white p-3 active:opacity-90">
       <View className="flex-row items-center gap-3">
-        {item.images?.front?.url ? <Image source={{ uri: sizedImage(item.images.front.url, 48) }} className="h-12 w-12 rounded-lg" /> : <View className="h-12 w-12 rounded-lg bg-sand" />}
+        <ProductThumbnail images={item.images} name={item.name} size={48} />
         <View className="flex-1">
           <Text className="font-sans-bold text-sm text-ink" numberOfLines={1}>
             {item.name}
           </Text>
+          {item.title && item.title !== item.name && <Text className="font-sans text-xs text-ink-500" numberOfLines={1}>{item.title}</Text>}
           <Text className="font-sans text-xs text-ink-500">
-            {formatCurrency(resolveProductPrice(item, storeType))} / {item.uom} · Min {item.minOrderQty}
+            {formatProductPrice(resolveProductPrice(item, storeType), item)} · Min {formatQuantity(item.minOrderQty, item.uom)}
             {isLocationPrice(item, storeType) ? " · Location price" : ""}
           </Text>
         </View>
-        <Pressable
+        {cartQuantity !== undefined ? <Text className="rounded-lg bg-saffron-50 px-2 py-1 font-sans-bold text-xs text-saffron-700">
+          In cart · {cartQuantity}
+        </Text> : <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={`Add ${item.name}`}
           onPress={(e) => {
             e.stopPropagation();
-            onSelect();
+            onSelect(item);
           }}
           hitSlop={8}
           className="h-8 w-8 items-center justify-center rounded-full bg-saffron-50"
         >
           <Plus size={16} color={colors.saffron[600]} />
-        </Pressable>
+        </Pressable>}
       </View>
-      <Text className="mt-1.5 font-sans-medium text-[10px] text-saffron-700">Tap for details</Text>
+      <Text className="mt-1.5 font-sans-medium text-xs text-saffron-700">View product details for this store</Text>
     </Pressable>
   );
-}
+});
