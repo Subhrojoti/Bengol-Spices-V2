@@ -54,6 +54,7 @@ const REQUIRED = [
 const EMPTY = {
   name: "",
   title: "",
+  packSize: "",
   description: "",
   category: "",
   blockedStoreTypes: "[]",
@@ -267,6 +268,7 @@ export default function ProductCreation() {
 
   const handleSubmit = async (e) => {
     e.preventDefault();
+    const anotherSize = e.nativeEvent.submitter?.value === "another-size";
     setTouched(true);
 
     if (blockers) {
@@ -297,7 +299,11 @@ export default function ProductCreation() {
       await createProduct(data);
 
       toast.success(`${form.name} added to the catalog`);
-      reset();
+      if (anotherSize) {
+        setForm({ ...EMPTY, name: form.name, category: form.category, description: form.description, title: form.title });
+        setTouched(false);
+        window.scrollTo({ top: 0 });
+      } else reset();
     } catch (error) {
       /* The API returns useful messages such as "Product with this SKU
          already exists"; the old form replaced them with a generic string. */
@@ -334,6 +340,9 @@ export default function ProductCreation() {
                 />
               </Field>
 
+              <Field label="Pack size" hint="Use the same product name and category for each size, with its own SKU.">
+                <input value={form.packSize} onChange={set("packSize")} maxLength={40} placeholder="e.g. 250 g" className={inputClass(false)} />
+              </Field>
               <Field label="Title" required error={show("title")}>
                 <input aria-label="Title"
                   value={form.title}
@@ -731,6 +740,8 @@ export default function ProductCreation() {
                   {loading ? "Creating…" : "Create Product"}
                 </button>
 
+                {form.packSize.trim() && <button type="submit" value="another-size" disabled={loading}
+                  className="w-full rounded-xl border border-slate-200 p-2 font-semibold">Save and add another size</button>}
                 <button
                   type="button"
                   onClick={reset}

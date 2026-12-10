@@ -5,6 +5,8 @@ Reviewed: **25 October 2026 (Asia/Calcutta)**. Repository HEAD at review:
 
 ## Purpose and scope
 
+**Agent rates and coverage (10 December 2026, local).** Assign Location accepts an empty list to revoke a state. Agent catalogue prices follow active state assignments. Checkout checks configured coverage and territory rates again during reservation. Agents without any assignment records retain legacy checkout. Existing order reads and delivery use saved records.
+
 **Integration review (Task 17, local, 4 December 2026).** Payment preflight now checks store-type blocking. Main cash verification, delivery alerts/returns and order-linked office events apply saved order scope. Active partner collections and delivery actions check warehouse eligibility. The [regression and release report](deploy/releases/2026-12-04-integration-review.md) records test evidence, release gates, backup rehearsal and rollback. Named warehouse checkout remains intentionally gated. No production changes.
 
 **Office dashboard charts (Task 19, local).** Main Operations and warehouse
@@ -1631,3 +1633,9 @@ Next session: read PRODUCTION_ENHANCEMENTS.md before further feature changes or
 deployment. For each change, read its mapped code, preserve client contracts and
 working-tree edits, implement the requested behavior, verify it appropriately,
 then update these notes and affected endpoint/source references.
+
+### December 2026 client updates (local implementation)
+- Pack sizes are optional product labels. Each size uses its own existing SKU, stock, applicable prices and minimum. The mobile catalogue groups explicitly sized products with the same name and category. Order lines snapshot the chosen size in the name.
+- Product Sales reconciliation uses the selected placement population and live delivery balances. Receipts after the end date and unpaid pending-delivery value have separate fields. Period receipts on orders placed before the range are identified separately. Returns and ledger differences remain visible.
+- Mobile devices register through authenticated PUT /api/notifications/device. New Agent and DeliveryPartner inbox records schedule a durable Expo push attempt. Session expiry, revocation and account status are checked before sending. Existing inbox records are not backfilled. Public rate changes notify active approved agents; individual coverage rates notify the affected agent.
+- For Android, each EAS project needs its matching Firebase configuration (GOOGLE_SERVICES_JSON file variable or local google-services.json), FCM v1 credentials and a new native build. The API optionally accepts EXPO_ACCESS_TOKEN for Expo enhanced push security. Acceptance by Expo is not confirmation of device delivery.

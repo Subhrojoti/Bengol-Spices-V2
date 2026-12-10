@@ -131,7 +131,7 @@ const ProductCard = ({ product, onView, onEdit, onDelete }) => {
         <div className="flex items-start justify-between gap-2">
           <button onClick={onView} className="min-w-0 flex-1 text-left">
             <h3 className="truncate text-[15px] font-semibold text-slate-900">
-              {product.name}
+              {product.name}{product.packSize && ` · ${product.packSize}`}
             </h3>
             <p className="truncate text-[13px] text-slate-500">{product.title}</p>
           </button>
@@ -254,7 +254,7 @@ export default function AllProducts() {
       .filter((p) =>
         !term
           ? true
-          : [p.name, p.title, p.sku, p.category]
+          : [p.name, p.title, p.sku, p.packSize, p.category]
               .filter(Boolean)
               .some((f) => String(f).toLowerCase().includes(term)),
       );

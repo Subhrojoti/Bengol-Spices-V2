@@ -163,6 +163,7 @@ const EditProductDetails = ({ product, onClose, onSuccess }) => {
     () => ({
       name: product?.name || "",
       title: product?.title || "",
+      packSize: product?.packSize || "",
       /* The editor puts this straight onto the page as HTML, so it is
          cleaned first (utils/sanitizeHtml.js) */
       description: sanitizeHtml(product?.description || ""),
@@ -429,6 +430,9 @@ const EditProductDetails = ({ product, onClose, onSuccess }) => {
                 />
               </Field>
 
+              <Field label="Pack size" hint="Use the same product name and category for each size, with its own SKU.">
+                <input value={form.packSize} onChange={set("packSize")} maxLength={40} placeholder="e.g. 250 g" className={inputClass(false)} />
+              </Field>
               <Field label="Title" required error={show("title")}>
                 <input aria-label="Title"
                   value={form.title}

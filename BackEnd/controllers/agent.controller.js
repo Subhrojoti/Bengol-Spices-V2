@@ -1,3 +1,4 @@
+import { notifyAgentRates } from "../services/rateNotification.service.js";
 import Agent from "../models/Agent.js";
 import { sendAdminNotification } from "../utils/email.js";
 import cloudinary from "../config/cloudinary.js";
@@ -471,13 +472,12 @@ export const assignSalesLocation = async (req, res) => {
       typeof agentId !== "string" ||
       !agentId.trim() ||
       !Array.isArray(pincodes) ||
-      pincodes.length === 0 ||
       typeof state !== "string" ||
       !state.trim()
     ) {
       return res.status(400).json({
         success: false,
-        message: "agentId, state and at least one pincode are required",
+        message: "agentId, state and a list of pincodes are required",
       });
     }
 
@@ -539,8 +539,10 @@ export const assignSalesLocation = async (req, res) => {
         const affected = [...new Set([...ids, ...(old?.priceOverrides || []).map(row => String(row.productId))])];
         const known = await Product.find({ _id: { $in: affected } }).select("uom packetsPerChain packetToChainConvertedAt").session(session).lean();
         const byId = new Map(known.map(product => [String(product._id), product]));
-        if (ids.some(id => !byId.has(id))) throw Object.assign(new Error("One of the priced products no longer exists"), { status: 400 });
+        const previousIds = new Set((old?.priceOverrides || []).map(row => String(row.productId)));
+        if (ids.some(id => !byId.has(id) && !previousIds.has(id))) throw Object.assign(new Error("One of the priced products no longer exists"), { status: 400 });
         const stale = () => { throw Object.assign(new Error("A product unit or a territory price changed. Refresh location pricing before saving."), { status: 409 }); };
+        update.priceOverrides = update.priceOverrides.filter(row => byId.has(row.productId));
         const incomingIds = new Set(ids);
         for (const product of known) {
           if (!product.packetToChainConvertedAt) continue;
@@ -551,7 +553,14 @@ export const assignSalesLocation = async (req, res) => {
         // Serialize both insertion and removal of overrides with conversion.
         if (known.length) await Product.updateMany({ _id: { $in: known.map(product => product._id) } },
           { $inc: { catalogueWriteVersion: 1 } }, { session, timestamps: false });
-        return persist(session);
+        const saved = await persist(session);
+        const signature = rows => JSON.stringify((rows || []).map(row => [
+          String(row.productId), ...Object.values(TIER_FIELDS).map(field => row[field] ?? null),
+        ]).sort((x, y) => x[0].localeCompare(y[0])));
+        if (signature(old?.priceOverrides) !== signature(saved.priceOverrides)) {
+          await notifyAgentRates("Your assigned rates for " + cleanState + " have changed. Open your catalogue to review them.", session, cleanAgentId);
+        }
+        return saved;
       });
 
     return res.status(200).json({

@@ -127,6 +127,17 @@ test("Agent catalogue exposes only active products to an active authenticated Ag
     [String(product._id), template.images.front.url, 48, 12, 0]);
   assert.deepEqual(row.minimumOrderQuantities, { RETAILER: 2, WHOLESALER: 2, DISTRIBUTOR: 2, HORECA: 4 });
   assert.deepEqual(row.defaultOrderPrices, { RETAILER: 48, WHOLESALER: 60, DISTRIBUTOR: 60, HORECA: 60 });
+  const territory = { agentId: agent.agentId, state: "WEST BENGAL", pincodes: ["743503"] };
+  const staleId = new mongoose.Types.ObjectId();
+  await AgentSalesLocation.create({ ...territory, assignedByModel: "Admin", priceOverrides: [{ productId: staleId, retailerPrice: 99 }] });
+  const rates = [{ productId: String(staleId), retailerPrice: 99 }, { productId: String(product._id), retailerPrice: 35 }];
+  const assign = (changes) => call("/agent/store/assign-location", admin(), "POST", { ...territory, ...changes });
+  assert.equal((await assign({ priceOverrides: rates })).status, 200);
+  assert.equal((await call(path, session)).data.products[0].defaultOrderPrices.RETAILER, 35);
+  assert.equal((await assign({ pincodes: [] })).status, 200);
+  await assert.rejects(getLocationOverrides(agent.agentId, territory.state, "743503"), { status: 403 });
+  assert.equal((await assign({ pincodes: ["743504"] })).status, 200);
+  assert.equal((await getLocationOverrides(agent.agentId, territory.state, "743504")).get(String(product._id)).retailerPrice, 35);
   await Product.updateOne({ _id: product._id }, { $set: { status: "INACTIVE" } });
   assert.deepEqual((await call(path, session)).data, { success: true, products: [] });
   await Agent.updateOne({ _id: agent._id }, { $set: { accessStatus: "BLOCKED" } });
@@ -195,7 +206,7 @@ test("office preview follows Agent store eligibility and defaults, without reser
     }
     assert(!rows.some(p => ["INACTIVE", "EMPTY"].includes(p.sku)));
   }
-  await AgentSalesLocation.create({ agentId: a.agentId, state: "WEST BENGAL", assignedByModel: "Admin", priceOverrides: [{ productId: product._id, retailerPrice: 39 }] });
+  await AgentSalesLocation.create({ agentId: a.agentId, state: "WEST BENGAL", pincodes: ["700001"], assignedByModel: "Admin", priceOverrides: [{ productId: product._id, retailerPrice: 39 }] });
   const actualStore = await call("/agent/store/PREVIEW-RETAILER/products", token(a));
   assert.equal(actualStore.data.products.find(p => p._id === String(product._id)).effectivePrice, 39);
   assert.equal((await call(retail, admin())).data.products.find(p => p.sku === "PREVIEW").sellingPrice, 48);
@@ -816,6 +827,11 @@ test("packet conversion previews, preserves stock and price bases, and retains o
   body.products[0].unitPrice = 37.5;
   const placed = await call("/agent/orders", token(a), "POST", body);
   assert.equal(placed.status, 201, JSON.stringify(placed.data));
+  assert.equal((await Order.findOne({ orderId: placed.data.orderId })).totalAmount, 75);
+  await waitForStoreRelease(s.consumerId);
+  assert.equal((await call(assignments, admin(), "POST", { agentId: a.agentId, state: "WEST BENGAL", pincodes: [] })).status, 200);
+  assert.equal((await call("/agent/orders", token(a), "POST", body)).status, 403);
+  assert.equal((await call("/agent/store/" + s.consumerId + "/products", token(a))).status, 403);
   assert.equal((await Order.findOne({ orderId: placed.data.orderId })).totalAmount, 75);
   assert.equal((await Product.findById(p._id)).stock, 98);
   assert.deepEqual(await Order.findOne({ orderId: "CONVERT-OLD" }).lean(), previousOrder);
@@ -3956,4 +3972,50 @@ test("store directory filters are literal, and permanent unused-store deletion a
     assert.equal(storage.calls[0].publicId, "bengol_spices/agents/store");
     assert(await Store.exists({ consumerId: "S2" }));
   } finally { storage.restore(); }
+});
+
+test("placement-period reconciliation separates earlier dues, later payments and advances on undelivered orders", async () => {
+  const a = await person("RECON"), store = await shop("RECON-S", a);
+  const from = new Date("2026-10-10T00:00:00Z"), to = new Date("2026-10-20T00:00:00Z");
+  const earlier = new Date("2026-10-02T00:00:00Z");
+  await rawOrder("CURRENT", store, a, { createdAt: from, paidAmount: 50, dueAmount: 50 });
+  await rawOrder("IN-TRANSIT", store, a, { createdAt: from, status: "ASSIGNED", paidAmount: 10, dueAmount: 90 });
+  await rawOrder("EARLIER", store, a, { createdAt: earlier });
+  for (const [orderId, amount, createdAt, pending] of [
+    ["CURRENT", 20, from], ["CURRENT", 5, from, true], ["CURRENT", 25, to],
+    ["IN-TRANSIT", 10, from], ["EARLIER", 35, from],
+  ]) await Payment.collection.insertOne({ orderId, agentId: a.agentId, amount, createdAt, method: pending ? "CASH" : "RAZORPAY", ...(pending && { verification: { status: "PENDING" } }) });
+  const { totals } = await productSales({ from, to, agentId: a.agentId });
+  const r = totals.reconciliation;
+  assert.deepEqual([totals.orderValue, r.delivered, r.undelivered, r.collected, r.earlierDues, totals.collected], [200, 100, 100, 30, 35, 65]);
+  assert.deepEqual([r.pendingVerification, r.deliveredBalance, r.pendingBalance, r.laterCollected, r.adjustments], [5, 50, 90, 25, 0]);
+  assert.equal(r.pendingUnits[0].soldQuantity, 1);
+});
+
+test("phone rate alerts use the authenticated recipient and omit private rates from the lock screen", async () => {
+  const { notifyAgentRates } = await import("../services/rateNotification.service.js");
+  const { deliverMobilePush } = await import("../services/mobilePush.service.js");
+  const agent = await person("PUSH-A");
+  await person("PUSH-B");
+  const device = { token: "ExpoPushToken[abcdefghijk123]" };
+  const auth = jwt.sign({ role: "AGENT", id: String(agent._id), agentId: agent.agentId }, process.env.JWT_SECRET, { expiresIn: "1h" });
+  assert.equal((await call("/api/notifications/device", admin(), "PUT", device)).status, 403);
+  assert.equal((await call("/api/notifications/device", auth, "PUT", device)).status, 204);
+  await notifyAgentRates("Private pricing details", null, agent.agentId);
+  const notes = await Notification.find().select("+pushAt").lean();
+  assert.equal(notes.length, 1);
+  assert.ok(notes[0].pushAt);
+  let calls = 0;
+  const mock = async (_, request) => {
+    calls++;
+    const [message] = JSON.parse(request.body);
+    assert.equal(message.to, device.token);
+    assert.equal(message.title, "Catalogue rates updated");
+    assert.ok(!message.body.includes("Private"));
+    return { ok: true, json: async () => ({ data: [{ status: "ok" }] }) };
+  };
+  await deliverMobilePush(notes[0], mock);
+  await Agent.updateOne({ _id: agent._id }, { $inc: { sessionVersion: 1 } });
+  await deliverMobilePush(notes[0], mock);
+  assert.equal(calls, 1);
 });

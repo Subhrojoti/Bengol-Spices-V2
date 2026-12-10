@@ -12,6 +12,9 @@ import {
 import { protect } from "../middleware/auth.js";
 import { checkPermission } from "../middleware/permission.js";
 
+import { registerDevice } from "../services/mobilePush.service.js";
+router.put("/device", protect, registerDevice);
+
 router.get("/", protect, getMyNotifications);
 router.patch("/:id/read", protect, markAsRead);
 

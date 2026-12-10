@@ -2,6 +2,7 @@ import { createContext, useContext, useEffect, useMemo, useState, useCallback, t
 import { useQueryClient } from "@tanstack/react-query";
 import { authApi } from "@/api/auth.api";
 import { setUnauthorizedHandler } from "@/api/client";
+import { subscribeMobilePush } from "@/utils/mobilePush";
 import { tokenStorage } from "@/utils/tokenStorage";
 import { dutyAvailable, endDuty } from "@/utils/dutyTracking";
 
@@ -18,6 +19,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [isAuthenticated, setIsAuthenticated] = useState(false);
   const [isBootstrapping, setIsBootstrapping] = useState(true);
   const queryClient = useQueryClient();
+
+  useEffect(() => { if (isAuthenticated) return subscribeMobilePush(); }, [isAuthenticated]);
 
   const endSession = useCallback(async (token: string | null, notifyServer: boolean) => {
     if (!token) return;

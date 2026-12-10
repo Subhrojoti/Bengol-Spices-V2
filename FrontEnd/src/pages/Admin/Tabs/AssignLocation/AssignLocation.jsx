@@ -117,6 +117,7 @@ export default function AssignLocation() {
   /* Location prices for this territory: productId → tier values as typed.
      Blank means the product's default price applies. */
   const [catalog, setCatalog] = useState([]);
+  const [pricesEdited, setPricesEdited] = useState(false);
   const [prices, setPrices] = useState({});
   const [pricingOpen, setPricingOpen] = useState(false);
 
@@ -315,11 +316,13 @@ export default function AssignLocation() {
         horecaPrice: row.horecaPrice ?? "",
       };
     });
+    setPricesEdited(false);
     setPrices(seeded);
     setPricingOpen(Object.keys(seeded).length > 0);
   }, [existing]);
 
   const setPrice = (productId, field, value) => {
+    setPricesEdited(true);
     setPrices((prev) => ({
       ...prev,
       [productId]: { ...EMPTY_ROW, ...prev[productId], [field]: value },
@@ -385,7 +388,7 @@ export default function AssignLocation() {
   };
 
   const canSubmit =
-    Boolean(agent && state && pincodes.length) && !invalidPrice && !saving;
+    Boolean(agent && state && (pincodes.length || existing)) && !invalidPrice && !saving;
 
   const save = async () => {
     try {
@@ -396,7 +399,7 @@ export default function AssignLocation() {
         pincodes,
         state,
         city,
-        priceOverrides,
+        ...(pricesEdited && { priceOverrides }),
         previousLocationUpdatedAt: existing?.updatedAt ?? null,
       });
 
@@ -698,7 +701,7 @@ export default function AssignLocation() {
                     {Object.keys(prices).length > 0 && (
                       <button
                         type="button"
-                        onClick={() => setPrices({})}
+                        onClick={() => { setPricesEdited(true); setPrices({}); }}
                         className="text-[12.5px] font-semibold text-slate-500 transition hover:text-red-600">
                         Clear all
                       </button>
@@ -961,7 +964,7 @@ export default function AssignLocation() {
         title={existing ? "Replace this coverage?" : "Assign this coverage?"}
         description={
           existing
-            ? `The pincodes currently assigned to ${agent?.name} in ${state} will be replaced by the list below.`
+            ? `The pincodes currently assigned to ${agent?.name} in ${state} will be replaced. Removing a pincode prevents new orders and store registrations there.`
             : `${agent?.name} will be able to register stores in these pincodes.`
         }
         detail={

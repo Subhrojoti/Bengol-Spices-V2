@@ -1,3 +1,4 @@
+import { getLocationOverrides } from "../utils/pricing.js";
 import mongoose from "mongoose";
 import Order from "../models/Order.js";
 import Payment from "../models/Payment.js";
@@ -11,11 +12,18 @@ import { needsVerification, pendingVerification } from "../utils/paymentVerifica
 import { assertAggregateMinimum, requiredOrderPackets } from "./aggregateOrderMinimum.service.js";
 import { normalizeUnit } from "../utils/uom.js";
 
-export const createInitialOrderRecords = ({ fields, stockLines, storeType, paymentMethod, gateway = {} }) => mongoose.connection.transaction(async session => {
+export const createInitialOrderRecords = ({ fields, territory, stockLines, storeType, paymentMethod, gateway = {} }) => mongoose.connection.transaction(async session => {
   if (warehouseManagementEnabled()) {
     // An in-flight Main checkout must not commit after that Agent moves.
     const agent = await Agent.updateOne({ agentId: fields.agentId, warehouseId: null }, { $inc: { managementVersion: 1 } }, { session, timestamps: false });
     if (!agent.matchedCount) throw Object.assign(warehouseError(409, "Your warehouse assignment changed. Contact the office before starting a new order."), { expose: true });
+  }
+  if (territory) {
+    const current = await getLocationOverrides(fields.agentId, territory.address?.state, territory.address?.pincode ?? "", session);
+    for (const line of stockLines) {
+      const id = String(line.productId);
+      if (JSON.stringify(current.get(id)) !== JSON.stringify(territory.prices.get(id))) throw Object.assign(new Error("Your assigned rates changed. Refresh the order and review the prices."), { status: 409, expose: true });
+    }
   }
   const quantities = new Map();
   const minimumPackets = await requiredOrderPackets(storeType, session);

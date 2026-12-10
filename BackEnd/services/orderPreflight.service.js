@@ -23,7 +23,7 @@ export const preflightInitialPayment = async ({ agentId, payload, amount }) => {
       chain: (previous?.chain ?? true) && typeof item.uom === "string" && item.uom.trim().toLowerCase() === "chain",
       whole: (previous?.whole ?? true) && Number.isSafeInteger(Number(item.quantity)) });
   }
-  const [products, overrides] = await Promise.all([Product.find({ _id: { $in: [...lines.keys()] }, status: "ACTIVE" }).lean(), getLocationOverrides(agentId, store.address?.state)]);
+  const [products, overrides] = await Promise.all([Product.find({ _id: { $in: [...lines.keys()] }, status: "ACTIVE" }).lean(), getLocationOverrides(agentId, store.address?.state, store.address?.pincode ?? "")]);
   if (products.length !== lines.size) refuse("A product is no longer available. Refresh the cart.");
   let total = 0;
   for (const product of products) {

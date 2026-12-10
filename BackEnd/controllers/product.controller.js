@@ -1,4 +1,7 @@
+import { notifyAgentRates } from "../services/rateNotification.service.js";
 import mongoose from "mongoose";
+import AgentSalesLocation from "../models/AgentSalesLocation.js";
+import { coverageForState, normalizeSalesState } from "../utils/salesLocation.js";
 import Product from "../models/Product.js";
 import WarehouseStock from "../models/WarehouseStock.js";
 import Order from "../models/Order.js";
@@ -23,7 +26,7 @@ import { hasStockForMinimum, readAvailableProducts } from "../services/storeCata
    request, so they receive everything exactly as before; a caller with no
    login gets the range and the listed prices, without the trade tiers. */
 const PUBLIC_FIELDS =
-  "name title description category uom packetsPerChain pricingUnit price discountPrice images gstPercentage minOrderQty";
+  "name title packSize description category uom packetsPerChain pricingUnit price discountPrice images gstPercentage minOrderQty";
 const TRADE_FIELDS = "retailerPrice wholesalerPrice distributorPrice horecaPrice";
 
 function previewPricing(product, storeType) {
@@ -45,7 +48,7 @@ export const getCataloguePreview = async (req, res) => {
     return res.status(400).json({ success: false, message: "Select a valid store type." });
   }
   try {
-    const details = "name title sku category images.front.url uom packetsPerChain pricingUnit";
+    const details = "name title packSize sku category images.front.url uom packetsPerChain pricingUnit";
     const fields = `${details} price discountPrice`;
     const sort = { name: 1, _id: 1 };
     const products = storeType
@@ -56,7 +59,7 @@ export const getCataloguePreview = async (req, res) => {
     const rows = [];
     for (const product of products) {
       const row = {
-        _id: product._id, name: product.name, title: product.title, sku: product.sku,
+        _id: product._id, name: product.name, title: product.title, sku: product.sku, packSize: product.packSize,
         category: product.category?.trim() || "", imageUrl: product.images?.front?.url,
         uom: product.uom, packetsPerChain: product.packetsPerChain, pricingUnit: product.pricingUnit,
       };
@@ -91,11 +94,24 @@ export const getAgentCatalogue = async (req, res) => {
     const products = await Product.find({ status: "ACTIVE" })
       .select(`${PUBLIC_FIELDS} ${TRADE_FIELDS} sku stock blockedStoreTypes ${Object.values(CATEGORY_MINIMUM_FIELDS).join(" ")}`)
       .sort({ name: 1, _id: 1 }).lean();
-    return res.json({ success: true, products: products.map(product => ({
-      ...product, blockedStoreTypes: product.blockedStoreTypes || [],
-      defaultOrderPrices: Object.fromEntries(STORE_TYPES.map(type => [type, effectivePrice(product, type).price])),
-      minimumOrderQuantities: Object.fromEntries(Object.keys(CATEGORY_MINIMUM_FIELDS).map(type => [type, effectiveMinimum(product, type)])),
-    })) });
+    const locations = await AgentSalesLocation.find({ agentId: req.user.agentId }).select("state pincodes priceOverrides").sort({ state: 1, _id: 1 }).lean();
+    const territories = new Map();
+    for (const state of new Set(locations.map(row => normalizeSalesState(row.state)))) {
+      const matches = coverageForState(locations, state);
+      if (!matches.some(row => row.pincodes?.length)) continue;
+      territories.set(state, new Map((matches[0].priceOverrides || []).map(entry => [String(entry.productId), entry])));
+    }
+    const rows = products.map(product => {
+      const pricesFor = override => Object.fromEntries(STORE_TYPES.map(type => [type, effectivePrice(product, type, override).price]));
+      const territoryPrices = Array.from(territories, ([state, overrides]) => ({ state, prices: pricesFor(overrides.get(String(product._id))) }));
+      return {
+        ...product, blockedStoreTypes: product.blockedStoreTypes || [],
+        defaultOrderPrices: territoryPrices[0]?.prices ?? pricesFor(),
+        territoryPrices,
+        minimumOrderQuantities: Object.fromEntries(Object.keys(CATEGORY_MINIMUM_FIELDS).map(type => [type, effectiveMinimum(product, type)])),
+      };
+    });
+    return res.json({ success: true, products: rows });
   } catch {
     return res.status(500).json({ success: false, message: "Could not load the product catalogue" });
   }
@@ -139,6 +155,7 @@ const destroyImage = async (publicId) => {
 const EDITABLE_FIELDS = [
   "name",
   "title",
+  "packSize",
   "description",
   "brand",
   "sku",
@@ -210,6 +227,7 @@ export const createProduct = async (req, res) => {
       ...categoryMinimums(req),
       name,
       title,
+      packSize: req.body.packSize,
       // Only the formatting the editor offers is kept (utils/sanitizeHtml.js)
       description: sanitizeDescription(description),
       category: await readProductCategory(category),
@@ -445,7 +463,9 @@ export const updateProduct = async (req, res) => {
       }
 
       Object.assign(product, chainFields, categoryMinimums(req, product), productRestrictions(req));
+      const ratesChanged = CHAIN_PRICE_FIELDS.some(key => product.isModified(key));
       await product.save({ session });
+      if (ratesChanged) await notifyAgentRates(product.name + ": prices have changed. Open your catalogue for the current rates.", session);
       if (!session) imagesCommitted = true;
 
       if (stockAdjustment) {
@@ -464,7 +484,7 @@ export const updateProduct = async (req, res) => {
       }
 
     };
-    if (req.body.packetsPerChain !== undefined || (req.body.uom !== undefined && process.env.WAREHOUSE_INVENTORY_ENABLED === "true")) {
+    if (CHAIN_PRICE_FIELDS.some(key => req.body[key] !== undefined) || req.body.packetsPerChain !== undefined || (req.body.uom !== undefined && process.env.WAREHOUSE_INVENTORY_ENABLED === "true")) {
       await mongoose.connection.transaction(persist);
     } else {
       await persist();

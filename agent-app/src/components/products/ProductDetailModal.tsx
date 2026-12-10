@@ -97,7 +97,7 @@ export function ProductDetailModal({ visible, product, storeType, cartQuantity, 
 
           <View className="px-5 pt-4">
             <View className="flex-row items-start justify-between gap-2">
-              <Text className="flex-1 font-display-bold text-xl text-ink">{product.name}</Text>
+              <Text className="flex-1 font-display-bold text-xl text-ink">{product.name}{product.packSize ? " - " + product.packSize : ""}</Text>
               <View className="flex-row items-center gap-1.5 rounded-full bg-cardamom-100 px-3 py-1">
                 <View className="h-1.5 w-1.5 rounded-full bg-cardamom-600" />
                 <Text className="font-sans-bold text-xs text-cardamom-700">In Stock</Text>

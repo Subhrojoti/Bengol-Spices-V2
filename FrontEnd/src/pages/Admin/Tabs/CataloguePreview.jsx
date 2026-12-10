@@ -43,7 +43,7 @@ function PreviewCard({ product }) {
       <EntityAvatar src={imageThumbnail(product.imageUrl, 192, "limit")} fallbackSrc={product.imageUrl}
         name={product.name} fallback={<ImageOff size={20} />} className="h-20 w-20 rounded-xl" imgClassName="bg-white object-contain p-1" />
       <div className="min-w-0 break-words">
-        <h2 className="font-semibold text-slate-900">{product.name}</h2>
+        <h2 className="font-semibold text-slate-900">{product.name}{product.packSize && ` · ${product.packSize}`}</h2>
         {product.title && product.title !== product.name && <p className="text-sm text-slate-600">{product.title}</p>}
         <p className="mt-1 text-xs text-slate-500">{product.category || "Uncategorized"} · {product.sku}</p>
         {uom === "chain" && packetsPerChain > 0 && <p className="mt-1 text-xs text-slate-600">{packetsPerChain} packets per chain</p>}
@@ -88,7 +88,7 @@ export default function CataloguePreview() {
   const filtered = useMemo(() => {
     const term = keyOf(search);
     return (products || []).filter(product => (!category || keyOf(product.category) === category)
-      && (!term || [product.name, product.title, product.sku, product.category].some(value => keyOf(value).includes(term))));
+      && (!term || [product.name, product.title, product.sku, product.packSize, product.category].some(value => keyOf(value).includes(term))));
   }, [products, category, search]);
   const [pager, top] = usePagination(filtered, { resetKey: JSON.stringify([category, search]), panelScroll: true });
   return <section className="space-y-4 p-4 text-slate-800 sm:p-6">

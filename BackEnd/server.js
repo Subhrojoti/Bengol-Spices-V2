@@ -12,6 +12,7 @@ import deliveryRoutes from "./routes/deliveryPartner.routes.js";
 import productRoutes from "./routes/product.routes.js";
 import returnRoutes from "./routes/return.routes.js";
 import targetRoutes from "./routes/target.routes.js";
+import { startPushWorker } from "./services/mobilePush.service.js";
 import notificationRoutes from "./routes/notification.routes.js";
 import faqRoutes from "./routes/faq.routes.js";
 import invoiceRoutes from "./routes/invoice.routes.js";
@@ -211,6 +212,7 @@ app.use((err, req, res, next) => {
 const PORT = process.env.PORT || 5000;
 
 const server = app.listen(PORT, () => {
+  startPushWorker();
   console.log(`Server running on port ${PORT}`);
   // Check this line in the server logs after deploying
   console.log(`Email links (password reset) open: ${frontendBaseUrl()}`);

@@ -1,4 +1,5 @@
-import { useRef } from "react";
+import { groupPacks, PackSizeGroup, type PackGroup } from "@/components/products/PackSizeGroup";
+import { useMemo, useRef, useState } from "react";
 import { FlatList, Text, View } from "react-native";
 import { useIsFocused } from "expo-router";
 import { useQuery } from "@tanstack/react-query";
@@ -13,7 +14,7 @@ import { usePullToRefresh } from "@/hooks/usePullToRefresh";
 import { PackageSearch } from "lucide-react-native";
 import { ProductSearchControls } from "@/components/products/ProductSearchControls";
 import { useProductSearch } from "@/hooks/useProductSearch";
-import type { PublicProduct } from "@/types/api";
+
 
 export default function CatalogueScreen() {
   const focused = useIsFocused();
@@ -24,13 +25,15 @@ export default function CatalogueScreen() {
   });
   const { pulling, onPull } = usePullToRefresh(refetch);
   const filters = useProductSearch(data);
-  const list = useRef<FlatList<PublicProduct>>(null);
+  const list = useRef<FlatList<PackGroup>>(null);
+  const groups = useMemo(() => groupPacks(filters.filtered), [filters.filtered]);
+  const [expanded, setExpanded] = useState<string | null>(null);
   const message = isPaused ? "Check your internet connection and try again." : getErrorMessage(error);
 
   return <SafeAreaView className="flex-1 bg-cream" edges={["top"]}>
     <AppHeader title="Product catalogue" showBack />
     <View className="px-5">
-      <Text className="font-sans text-xs leading-5 text-ink-500">Default prices and minimum quantities for each store type. Location-specific prices may apply when ordering for a store. GST is included.</Text>
+      <Text className="font-sans text-xs leading-5 text-ink-500">Your assigned rates and minimum quantities by store type. Default prices apply where no rate is assigned. GST is included.</Text>
     </View>
     <ProductSearchControls {...filters}
       setSearch={value => { list.current?.scrollToOffset({ offset: 0, animated: false }); filters.setSearch(value); }}
@@ -47,8 +50,8 @@ export default function CatalogueScreen() {
         </View>}
         <FlatList
           ref={list}
-          data={filters.filtered}
-          keyExtractor={product => product._id}
+          data={groups}
+          keyExtractor={group => group.key}
           initialNumToRender={3}
           maxToRenderPerBatch={3}
           windowSize={5}
@@ -56,7 +59,7 @@ export default function CatalogueScreen() {
           refreshing={pulling}
           onRefresh={onPull}
           keyboardShouldPersistTaps="handled"
-          renderItem={({ item }) => <CatalogueCard product={item} />}
+          renderItem={({ item }) => <PackSizeGroup group={item} expanded={expanded === item.key} toggle={() => setExpanded(expanded === item.key ? null : item.key)}>{product => <CatalogueCard product={product} />}</PackSizeGroup>}
           ListEmptyComponent={<EmptyState
             icon={<PackageSearch size={24} />}
             title={data.length ? "No matching products" : "No products available"}

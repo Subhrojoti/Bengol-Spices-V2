@@ -10,6 +10,9 @@ export const normalizeSalesState = (value) => {
 
 export const normalizePincode = (value) => String(value ?? "").trim();
 
-export const coverageForState = (locations, state) => locations.filter(
-  (location) => normalizeSalesState(location.state) === normalizeSalesState(state),
-);
+export const coverageForState = (locations, state) => {
+  const normalized = normalizeSalesState(state);
+  const matches = locations.filter(row => normalizeSalesState(row.state) === normalized);
+  const canonical = matches.find(row => row.state === normalized);
+  return canonical ? [canonical] : matches;
+};

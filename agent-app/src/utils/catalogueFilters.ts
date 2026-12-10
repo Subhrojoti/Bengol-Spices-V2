@@ -1,6 +1,7 @@
 export type CatalogueProduct = {
   name: string;
   title?: string;
+  packSize?: string;
   sku?: string;
   category?: string;
   packetsPerChain?: number;
@@ -25,7 +26,7 @@ export function indexCatalogue<T extends CatalogueProduct>(products: T[]) {
   return products.map(product => ({
     product,
     category: categoryKey(product.category),
-    terms: [product.name, product.title, product.sku, product.category,
+    terms: [product.name, product.title, product.packSize, product.sku, product.category,
       product.packetsPerChain ? `${product.packetsPerChain} packets per chain` : undefined].map(searchKey),
   }));
 }

@@ -32,7 +32,7 @@ export const getOrderEditDetails = handle(async (req, res) => {
   const store = order && await findManagedStore(order.consumerId, req.user.agentId).lean();
   if (!store) refuse("Order not found or store no longer assigned to you", 404);
   await editable(order);
-  const overrides = await getLocationOverrides(req.user.agentId, store.address?.state);
+  const overrides = await getLocationOverrides(req.user.agentId, store.address?.state, store.address?.pincode ?? "");
   const reserved = new Map();
   for (const line of order.products) {
     if (line.productId) reserved.set(String(line.productId), (reserved.get(String(line.productId)) || 0) + line.quantity);
@@ -44,7 +44,7 @@ export const getOrderEditDetails = handle(async (req, res) => {
   const restrictedProducts = candidates.filter(product => blockedForStore(product, store.storeType))
     .map(product => ({ productId: String(product._id), name: product.name }));
   const products = candidates.filter(product => !blockedForStore(product, store.storeType)).map(product => ({
-    productId: String(product._id), name: product.name, title: product.title, sku: product.sku, category: product.category, uom: product.uom,
+    productId: String(product._id), name: product.packSize ? product.name + " - " + product.packSize : product.name, packSize: product.packSize, title: product.title, sku: product.sku, category: product.category, uom: product.uom,
     packetsPerChain: product.packetsPerChain, pricingUnit: product.pricingUnit,
     unitPrice: effectivePrice(product, store.storeType, overrides.get(String(product._id))).price,
     minOrderQty: effectiveMinimum(product, store.storeType), availableStock: product.stock + (reserved.get(String(product._id)) || 0),
@@ -76,7 +76,6 @@ export const editPlacedOrder = handle(async (req, res) => {
   const order = await Order.findOne({ orderId: req.params.orderId }).lean();
   const store = order && await findManagedStore(order.consumerId, req.user.agentId).lean();
   if (!store) refuse("Order not found or store no longer assigned to you", 404);
-  const overrides = await getLocationOverrides(req.user.agentId, store.address?.state);
   await OrderModification.init();
   const result = await mongoose.connection.transaction(async session => {
     const previous = await OrderModification.findOne({ agentId: req.user.agentId, clientRequestId }).session(session).lean();
@@ -84,6 +83,7 @@ export const editPlacedOrder = handle(async (req, res) => {
       if (previous.requestHash !== hash) refuse("This request identifier was already used for a different edit.");
       return { revision: previous.revision, replayed: true };
     }
+    const overrides = await getLocationOverrides(req.user.agentId, store.address?.state, store.address?.pincode ?? "", session);
     const current = await Order.findOne({ orderId: order.orderId }).session(session);
     await editable(current, session);
     if (current.revision !== expectedRevision) refuse("The order changed. Refresh and review it before editing again.");
@@ -106,7 +106,7 @@ export const editPlacedOrder = handle(async (req, res) => {
       if (quantity < minimum) refuse(`${product.name}: minimum order is ${minimum} ${product.uom}.`, 400);
       const { price } = effectivePrice(product, store.storeType, overrides.get(id));
       if (price === null || !Number.isFinite(price)) refuse(`${product.name} has no available price. Ask the office.`);
-      revised.push({ productId: product._id, sku: product.sku, packetsPerChain: product.packetsPerChain, name: product.name, quantity, unitPrice: price, uom: product.uom, totalPrice: round(price * quantity), gstPercentage: product.gstPercentage || 0, image: product.images?.front?.url });
+      revised.push({ productId: product._id, sku: product.sku, packetsPerChain: product.packetsPerChain, name: product.packSize ? product.name + " · " + product.packSize : product.name, quantity, unitPrice: price, uom: product.uom, totalPrice: round(price * quantity), gstPercentage: product.gstPercentage || 0, image: product.images?.front?.url });
     }
     assertAggregateMinimum(await requiredOrderPackets(store.storeType, session), revised);
     const total = round(revised.reduce((sum, line) => sum + line.totalPrice, 0));

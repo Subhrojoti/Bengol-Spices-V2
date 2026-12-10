@@ -112,6 +112,7 @@ export interface Store {
 // ---------- Products ----------
 
 export interface PublicProduct {
+  packSize?: string;
   _id: string;
   name: string;
   title?: string;
@@ -123,6 +124,7 @@ export interface PublicProduct {
   pricingUnit?: "chain" | "packet";
   minOrderQty: number;
   minimumOrderQuantities?: Partial<Record<StoreType, number>>;
+  territoryPrices?: { state: string; prices: Partial<Record<StoreType, number | null>> }[];
   defaultOrderPrices?: Partial<Record<StoreType, number | null>>;
   blockedStoreTypes?: StoreType[];
   stock?: number;

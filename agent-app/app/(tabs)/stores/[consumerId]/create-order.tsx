@@ -1,3 +1,4 @@
+import { groupPacks, PackSizeGroup, type PackGroup } from "@/components/products/PackSizeGroup";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { isAxiosError } from "axios";
 import { useQueryClient } from "@tanstack/react-query";
@@ -136,7 +137,7 @@ function CreateOrderScreen({ consumerId, storeName, storeType }: { consumerId: s
         ...prev,
         {
           productId: product._id,
-          name: product.name,
+          name: product.packSize ? product.name + " · " + product.packSize : product.name,
           uom: product.uom,
           packetsPerChain: product.packetsPerChain,
           pricingUnit: product.pricingUnit,
@@ -548,8 +549,10 @@ function ProductPickerModal({
   // matches what the server charges
   const { data: products, isFetching, isPaused, isError, error, refetch } = useCatalog(consumerId, { enabled: visible && !!consumerId });
   const filters = useProductSearch(consumerId ? products : undefined);
+  const [expandedPack, setExpandedPack] = useState<string | null>(null);
+  const groups = useMemo(() => groupPacks(filters.filtered, cartQuantities), [filters.filtered, cartQuantities]);
   const [detailId, setDetailId] = useState<string | null>(null);
-  const list = useRef<FlatList<PublicProduct>>(null);
+  const list = useRef<FlatList<PackGroup>>(null);
   const detailProduct = visible && !isFetching && !isPaused && !isError
     ? products?.find(product => product._id === detailId) ?? null
     : null;
@@ -577,18 +580,17 @@ function ProductPickerModal({
         ) : (
           <FlatList
             ref={list}
-            data={filters.filtered}
-            keyExtractor={(item) => item._id}
+            data={groups}
+            keyExtractor={(group) => group.key}
             contentContainerStyle={{ padding: 20, paddingTop: 4, gap: 10 }}
             // The search box above keeps its keyboard up while a product is tapped
             keyboardShouldPersistTaps="handled"
             initialNumToRender={10}
             windowSize={7}
             ListEmptyComponent={<OrderProductEmptyState hasFilters={!!(filters.search.trim() || filters.category)} />}
-            renderItem={({ item }) => (
-              <ProductPickerRow item={item} storeType={storeType} cartQuantity={cartQuantities.get(item._id)}
-                onSelect={onSelect} onOpenDetail={setDetailId} />
-            )}
+            renderItem={({ item: group }) => <PackSizeGroup group={group} expanded={expandedPack === group.key} toggle={() => setExpandedPack(expandedPack === group.key ? null : group.key)}>
+              {item => <ProductPickerRow item={item} storeType={storeType} onSelect={onSelect} onOpenDetail={setDetailId} />}
+            </PackSizeGroup>}
           />
         )}
       </SafeAreaView>
@@ -627,7 +629,7 @@ const ProductPickerRow = memo(function ProductPickerRow({
         <ProductThumbnail images={item.images} name={item.name} size={48} />
         <View className="flex-1">
           <Text className="font-sans-bold text-sm text-ink" numberOfLines={1}>
-            {item.name}
+            {item.name}{item.packSize ? " - " + item.packSize : ""}
           </Text>
           {item.title && item.title !== item.name && <Text className="font-sans text-xs text-ink-500" numberOfLines={1}>{item.title}</Text>}
           <Text className="font-sans text-xs text-ink-500">
@@ -639,7 +641,7 @@ const ProductPickerRow = memo(function ProductPickerRow({
           In cart · {cartQuantity}
         </Text> : <Pressable
           accessibilityRole="button"
-          accessibilityLabel={`Add ${item.name}`}
+          accessibilityLabel={`Add ${item.name} ${item.packSize || ""}`}
           onPress={(e) => {
             e.stopPropagation();
             onSelect(item);

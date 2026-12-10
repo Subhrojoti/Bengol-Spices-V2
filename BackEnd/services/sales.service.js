@@ -503,7 +503,7 @@ export const productSales = async ({
         totals: [...oneProduct, { $group: { _id: null, ...sums } }, counted],
       },
     },
-  ]), salesQuantityReport({ population, goneBack: new Set(goneBack), period: dateIn(groupBy), wanted, withAgents })]);
+  ]), salesQuantityReport({ population, returnedFractions, goneBack: new Set(goneBack), period: dateIn(groupBy), wanted, withAgents })]);
 
   /* ── payments collected in the period ────────────────────────── */
 
@@ -570,6 +570,7 @@ export const productSales = async ({
   const collectedByPeriod = new Map();
   const collectedByAgent = new Map();
   let collectedTotal = 0; // every product
+  let earlierDues = 0;
   let collectedWanted = 0; // the chosen product only
   // The part of each that was on orders placed in the month it was collected
   let targetTotal = 0;
@@ -588,6 +589,8 @@ export const productSales = async ({
     // Counts toward a sales target only when it is that month's own order
     const own = placedIn.get(orderId) === month;
 
+    const earlier = byOrderId.get(orderId)?.createdAt < from;
+    if (earlier && !wanted) earlierDues += eligible;
     collectedTotal += eligible;
     if (own) targetTotal += eligible;
 
@@ -608,6 +611,7 @@ export const productSales = async ({
 
       if (wanted && key !== wanted) continue;
 
+      if (earlier && wanted) earlierDues += share;
       collectedWanted += share;
       collectedByPeriod.set(period, (collectedByPeriod.get(period) || 0) + share);
       collectedByAgent.set(who, (collectedByAgent.get(who) || 0) + share);
@@ -839,6 +843,13 @@ export const productSales = async ({
 
   return {
     totals: {
+      reconciliation: (() => {
+        const values = Object.fromEntries(Object.entries(quantities.money).map(([key, value]) => [key, round2(value)]));
+        const periodTotal = round2(wanted ? collectedWanted : collectedTotal);
+        return { ...values, earlierDues: round2(earlierDues), otherReceipts: round2(periodTotal - values.collected - earlierDues),
+          adjustments: round2(totalRow.orderValue - values.collected - values.pendingVerification - values.deliveredBalance - values.pendingBalance - values.laterCollected - values.laterPending),
+          pendingUnits: quantityBreakdown(quantities.pendingUnits) };
+      })(),
       orderValue: round2(totalRow.orderValue),
       quantity: totalRow.quantity || 0,
       quantitiesByUnit: quantityBreakdown(quantities.totals),

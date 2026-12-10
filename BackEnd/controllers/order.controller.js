@@ -404,7 +404,7 @@ export const placeOrder = async (req, res) => {
     // Location prices the admin set for this agent's territory, if any
     const locationPrices = await getLocationOverrides(
       agentId,
-      store.address?.state,
+      store.address?.state, store.address?.pincode ?? "",
     );
 
     /* =============================
@@ -467,10 +467,14 @@ export const placeOrder = async (req, res) => {
       if (item.productId) {
         productDoc = byProductId.get(String(item.productId).toLowerCase());
       } else {
-        productDoc = await Product.findOne({
+        const matches = await Product.find({
           name: item.name,
           status: "ACTIVE",
-        });
+        }).limit(2);
+        if (matches.length > 1) {
+          return res.status(409).json({ success: false, message: "This product has multiple sizes. Select the pack size from the catalogue." });
+        }
+        productDoc = matches[0];
       }
 
       /* 🔒 FIX: a line that matched no product used to be accepted anyway,
@@ -504,7 +508,7 @@ export const placeOrder = async (req, res) => {
         item.productId = productDoc._id;
         item.sku = productDoc.sku;
         item.packetsPerChain = productDoc.packetsPerChain;
-        item.name = productDoc.name;
+        item.name = productDoc.packSize ? productDoc.name + " · " + productDoc.packSize : productDoc.name;
         /* The unit the product is sold by now, not whatever the app had
            when it last loaded the catalogue: a product the office has just
            changed from "gm" to "packet" is recorded as packets straight
@@ -702,7 +706,7 @@ export const placeOrder = async (req, res) => {
 
     for (let attempt = 0; attempt < 5 && !order && !placedByTwin; attempt++) {
       try {
-        const records = await createInitialOrderRecords({ fields: orderFields, stockLines, storeType, paymentMethod, gateway: {
+        const records = await createInitialOrderRecords({ fields: orderFields, territory: { address: store.address, prices: locationPrices }, stockLines, storeType, paymentMethod, gateway: {
           ...(razorpay_order_id && { razorpayOrderId: razorpay_order_id }),
           ...(razorpay_payment_id && { razorpayPaymentId: razorpay_payment_id }),
           ...(razorpay_signature && { razorpaySignature: razorpay_signature }),

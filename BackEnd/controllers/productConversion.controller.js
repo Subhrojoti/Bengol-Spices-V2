@@ -1,3 +1,4 @@
+import { notifyAgentRates } from "../services/rateNotification.service.js";
 import mongoose from "mongoose";
 import Product from "../models/Product.js";
 import WarehouseStock from "../models/WarehouseStock.js";
@@ -138,6 +139,7 @@ export const convertPacketToChain = handle(async (id, factor, mode, req) => {
       uom: after.uom, stock: after.stock, pricingUnit: mode, packetsPerChain: factor, packetToChainConvertedAt: new Date(),
     });
     await product.save({ session });
+    await notifyAgentRates(product.name + ": pack pricing has changed. Review the new chain rate in your catalogue.", session);
     for (const row of preview.locationPrices) {
       await AgentSalesLocation.updateOne({ _id: row.id, "priceOverrides.productId": product._id },
         { $set: Object.fromEntries(Object.entries(row.after).map(([field, amount]) => [`priceOverrides.$.${field}`, amount])) }, { session });

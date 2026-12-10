@@ -441,6 +441,7 @@ export default function ProductSales({ warehouseId, warehouseName }) {
 
   const ordered = useMemo(() => products.filter((p) => p.quantity > 0), [products]);
   // Nothing ordered and nothing collected in the period
+  const reconciliation = data?.totals?.reconciliation;
   const hasDelivered = p => p.quantitiesByUnit?.some(unit => unit.deliveredQuantity > 0);
   const idle = products.filter((p) => p.quantity === 0 && p.collected === 0 && !hasDelivered(p)).length;
   const best = ordered[0] || null;
@@ -625,17 +626,8 @@ export default function ProductSales({ warehouseId, warehouseName }) {
         <p className="mt-3 flex items-start gap-2 text-[12.5px] leading-relaxed text-slate-500">
           <Info size={13} className="mt-0.5 shrink-0 text-slate-400" />
           <span>
-            {agentId ? `${agentName}'s business` : warehouseName || "Main operations"}
-            {productName ? `, ${productName} only` : ""}, {periodLabel(from)} to{" "}
-            {periodLabel(to)}. <strong className="font-semibold text-slate-600">Order value</strong>{" "}
-            and sold quantity use orders placed in this period. Delivered and returned quantities follow those same placement dates, even if the goods moved later. Gross delivered excludes goods taken back at handover. Returned shows completed post-delivery returns.{" "}
-            <strong className="font-semibold text-slate-600">Collected</strong> is the
-            money received in this period, on whichever order, shared across
-            that order&apos;s products by value. Agents&apos; sales targets count only
-            the part of it collected on orders placed in the same month.{" "}
-            <strong className="font-semibold text-slate-600">Outstanding</strong>{" "}
-            is what is still owed today on this period&apos;s orders. Existing return rules still apply to sales and payments. Cash is collected only once
-            it has been verified.
+            {warehouseName && <strong>{warehouseName} · </strong>}
+            Order value = verified collections on these orders + awaiting verification + delivered outstanding + unpaid pending delivery + later receipts + returns or other differences. Delivery and balances show current status for orders placed in the selected period. Earlier dues are shown separately.
           </span>
         </p>
       </Card>
@@ -660,15 +652,15 @@ export default function ProductSales({ warehouseId, warehouseName }) {
             <Stat
               label="Order value"
               value={inr(data.totals.orderValue)}
-              hint={`${n(data.totals.orders).toLocaleString("en-IN")} order${data.totals.orders === 1 ? "" : "s"} placed`}
+              hint={reconciliation ? `${inr(reconciliation.delivered)} delivered · ${inr(reconciliation.undelivered)} pending delivery` : `${n(data.totals.orders).toLocaleString("en-IN")} order${data.totals.orders === 1 ? "" : "s"} placed`}
               icon={<Package size={17} />}
               tint="#f0edfd"
               ink="#5b4bc4"
             />
             <Stat
               label="Collected sales"
-              value={inr(data.totals.collected)}
-              hint={
+              value={inr(reconciliation?.collected ?? data.totals.collected)}
+              hint={reconciliation ? `+${inr(reconciliation.earlierDues)} earlier dues${reconciliation.otherReceipts ? ` + ${inr(reconciliation.otherReceipts)} other receipts` : ""} · Total collected: ${inr(data.totals.collected)} · ${inr(reconciliation.pendingVerification)} awaiting verification on these orders` :
                 [
                   // How it divides, when some of it was earlier months' dues
                   n(data.totals.earlierDues) > 0
@@ -687,8 +679,8 @@ export default function ProductSales({ warehouseId, warehouseName }) {
             />
             <Stat
               label="Outstanding"
-              value={inr(data.totals.outstanding)}
-              hint="still owed on this period's orders"
+              value={inr(reconciliation?.deliveredBalance ?? data.totals.outstanding)}
+              hint={reconciliation ? `Delivered orders · After period: ${inr(reconciliation.laterCollected)} verified, ${inr(reconciliation.laterPending)} awaiting verification` : "still owed on this period's orders"}
               icon={<Hourglass size={17} />}
               tint="#fdf3e0"
               ink="#a06c00"
@@ -791,6 +783,11 @@ export default function ProductSales({ warehouseId, warehouseName }) {
               {salesQuantityLabels(data.totals, metric, true).map(value => <div key={value} className="mt-0.5 break-words text-sm font-semibold tabular-nums text-slate-900">{value}</div>)}
             </div>)}
           </Card>
+
+          {reconciliation && <Card className="p-4 text-sm">
+            Pending delivery · {salesQuantityLabels({ quantitiesByUnit: reconciliation.pendingUnits }, "soldQuantity", true).join(" + ")} ({inr(reconciliation.undelivered)}) · {inr(reconciliation.pendingBalance)} unpaid
+            {reconciliation.adjustments !== 0 && <p>Returns, adjustments or unmatched ledger amounts · {inr(reconciliation.adjustments)}</p>}
+          </Card>}
 
           {/* ===== PRODUCTS ===== */}
           <Card className="overflow-hidden">

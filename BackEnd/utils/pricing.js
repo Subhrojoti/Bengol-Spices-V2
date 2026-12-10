@@ -28,17 +28,23 @@ const isPrice = (value) => typeof value === "number" && value > 0;
  * The location prices that apply to one agent's stores in one state, as a
  * map keyed by product id. Empty when nothing has been set.
  */
-export const getLocationOverrides = async (agentId, state) => {
-  if (!agentId || !state) return new Map();
+export const getLocationOverrides = async (agentId, state, pincode, session = null) => {
+  if (!agentId) return new Map();
 
   const assignments = await AgentSalesLocation.find({ agentId })
-    .select("state priceOverrides")
+    .select("state pincodes priceOverrides").session(session)
     .sort({ _id: 1 })
     .lean();
   const matches = coverageForState(assignments, state);
   // Prefer the canonical assignment when older spelling variants coexist.
   const assignment = matches.find((row) => row.state === normalizeSalesState(state)) || matches[0];
 
+  if (pincode !== undefined && assignments.length) {
+    const covered = matches.find(row => row.pincodes?.includes(String(pincode).trim()));
+    if (!covered) throw Object.assign(new Error("This store's pincode is outside your assigned coverage."), { status: 403, expose: true, preflight: true });
+    if (session) await AgentSalesLocation.updateMany({ _id: { $in: [...new Set([covered._id, assignment._id])] } },
+      { $inc: { coverageUseVersion: 1 } }, { session, timestamps: false });
+  }
   const map = new Map();
   for (const entry of assignment?.priceOverrides || []) {
     map.set(String(entry.productId), entry);

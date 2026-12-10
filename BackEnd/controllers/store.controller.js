@@ -37,7 +37,7 @@ export const getMySalesCoverage = async (req, res) => {
 };
 // The same fields the public catalogue exposes
 const CATALOGUE_FIELDS =
-  "name title sku description category uom packetsPerChain pricingUnit price discountPrice retailerPrice wholesalerPrice distributorPrice horecaPrice images gstPercentage";
+  "name title packSize sku description category uom packetsPerChain pricingUnit price discountPrice retailerPrice wholesalerPrice distributorPrice horecaPrice images gstPercentage";
 
 /**
  * THE CATALOGUE AS ONE STORE SEES IT (Agent, own store only)
@@ -54,7 +54,7 @@ export const getStoreCatalog = async (req, res) => {
     const { consumerId } = req.params;
 
     const store = await findManagedStore(consumerId, req.user.agentId)
-      .select("consumerId storeName storeType address.state")
+      .select("consumerId storeName storeType address.state address.pincode")
       .lean();
 
     if (!store) {
@@ -66,7 +66,7 @@ export const getStoreCatalog = async (req, res) => {
 
     const [products, overrides] = await Promise.all([
       readAvailableProducts(store.storeType, CATALOGUE_FIELDS, { createdAt: -1 }),
-      getLocationOverrides(req.user.agentId, store.address?.state),
+      getLocationOverrides(req.user.agentId, store.address?.state, store.address?.pincode ?? ""),
     ]);
 
     // Existing clients need no update: unavailable products never enter their
@@ -112,6 +112,7 @@ export const getStoreCatalog = async (req, res) => {
       products: priced,
     });
   } catch (error) {
+    if (error.expose) return res.status(error.status).json({ success: false, message: error.message });
     console.error("GET STORE CATALOG ERROR:", error);
     return res.status(500).json({
       success: false,

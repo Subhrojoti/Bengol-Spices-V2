@@ -12,6 +12,7 @@ const productSchema = new mongoose.Schema(
       trim: true,
     },
 
+    packSize: { type: String, trim: true, maxlength: 40 },
     title: {
       type: String,
       required: true,
