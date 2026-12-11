@@ -549,7 +549,6 @@ function ProductPickerModal({
   // matches what the server charges
   const { data: products, isFetching, isPaused, isError, error, refetch } = useCatalog(consumerId, { enabled: visible && !!consumerId });
   const filters = useProductSearch(consumerId ? products : undefined);
-  const [expandedPack, setExpandedPack] = useState<string | null>(null);
   const groups = useMemo(() => groupPacks(filters.filtered, cartQuantities), [filters.filtered, cartQuantities]);
   const [detailId, setDetailId] = useState<string | null>(null);
   const list = useRef<FlatList<PackGroup>>(null);
@@ -588,7 +587,7 @@ function ProductPickerModal({
             initialNumToRender={10}
             windowSize={7}
             ListEmptyComponent={<OrderProductEmptyState hasFilters={!!(filters.search.trim() || filters.category)} />}
-            renderItem={({ item: group }) => <PackSizeGroup group={group} expanded={expandedPack === group.key} toggle={() => setExpandedPack(expandedPack === group.key ? null : group.key)}>
+            renderItem={({ item: group }) => <PackSizeGroup group={group}>
               {item => <ProductPickerRow item={item} storeType={storeType} onSelect={onSelect} onOpenDetail={setDetailId} />}
             </PackSizeGroup>}
           />

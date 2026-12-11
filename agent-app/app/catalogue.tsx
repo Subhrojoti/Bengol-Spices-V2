@@ -1,5 +1,5 @@
 import { groupPacks, PackSizeGroup, type PackGroup } from "@/components/products/PackSizeGroup";
-import { useMemo, useRef, useState } from "react";
+import { useMemo, useRef } from "react";
 import { FlatList, Text, View } from "react-native";
 import { useIsFocused } from "expo-router";
 import { useQuery } from "@tanstack/react-query";
@@ -27,7 +27,6 @@ export default function CatalogueScreen() {
   const filters = useProductSearch(data);
   const list = useRef<FlatList<PackGroup>>(null);
   const groups = useMemo(() => groupPacks(filters.filtered), [filters.filtered]);
-  const [expanded, setExpanded] = useState<string | null>(null);
   const message = isPaused ? "Check your internet connection and try again." : getErrorMessage(error);
 
   return <SafeAreaView className="flex-1 bg-cream" edges={["top"]}>
@@ -59,7 +58,7 @@ export default function CatalogueScreen() {
           refreshing={pulling}
           onRefresh={onPull}
           keyboardShouldPersistTaps="handled"
-          renderItem={({ item }) => <PackSizeGroup group={item} expanded={expanded === item.key} toggle={() => setExpanded(expanded === item.key ? null : item.key)}>{product => <CatalogueCard product={product} />}</PackSizeGroup>}
+          renderItem={({ item }) => <PackSizeGroup group={item}>{product => <CatalogueCard product={product} />}</PackSizeGroup>}
           ListEmptyComponent={<EmptyState
             icon={<PackageSearch size={24} />}
             title={data.length ? "No matching products" : "No products available"}
