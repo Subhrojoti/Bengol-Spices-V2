@@ -1022,8 +1022,9 @@ export const getProductSales = async (params, options, warehouseId) => {
 /* Cash verification: the cash agents record, approved or rejected by the
    office before it counts toward their sales.
    params: { status: PENDING|APPROVED|REJECTED|ALL, from, to, agentId } */
-export const getCashPayments = async (params, options) => {
-  const response = await get("/admin/cash-payments", { ...options, params });
+const cashPaymentsPath = workspaceId => workspaceId ? `/api/warehouses/${encodeURIComponent(workspaceId)}/cash-payments` : "/admin/cash-payments";
+export const getCashPayments = async (params, options, workspaceId) => {
+  const response = await get(cashPaymentsPath(workspaceId), { ...options, params });
   return response.data;
 };
 export const getStoreDues = async (params, options) => (await get("/admin/store-dues", { ...options, params })).data;
@@ -1031,25 +1032,25 @@ export const getStoreDueOrders = async (consumerId, params, options) => (await g
 export const getOfficeOrderPayments = async (orderId, params, options) => (await get(`/admin/store-dues/orders/${encodeURIComponent(orderId)}/payments`, { ...options, params })).data;
 export const recordOfficeCollection = async (orderId, input) => (await axiosInstance.post(`/admin/store-dues/orders/${encodeURIComponent(orderId)}/payments`, input, { timeout: 60000 })).data;
 
-export const approveCashPayment = async (paymentId, note) => {
+export const approveCashPayment = async (paymentId, note, workspaceId) => {
   const response = await axiosInstance.post(
-    `/admin/cash-payments/${paymentId}/approve`,
+    `${cashPaymentsPath(workspaceId)}/${paymentId}/approve`,
     { note },
   );
   return response.data;
 };
 
-export const approveCashPayments = async (paymentIds, note) => {
-  const response = await axiosInstance.post("/admin/cash-payments/approve", {
+export const approveCashPayments = async (paymentIds, note, workspaceId) => {
+  const response = await axiosInstance.post(`${cashPaymentsPath(workspaceId)}/approve`, {
     paymentIds,
     note,
   });
   return response.data;
 };
 
-export const rejectCashPayment = async (paymentId, reason) => {
+export const rejectCashPayment = async (paymentId, reason, workspaceId) => {
   const response = await axiosInstance.post(
-    `/admin/cash-payments/${paymentId}/reject`,
+    `${cashPaymentsPath(workspaceId)}/${paymentId}/reject`,
     { reason },
   );
   return response.data;

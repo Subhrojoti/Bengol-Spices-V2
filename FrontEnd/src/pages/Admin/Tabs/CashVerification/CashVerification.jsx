@@ -170,7 +170,7 @@ const whoDecided = (row) =>
 
 /* ------------------------------------------------------------------ */
 
-export default function CashVerification() {
+export default function CashVerification({ workspaceId, agentsOnly = false }) {
   const beginRequest = useLatestRequest();
   const [loadedQuery, setLoadedQuery] = useState(null);
   const [rows, setRows] = useState([]);
@@ -207,7 +207,7 @@ export default function CashVerification() {
           ...(collectorRole !== "ALL" ? { collectorRole } : {}),
           ...(from ? { from } : {}),
           ...(to ? { to } : {}),
-        }, { signal: request.signal });
+        }, { signal: request.signal }, workspaceId);
         if (!request.current()) return;
         setRows(res?.data || []);
         setLoadedQuery(`${status}|${from}|${to}|${collectorRole}`);
@@ -227,7 +227,7 @@ export default function CashVerification() {
         if (request.current()) setRefreshing(false);
       }
     },
-    [status, from, to, collectorRole, beginRequest],
+    [status, from, to, collectorRole, beginRequest, workspaceId],
   );
   const staleRows = loadedQuery !== `${status}|${from}|${to}|${collectorRole}`;
 
@@ -314,12 +314,13 @@ export default function CashVerification() {
 
       const res =
         kind === "approve"
-          ? await approveCashPayment(row.id, text.trim())
+          ? await approveCashPayment(row.id, text.trim(), workspaceId)
           : kind === "reject"
-            ? await rejectCashPayment(row.id, text.trim())
+            ? await rejectCashPayment(row.id, text.trim(), workspaceId)
             : await approveCashPayments(
                 chosen.map((r) => r.id),
                 text.trim(),
+                workspaceId,
               );
 
       if (kind === "bulk" && res?.skipped?.length) toast.warning(res.message);
@@ -335,9 +336,13 @@ export default function CashVerification() {
     }
   };
 
+  const collectors = agentsOnly ? [["ALL", "Agent cash"]] : [
+    ["ALL", "All collectors"], ["AGENT", "Agents"], ["DELIVERY_PARTNER", "Delivery partners"],
+    ...(!workspaceId ? [["DUES", "Store dues"]] : []),
+  ];
   const collectorTabs = (
       <div role="tablist" aria-label="Payment collectors" className="inline-flex max-w-full flex-wrap gap-1 rounded-xl bg-slate-200/60 p-1">
-        {[["ALL", "All collectors"], ["AGENT", "Agents"], ["DELIVERY_PARTNER", "Delivery partners"], ["DUES", "Store dues"]].map(([role, label]) => <button key={role} role="tab" aria-selected={collectorRole === role} disabled={busy} onClick={() => { setCollectorRole(role); setSelected(new Set()); setAgentId(""); setRecord({ open: false, row: null }); }} className={`rounded-lg px-4 py-2 text-sm font-medium disabled:opacity-50 ${collectorRole === role ? "bg-white text-slate-900 shadow-sm" : "text-slate-600 hover:text-slate-900"}`}>{label}</button>)}
+        {collectors.map(([role, label]) => <button key={role} role="tab" aria-selected={collectorRole === role} disabled={busy} onClick={() => { setCollectorRole(role); setSelected(new Set()); setAgentId(""); setRecord({ open: false, row: null }); }} className={`rounded-lg px-4 py-2 text-sm font-medium disabled:opacity-50 ${collectorRole === role ? "bg-white text-slate-900 shadow-sm" : "text-slate-600 hover:text-slate-900"}`}>{label}</button>)}
       </div>
 
   );

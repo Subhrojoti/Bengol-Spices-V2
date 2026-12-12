@@ -2,6 +2,7 @@ import mongoose from "mongoose";
 import Invoice from "../models/Invoice.js";
 import { dayRange, isDateKey } from "../utils/salesTarget.js";
 import { orderDateFilter } from "../utils/orderReportDates.js";
+import { isTeam } from "./teamScope.service.js";
 
 const bad = message => { throw Object.assign(new Error(message), { status: 400 }); };
 const text = (query, key, max = 100) => {
@@ -29,6 +30,7 @@ export const billsPipeline = (query, warehouseId = null) => {
   pipeline.push({ $lookup: { from: "orders", localField: "orderId", foreignField: "orderId", as: "order", pipeline: [{ $match: orderMatch }] } },
     { $unwind: { path: "$order", preserveNullAndEmptyArrays: !warehouseId && !agentId && !consumerId && basis === "INVOICE" } },
     { $match: { "order.warehouseId": warehouseId } },
+    ...(isTeam(warehouseId) ? [{ $match: { "order.status": { $nin: ["PLACED", "CANCELLED"] } } }] : []),
     // Never expose a pre-confirmation draft as an issued bill, including an
     // inconsistent legacy import carrying the new explicit draft marker.
     { $match: { $or: [{ "order.invoicePolicy": { $ne: "ON_CONFIRMATION" } }, { "order.statusHistory.status": "CONFIRMED" }] } },

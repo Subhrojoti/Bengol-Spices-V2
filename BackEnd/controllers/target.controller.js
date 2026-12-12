@@ -627,6 +627,7 @@ export const getTodayTarget = async (req, res) => {
       isActive: true,
       startDate: { $lte: now },
       endDate: { $gte: now },
+      teamWorkspaceId: { $in: [null, req.user.warehouseId ?? null] },
       ...appliesToAgent(req.user.agentId),
     }).lean();
 

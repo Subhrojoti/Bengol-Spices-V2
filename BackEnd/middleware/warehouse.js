@@ -3,6 +3,7 @@ import {
   warehouseManagementEnabled,
   warehousePermission,
 } from "../services/warehouseAccess.service.js";
+import { isTeam } from "../services/teamScope.service.js";
 
 export function requireWarehouseManagement(req, res, next) {
   if (warehouseManagementEnabled()) return next();
@@ -41,7 +42,7 @@ export const requireWarehousePermission =
   };
 
 export function requireMainOrderPlacementDuringWarehouseSetup(req, res, next) {
-  if (!req.user.warehouseId) return next();
+  if (!req.user.warehouseId || isTeam(req.user.warehouseId)) return next();
   return res
     .status(409)
     .json({

@@ -54,6 +54,7 @@ const purgePlan = async (consumerId, session = null) => {
   ] }, session);
   const agentId = store.registeredBy;
   const blockers = [];
+  if (orders.some(order => order.warehouseId?.startsWith("TM-"))) blockers.push("This store has team orders. Keep the records to preserve team reporting.");
   if (!agentId || managerOf(store) !== agentId || [...orders, ...payments, ...returns, ...gateways].some((row) => row.agentId && row.agentId !== agentId)) blockers.push("Transferred or shared-agent history needs review before deleting this store.");
   if (orders.some((order) => (order.consumerId && order.consumerId !== consumerId) || (order.store && String(order.store) !== String(store._id))) || [...payments, ...returns].some((row) => (row.consumerId && row.consumerId !== consumerId) || !orderIds.includes(row.orderId))) blockers.push("Some records reference another store or an unavailable order. Review those links before cleanup.");
   if (payments.some((p) => p.collectedBy?.id && p.collectedBy.id !== agentId) || notifications.some(({ meta = {} }) => (meta.consumerId && meta.consumerId !== consumerId) || (meta.orderId && !orderIds.includes(meta.orderId)) || (meta.returnId && !returns.some((r) => r.returnId === meta.returnId)) || (meta.paymentId && !payments.some((p) => String(p._id) === String(meta.paymentId))))) blockers.push("Some linked records are shared with another store or collector. Review them separately before cleanup.");

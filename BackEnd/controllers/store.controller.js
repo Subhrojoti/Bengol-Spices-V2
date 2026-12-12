@@ -65,7 +65,7 @@ export const getStoreCatalog = async (req, res) => {
     }
 
     const [products, overrides] = await Promise.all([
-      readAvailableProducts(store.storeType, CATALOGUE_FIELDS, { createdAt: -1 }),
+      readAvailableProducts(store.storeType, CATALOGUE_FIELDS, { createdAt: -1 }, req.user.warehouseId),
       getLocationOverrides(req.user.agentId, store.address?.state, store.address?.pincode ?? ""),
     ]);
 
@@ -309,6 +309,7 @@ export const createStore = async (req, res) => {
     uploadedImageId = null;
 
     await updateTargetProgress({
+      workspaceId: req.user.warehouseId ?? null,
       agentId: req.user.agentId,
       type: "STORE_CREATION",
       value: 1,

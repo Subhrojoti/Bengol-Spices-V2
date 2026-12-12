@@ -52,7 +52,7 @@ export const downloadBills = async (req, res) => {
     const warehouseId = req.warehouseScope?.warehouseId;
     const stages = billsPipeline(req.query, warehouseId);
     // An orphan invoice has no order from which to verify warehouse scope.
-    cursor = Invoice.aggregate([...stages, { $match: { "order._id": { $exists: true } } }, { $sort: { invoiceDate: -1, _id: -1 } }])
+    cursor = Invoice.aggregate([...stages, { $match: { "order._id": { $exists: true }, "order.status": { $ne: "CANCELLED" } } }, { $sort: { invoiceDate: -1, _id: -1 } }])
       .allowDiskUse(true).option({ timeoutMS: preparationTime }).cursor({ batchSize: 10 });
     let row = await cursor.next();
     checkPreparation();

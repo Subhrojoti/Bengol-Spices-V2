@@ -118,3 +118,35 @@ test("warehouse-only report permission exposes Product Sales within the selected
   expect(network.requests.some(request => request.path === `${path}/${a.warehouseId}/product-sales`)).toBe(true);
   expect(network.requests.some(request => request.path.startsWith("/admin/analytics") || request.path.startsWith("/targets/admin/"))).toBe(false);
 });
+
+test("Team Leader navigation stays inside the team and hides cash without permission", async ({ context, page }) => {
+  const team = { warehouseId: "TM-0000000000000001", name: "East team", status: "ACTIVE", revision: 0 };
+  const prefix = "/api/warehouses/" + team.warehouseId;
+  await installFixtures(context, { role: "EMPLOYEE", overrides: {
+    "/employee/profile": route => route.fulfill({ json: { teamWorkspaceId: team.warehouseId, employee: { ...employees[0], status: "ACTIVE", permissions: {} } } }),
+    "/api/warehouses/teams": route => route.fulfill({ json: { admin: false, warehouses: [team] } }),
+    [prefix]: route => route.fulfill({ json: { team: true, warehouse: team, admin: false, permissions: { canVerifyPayments: false, canAssignDelivery: true } } }),
+    [prefix + "/orders"]: route => route.fulfill({ json: { orders: [{ orderId: "EAST-ORDER", storeName: "Synthetic team store", status: "CONFIRMED", totalAmount: 10, dueAmount: 10 }], pages: 1 } }),
+    [prefix + "/delivery-partners"]: route => route.fulfill({ json: { partners: [{ _id: "east-driver", name: "East delivery partner" }] } }),
+    [prefix + "/orders/EAST-ORDER/assign"]: async route => {
+      expect(route.request().postDataJSON()).toEqual({ partnerId: "east-driver" });
+      await route.fulfill({ json: { success: true } });
+    },
+    [prefix + "/rates"]: route => route.fulfill({ json: { agents: [], products: [], rates: [], total: 0 } }),
+  } });
+  await page.goto("/employee/teams/" + team.warehouseId + "/orders");
+  const navigation = page.getByRole("navigation", { name: "Team sections" });
+  await expect(page.getByText(/EAST-ORDER/)).toBeVisible();
+  await expect(navigation.getByRole("link", { name: "Cash Verification" })).toHaveCount(0);
+  await expect(navigation.getByRole("link", { name: "Members" })).toHaveCount(0);
+  await page.getByRole("button", { name: "Assign delivery" }).click();
+  await page.getByRole("combobox", { name: "Delivery partner", exact: true }).selectOption("east-driver");
+  const assigned = page.waitForResponse(response => response.url().endsWith("/orders/EAST-ORDER/assign") && response.status() === 200);
+  await page.getByRole("button", { name: "Confirm assignment" }).click();
+  await assigned;
+  await navigation.getByRole("link", { name: "Rates" }).click();
+  await expect(page).toHaveURL("/employee/teams/" + team.warehouseId + "/rates");
+  await expect(page.getByLabel("Rates for")).toBeVisible();
+  await page.getByRole("link", { name: "All teams" }).click();
+  await expect(page.getByRole("link", { name: "East team" })).toBeVisible();
+});

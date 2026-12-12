@@ -2,6 +2,7 @@ import jwt from "jsonwebtoken";
 import Agent from "../models/Agent.js";
 import Employee from "../models/Employee.js";
 import DeliveryPartner from "../models/DeliveryPartner.js";
+import Warehouse from "../models/Warehouse.js";
 import { agentSessionMatches } from "../utils/agentAccess.js";
 import { authenticateAdminCookie } from "../utils/adminSession.js";
 import { sessionDigest } from "../utils/sessionRevocation.js";
@@ -79,7 +80,9 @@ export const authenticatedUser = async (token) => {
     reject("Your password was changed. Please log in again.");
   }
   if (decoded.role === "EMPLOYEE") {
-    user.permissions = record.permissions || {};
+    const team = await Warehouse.findOne({ teamLeader: decoded.id }).select("warehouseId").lean();
+    user.teamWorkspaceId = team?.warehouseId;
+    user.permissions = team ? {} : record.permissions || {};
     user.name = record.name;
   }
   if (decoded.role === "AGENT" || decoded.role === "DELIVERY_PARTNER") user.warehouseId = record.warehouseId ?? null;

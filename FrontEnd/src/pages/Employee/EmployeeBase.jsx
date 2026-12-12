@@ -30,6 +30,7 @@ const EmployeeBase = () => {
   const [loading, setLoading] = useState(true);
   const [profile, setProfile] = useState(null);
   const [hasWarehouses, setHasWarehouses] = useState(false);
+  const [teamWorkspaceId, setTeamWorkspaceId] = useState("");
   // The employee's own record could not be read (no connection, a server error)
   const [failed, setFailed] = useState(false);
 
@@ -44,6 +45,7 @@ const EmployeeBase = () => {
 
       const permissions = res?.employee?.permissions || {};
       setHasWarehouses(res?.hasWarehouses === true);
+      setTeamWorkspaceId(res?.teamWorkspaceId || "");
       localStorage.setItem("permissions", JSON.stringify(permissions));
 
       if (res?.employee) setProfile(res.employee);
@@ -58,6 +60,10 @@ const EmployeeBase = () => {
   }, []);
 
   useEffect(() => {
+    if (teamWorkspaceId && !/^\/employee\/(teams|profile)(?:\/|$)/.test(pathname)) {
+      navigate(`/employee/teams/${teamWorkspaceId}/dashboard`, { replace: true });
+      return;
+    }
     loadProfile();
   }, [loadProfile]);
 
@@ -65,7 +71,7 @@ const EmployeeBase = () => {
     if (hasWarehouses && !Object.values(profile?.permissions || {}).some(value => value === true) && /^\/employee(?:\/dashboard)?\/?$/.test(pathname)) {
       navigate("/employee/warehouses", { replace: true });
     }
-  }, [hasWarehouses, navigate, pathname, profile]);
+  }, [hasWarehouses, navigate, pathname, profile, teamWorkspaceId]);
 
   const handleLogout = useCallback(() => {
     const token = localStorage.getItem("employeeToken");
@@ -85,7 +91,8 @@ const EmployeeBase = () => {
   /* Only advertise tabs this employee can actually open — the sidebar used
      to list every tab and walk them into an "Access Restricted" wall. */
   const visibleItems = employeeRoutes.filter(
-    (route) => route.path !== "profile" && (!route.warehouseMembership || hasWarehouses) && (!route.mainOnly || !hasWarehouses) && canAccessRoute(route),
+    (route) => route.path !== "profile" && (teamWorkspaceId ? route.teamOnly :
+      !route.teamOnly && (!route.warehouseMembership || hasWarehouses) && (!route.mainOnly || !hasWarehouses) && canAccessRoute(route)),
   ).map(item => item.navigationPath ? { ...item, path: item.navigationPath } : item);
 
   if (loading) {

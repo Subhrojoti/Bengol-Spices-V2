@@ -2,6 +2,8 @@ import crypto from "node:crypto";
 import mongoose from "mongoose";
 import Order from "../models/Order.js";
 import Product from "../models/Product.js";
+import Agent from "../models/Agent.js";
+import WarehouseStock from "../models/WarehouseStock.js";
 import { blockedForStore } from "../utils/productAvailability.js";
 import Payment from "../models/Payment.js";
 import Invoice from "../models/Invoice.js";
@@ -11,6 +13,8 @@ import { effectiveMinimum } from "../utils/orderMinimums.js";
 import { effectivePrice, getLocationOverrides } from "../utils/pricing.js";
 import { publish } from "../services/liveEvents.js";
 import { assertAggregateMinimum, requiredOrderPackets } from "../services/aggregateOrderMinimum.service.js";
+import { guardTeam, isTeam, teamStock } from "../services/teamScope.service.js";
+import { warehouseFilter } from "../services/warehouseAccess.service.js";
 
 const round = value => Math.round(value * 100) / 100;
 const refuse = (message, status = 409) => { throw Object.assign(new Error(message), { status }); };
@@ -37,10 +41,10 @@ export const getOrderEditDetails = handle(async (req, res) => {
   for (const line of order.products) {
     if (line.productId) reserved.set(String(line.productId), (reserved.get(String(line.productId)) || 0) + line.quantity);
   }
-  const candidates = await Product.find({ $or: [
+  const candidates = await teamStock(order.warehouseId, await Product.find({ $or: [
     { status: "ACTIVE", blockedStoreTypes: { $ne: store.storeType } },
     { _id: { $in: [...reserved.keys()] }, blockedStoreTypes: store.storeType },
-  ] }).sort({ name: 1 }).lean();
+  ] }).sort({ name: 1 }).lean());
   const restrictedProducts = candidates.filter(product => blockedForStore(product, store.storeType))
     .map(product => ({ productId: String(product._id), name: product.name }));
   const products = candidates.filter(product => !blockedForStore(product, store.storeType)).map(product => ({
@@ -85,6 +89,13 @@ export const editPlacedOrder = handle(async (req, res) => {
     }
     const overrides = await getLocationOverrides(req.user.agentId, store.address?.state, store.address?.pincode ?? "", session);
     const current = await Order.findOne({ orderId: order.orderId }).session(session);
+    if ((current?.warehouseId ?? null) !== (req.user.warehouseId ?? null)) refuse("This order belongs to your earlier workspace. Ask the office to manage it.");
+    if (isTeam(current?.warehouseId)) {
+      const member = await Agent.updateOne({ agentId: req.user.agentId, warehouseId: current.warehouseId },
+        { $inc: { managementVersion: 1 } }, { session, timestamps: false });
+      if (!member.matchedCount) refuse("Your team assignment changed. Refresh the app.");
+    }
+    await guardTeam(current.warehouseId, null, session);
     await editable(current, session);
     if (current.revision !== expectedRevision) refuse("The order changed. Refresh and review it before editing again.");
     const review = pricingReview(current, store);
@@ -115,8 +126,16 @@ export const editPlacedOrder = handle(async (req, res) => {
     for (const id of [...new Set([...old.keys(), ...quantities.keys()])].sort()) {
       const delta = (quantities.get(id) || 0) - (old.get(id) || 0);
       if (!delta) continue;
-      const changed = await Product.updateOne({ _id: id, ...(delta > 0 && { status: "ACTIVE", blockedStoreTypes: { $ne: store.storeType }, stock: { $gte: delta } }) }, { $inc: { stock: -delta } }, { session });
+      const team = isTeam(current.warehouseId);
+      const changed = await Product.updateOne({ _id: id, ...(delta > 0 && { status: "ACTIVE", blockedStoreTypes: { $ne: store.storeType },
+        ...(!team && { stock: { $gte: delta } }) }) },
+      { $inc: team ? { warehouseStockActivityVersion: 1 } : { stock: -delta } }, { session });
       if (!changed.matchedCount) refuse("Stock changed or a previous product is unavailable. Refresh or ask the office.");
+      if (team) {
+        const balance = await WarehouseStock.updateOne({ ...warehouseFilter(current.warehouseId), product: id,
+          ...(delta > 0 && { available: { $gte: delta } }) }, { $inc: { available: -delta } }, { session });
+        if (!balance.matchedCount) refuse("Team stock changed. Refresh or ask the office.");
+      }
     }
     const before = snapshot(current);
     current.products = revised; current.totalAmount = total; current.dueAmount = round(total - collected);

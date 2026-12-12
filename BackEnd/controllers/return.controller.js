@@ -12,7 +12,9 @@ import { withLock } from "../services/payment.service.js";
 import mongoose from "mongoose";
 import { managesStore, historyConsumerIds, mayReadStoreHistory } from "../services/storeAccess.service.js";
 import { pickupStoreSnapshot } from "../services/partnerDeliveryRead.service.js";
-import { mainOrderLink, warehouseFilter } from "../services/warehouseAccess.service.js";
+import { mainOrderLink, scopedOrderLink, warehouseFilter } from "../services/warehouseAccess.service.js";
+
+const officeReturnsScope = req => req.warehouseScope?.team ? scopedOrderLink(req.warehouseScope.warehouseId) : mainOrderLink();
 
 // The agent app's own box takes 500 characters; nothing took any limit here
 const REASON_MAX = 1000;
@@ -127,7 +129,7 @@ export const assignReturnPickup = async (req, res) => {
 
     const returnRequest = await Return.findOne({ returnId });
 
-    if (!returnRequest || !(await Return.aggregate([{ $match: { _id: returnRequest._id } }, ...mainOrderLink(), { $project: { _id: 1 } }])).length) {
+    if (!returnRequest || !(await Return.aggregate([{ $match: { _id: returnRequest._id } }, ...officeReturnsScope(req), { $project: { _id: 1 } }])).length) {
       return res.status(404).json({
         success: false,
         message: "Return not found",
@@ -144,7 +146,7 @@ export const assignReturnPickup = async (req, res) => {
 
     // A malformed id used to reach the database and answer 500
     const partner = mongoose.isValidObjectId(partnerId)
-      ? await DeliveryPartner.findById(partnerId)
+      ? await DeliveryPartner.findOne({ _id: partnerId, ...warehouseFilter(req.warehouseScope?.warehouseId) })
       : null;
 
     if (!partner || partner.status !== "ACTIVE") {
@@ -173,7 +175,7 @@ export const assignReturnPickup = async (req, res) => {
     });
 
     await mongoose.connection.transaction(async session => {
-      await guardPartnerAssignment(partner._id, session);
+      await guardPartnerAssignment(partner._id, session, req.warehouseScope?.warehouseId);
       const assigned = await Return.updateOne({ _id: returnRequest._id, status: "INITIATED" }, { $set: { pickup: returnRequest.pickup, status: "PICKUP_ASSIGNED" }, $push: { statusHistory: returnRequest.statusHistory[returnRequest.statusHistory.length - 1] } }, { session });
       if (!assigned.matchedCount) throw Object.assign(new Error("This return changed. Refresh before assigning it again."), { status: 409 });
     });
@@ -531,7 +533,7 @@ export const cancelReturn = async (req, res) => {
 // Get All Returns (Admin / Employee with permission)
 export const getAllReturns = async (req, res) => {
   try {
-    const returns = await Return.aggregate([...mainOrderLink(), { $unset: "linkedOrder" }, { $sort: { createdAt: -1 } }]);
+    const returns = await Return.aggregate([...officeReturnsScope(req), { $unset: "linkedOrder" }, { $sort: { createdAt: -1 } }]);
     await Return.populate(returns, { path: "pickup.partnerId", select: "name phone" });
 
     return res.json({

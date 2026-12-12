@@ -18,7 +18,7 @@ export const warehouseInventory = warehouseHandler(async req => {
   ]);
   const balances = await WarehouseStock.find({ warehouseId: req.warehouseScope.warehouseId, product: { $in: products.map(item => item._id) } }).lean();
   const byProduct = new Map(balances.map(row => [String(row.product), row]));
-  return { success: true, total, page, inventoryEnabled: process.env.WAREHOUSE_INVENTORY_ENABLED === "true", items: products.map(product => {
+  return { success: true, total, page, inventoryEnabled: req.warehouseScope.team || process.env.WAREHOUSE_INVENTORY_ENABLED === "true", items: products.map(product => {
     const row = byProduct.get(String(product._id));
     return { ...product, available: row?.available || 0, reserved: row?.reserved || 0 };
   }) };
@@ -27,7 +27,8 @@ export const warehouseInventory = warehouseHandler(async req => {
 const decimals = (value, precision) => Math.round(value * precision);
 const exact = (value, precision) => Number.isFinite(value) && Math.abs(value * precision - decimals(value, precision)) < 1e-6;
 async function movement({ warehouseId, productId, kind, quantity, reason }, scope, session = null) {
-  if (process.env.WAREHOUSE_INVENTORY_ENABLED !== "true") refuse("Warehouse stock movement is disabled.", 409);
+  if (!scope.team && process.env.WAREHOUSE_INVENTORY_ENABLED !== "true") refuse("Warehouse stock movement is disabled.", 409);
+  if (scope.team && kind === "ADJUST") refuse("Use a transfer between Main Operations and the team.");
   if (!['ALLOCATE', 'RETURN_TO_MAIN', 'ADJUST'].includes(kind) || !mongoose.isValidObjectId(productId) || !Number.isFinite(quantity)
     || !quantity || Math.abs(quantity) > 1000000 || (quantity < 0 && kind !== "ADJUST")
     || typeof reason !== "string" || !reason.trim() || reason.length > 500) refuse("Choose a valid product, quantity and reason.");

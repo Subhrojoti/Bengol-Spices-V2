@@ -5,6 +5,7 @@ import Invoice from "../models/Invoice.js";
 import DeliveryPartner from "../models/DeliveryPartner.js";
 import { orderDateFilter, orderDateOf } from "../utils/orderReportDates.js";
 import { warehouseFilter } from "./warehouseAccess.service.js";
+import { isTeam } from "./teamScope.service.js";
 
 export const ORDER_STATUSES = ["PLACED", "CONFIRMED", "ASSIGNED", "SHIPPED", "OUT_FOR_DELIVERY", "DELIVERED", "CANCELLED"];
 export const ACTIVE_ORDER_STATUSES = ORDER_STATUSES.filter(status => !["DELIVERED", "CANCELLED"].includes(status));
@@ -77,7 +78,9 @@ export const listWorkspaceOrders = async (query, { activeOnly = false, warehouse
 
 export const workspaceOrder = async (orderId, warehouseId = null) => {
   if (typeof orderId !== "string" || orderId.length > 100) bad("Invalid order ID");
-  const order = await Order.findOne({ orderId, ...warehouseFilter(warehouseId) }).lean();
+  const query = Order.findOne({ orderId, ...warehouseFilter(warehouseId) });
+  if (isTeam(warehouseId)) query.select("-delivery.code");
+  const order = await query.lean();
   if (!order) throw Object.assign(new Error("Order not found"), { status: 404 });
   const [invoice, labelled, partner] = await Promise.all([
     Invoice.findOne({ orderId }).select("invoiceNumber").lean(), labelsFor([order], warehouseId),

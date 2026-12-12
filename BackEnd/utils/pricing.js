@@ -1,4 +1,6 @@
 import AgentSalesLocation from "../models/AgentSalesLocation.js";
+import Agent from "../models/Agent.js";
+import { mergeRates, teamRates } from "../services/teamScope.service.js";
 import { coverageForState, normalizeSalesState } from "./salesLocation.js";
 
 /* =====================================================================
@@ -49,7 +51,8 @@ export const getLocationOverrides = async (agentId, state, pincode, session = nu
   for (const entry of assignment?.priceOverrides || []) {
     map.set(String(entry.productId), entry);
   }
-  return map;
+  const agent = await Agent.findOne({ agentId }).select("+warehouseId").session(session).lean();
+  return mergeRates(map, await teamRates(agent?.warehouseId, agentId, session));
 };
 
 /**

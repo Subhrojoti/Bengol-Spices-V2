@@ -2,6 +2,7 @@ import Target from "../models/Target.js";
 import AgentTargetProgress from "../models/AgentTargetProgress.js";
 import AgentIncentiveLedger from "../models/AgentIncentiveLedger.js";
 import { appliesToAgent } from "../utils/targets.js";
+import Agent from "../models/Agent.js";
 
 /* Adds to an agent's progress on one target, creating the record the first
    time. Two first events at once both try the insert; the loser hits the
@@ -105,6 +106,7 @@ export const updateTargetProgress = async ({
   amount = 0,
   order = null,
   at = null,
+  workspaceId,
 }) => {
   try {
     const now = new Date();
@@ -156,7 +158,12 @@ export const updateTargetProgress = async ({
           },
     );
 
+    const currentWorkspace = workspaceId !== undefined ? workspaceId
+      : targets.some(target => target.teamWorkspaceId)
+        ? (await Agent.findOne({ agentId }).select("+warehouseId").lean())?.warehouseId
+        : null;
     for (const target of targets) {
+      if (target.teamWorkspaceId && target.teamWorkspaceId !== currentWorkspace) continue;
       // 🔥 FIX: track only what is genuinely earned during THIS call.
       // The ledger will log exactly this amount — never the flat
       // target.rewardAmount on every single call.

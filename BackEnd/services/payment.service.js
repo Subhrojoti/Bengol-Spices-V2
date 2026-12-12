@@ -209,6 +209,7 @@ export const applyDuePayment = async ({
         type: "PAYMENT",
         value: 1,
         amount,
+        workspaceId: order.warehouseId ?? null,
       });
 
       /* The monthly sales target is measured on money collected, so this

@@ -9,7 +9,7 @@ const roles = { AGENT: "Agents", DELIVERY_PARTNER: "Delivery partners", EMPLOYEE
 const labels = Object.fromEntries(PERMISSION_GROUPS.flatMap(group => group.items.map(item => [item.key, item.label])));
 Object.assign(labels, { canViewWarehouseInventory: "View warehouse inventory", canManageWarehouseInventory: "Manage warehouse inventory", canViewWarehouseReports: "View warehouse reports" });
 
-export default function WarehouseStaff({ id, permissionKeys }) {
+export default function WarehouseStaff({ id, permissionKeys, team = false }) {
   const [role, setRole] = useState("AGENT");
   const [view, setView] = useState("assigned");
   const [page, setPage] = useState(1);
@@ -29,10 +29,10 @@ export default function WarehouseStaff({ id, permissionKeys }) {
     finally { setBusy(false); }
   };
   return <section className="space-y-3">
-    <h2 className="font-semibold text-slate-900">Warehouse staff</h2>
+    <h2 className="font-semibold text-slate-900">{team ? "Team members" : "Warehouse staff"}</h2>
     <div className="grid gap-3 sm:grid-cols-3">
       <label className="text-sm text-slate-700">Staff type<select className={field} disabled={Boolean(selected)} value={role} onChange={event => { setRole(event.target.value); setPage(1); }}>
-        {Object.entries(roles).map(([key, name]) => <option key={key} value={key}>{name}</option>)}
+        {Object.entries(roles).filter(([key]) => !team || key !== "EMPLOYEE").map(([key, name]) => <option key={key} value={key}>{name}</option>)}
       </select></label>
       <label className="text-sm text-slate-700">Staff list<select className={field} disabled={Boolean(selected)} value={view} onChange={event => { setView(event.target.value); setPage(1); }}>
         <option value="assigned">Assigned</option><option value="eligible">Eligible to assign</option>

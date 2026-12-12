@@ -1,4 +1,5 @@
 import { notifyAgentRates } from "../services/rateNotification.service.js";
+import { isTeam } from "../services/teamScope.service.js";
 import Agent from "../models/Agent.js";
 import { sendAdminNotification } from "../utils/email.js";
 import cloudinary from "../config/cloudinary.js";
@@ -485,12 +486,15 @@ export const assignSalesLocation = async (req, res) => {
     const cleanAgentId = agentId.trim();
     const cleanState = normalizeSalesState(state);
     const cleanPincodes = [...new Set(pincodes.map((pin) => typeof pin === "string" ? normalizePincode(pin) : pin))];
-    const agent = await Agent.findOne({ agentId: cleanAgentId });
+    const agent = await Agent.findOne({ agentId: cleanAgentId }).select("+warehouseId");
     if (!agent) {
       return res.status(404).json({
         success: false,
         message: "Agent not found",
       });
+    }
+    if (isTeam(agent.warehouseId) && req.user.role !== "ADMIN") {
+      return res.status(403).json({ success: false, message: "Only Admin can assign locations to team agents." });
     }
 
     // ✅ Validate pincodes

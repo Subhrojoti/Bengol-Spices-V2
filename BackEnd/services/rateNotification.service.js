@@ -1,8 +1,9 @@
 import Agent from "../models/Agent.js";
 import Notification from "../models/Notification.js";
 
-export async function notifyAgentRates(message, session, agentId) {
-  const filter = { status: "APPROVED", accessStatus: { $nin: ["BLOCKED", "DEACTIVATED", "DELETED"] }, ...(agentId && { agentId }) };
+export async function notifyAgentRates(message, session, agentId, warehouseId) {
+  const filter = { status: "APPROVED", accessStatus: { $nin: ["BLOCKED", "DEACTIVATED", "DELETED"] },
+    ...(agentId && { agentId }), ...(warehouseId && { warehouseId }) };
   const agents = Agent.find(filter).select("agentId").session(session).lean().cursor();
   let batch = [];
   for await (const agent of agents) {

@@ -17,6 +17,7 @@ import { assignmentFilter } from "../services/storeAccess.service.js";
 import { readStoreDirectory } from "../services/storeDirectory.service.js";
 import { getSalesOverview } from "../services/dashboardSales.service.js";
 import { getDashboardActivity } from "../services/dashboardActivity.service.js";
+import { guardTeam, isTeam } from "../services/teamScope.service.js";
 
 export const warehouseHandler = action => async (req, res) => {
   res.setHeader("Cache-Control", "private, no-store");
@@ -56,7 +57,7 @@ const details = input => {
 export const listWarehouses = warehouseHandler(async ({ user }) => {
   const admin = user.role === "ADMIN";
   const ids = admin ? null : await WarehouseMembership.distinct("warehouseId", { employee: user.id, active: true });
-  return { success: true, admin, warehouses: await Warehouse.find(ids ? { warehouseId: { $in: ids } } : {})
+  return { success: true, admin, warehouses: await Warehouse.find({ teamLeader: { $exists: false }, ...(ids && { warehouseId: { $in: ids } }) })
     .select("warehouseId name status address revision createdAt").sort({ name: 1, warehouseId: 1 }).lean() };
 });
 
@@ -94,6 +95,7 @@ export const warehouseStaff = warehouseHandler(async req => {
   const view = String(req.query.view || "assigned");
   if (!["assigned", "eligible"].includes(view) || !Object.hasOwn(people, req.query.role)) refuse("Choose a staff type and list.");
   const { model, filter, code } = people[req.query.role];
+  if (req.warehouseScope.team && model === Employee) refuse("Set the Team Leader in team settings.");
   const page = Number(req.query.page || 1);
   if (!Number.isSafeInteger(page) || page < 1 || page > 10000) refuse("Choose a valid page.");
   const search = typeof req.query.search === "string" ? req.query.search.trim().slice(0, 80) : "";
@@ -128,6 +130,7 @@ export const updateWarehouseStaff = warehouseHandler(req => {
     if (!staff || (input.assigned && !(role === "AGENT" ? agentMaySignIn(staff) : staff.status === "ACTIVE"))) refuse("This staff member is no longer eligible.", 409);
     let before, after;
     if (role === "EMPLOYEE") {
+      if (req.warehouseScope.team) refuse("Set the Team Leader in team settings.");
       const key = { warehouseId, employee: staff._id };
       const grant = await WarehouseMembership.findOne(key).session(session).lean();
       if ((grant?.revision || 0) !== currentRevision || (!input.assigned && !grant?.active)) refuse("Membership changed. Refresh and review again.", 409);
@@ -137,6 +140,14 @@ export const updateWarehouseStaff = warehouseHandler(req => {
     } else {
       before = staff.warehouseId ?? null;
       after = input.assigned ? warehouseId : null;
+      if (before && after && isTeam(before) !== isTeam(after)) refuse("Remove the current team or warehouse assignment first.", 409);
+      if (req.warehouseScope.team || isTeam(before)) {
+        await guardTeam(warehouseId, req.user, session);
+        if (before !== warehouseId) await guardTeam(before, req.user, session);
+        if (role === "AGENT" && await Order.exists({ agentId: staff.agentId, status: { $nin: ["DELIVERED", "CANCELLED"] } }).session(session)) {
+          refuse("Resolve the agent's active orders before changing their team.", 409);
+        }
+      }
       if (currentRevision !== (staff.warehouseRevision || 0) || (!input.assigned && before !== warehouseId) || before === after) refuse("Assignment changed or is already set. Refresh and review again.", 409);
       if (role === "DELIVERY_PARTNER") {
         if (await Order.exists({ "delivery.partnerId": staff._id, status: { $nin: ["DELIVERED", "CANCELLED"] } }).session(session)

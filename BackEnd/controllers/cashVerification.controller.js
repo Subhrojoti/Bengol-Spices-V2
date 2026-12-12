@@ -11,6 +11,9 @@ import {
 
 const refuse = (res, message, status = 400) =>
   res.status(status).json({ success: false, message });
+const accessOf = req => req.warehouseScope?.team
+  ? { warehouseId: req.warehouseScope.warehouseId, agentsOnly: req.user.role === "EMPLOYEE", user: req.user }
+  : undefined;
 
 /* Who is deciding, for the payment's history. Taken from the login, never
    from the request, so a decision cannot be signed with someone else's
@@ -33,6 +36,7 @@ export const getCashPayments = async (req, res) => {
       from: req.query.from,
       to: req.query.to,
       collectorRole: req.query.collectorRole,
+      access: accessOf(req),
     });
 
     if (list.error) return refuse(res, list.error);
@@ -41,7 +45,7 @@ export const getCashPayments = async (req, res) => {
       success: true,
       count: list.rows.length,
       truncated: list.truncated,
-      summary: await verificationSummary(new Date(), req.query.collectorRole || "ALL"),
+      summary: await verificationSummary(new Date(), req.query.collectorRole || "ALL", accessOf(req)),
       data: list.rows,
     });
   } catch (error) {
@@ -55,7 +59,7 @@ export const getCashPayments = async (req, res) => {
 ===================================================== */
 export const getCashPaymentDetail = async (req, res) => {
   try {
-    const data = await getCashPayment(req.params.paymentId);
+    const data = await getCashPayment(req.params.paymentId, accessOf(req));
     if (!data) return refuse(res, "Payment not found", 404);
 
     return res.json({ success: true, data });
@@ -74,6 +78,7 @@ export const approveCash = async (req, res) => {
       paymentId: req.params.paymentId,
       note: req.body?.note,
       actor: actorOf(req),
+      access: accessOf(req),
     });
 
     if (!result.ok) return refuse(res, result.message, result.code);
@@ -81,7 +86,7 @@ export const approveCash = async (req, res) => {
     return res.json({
       success: true,
       message: "Payment approved. It now counts toward the agent's sales.",
-      data: await getCashPayment(req.params.paymentId),
+      data: await getCashPayment(req.params.paymentId, accessOf(req)),
     });
   } catch (error) {
     console.error("CASH APPROVE ERROR:", error);
@@ -107,6 +112,7 @@ export const approveCashBulk = async (req, res) => {
       paymentIds: ids,
       note: req.body?.note,
       actor: actorOf(req),
+      access: accessOf(req),
     });
 
     const done = `${approved.length} payment${approved.length === 1 ? "" : "s"} approved`;
@@ -134,6 +140,7 @@ export const rejectCash = async (req, res) => {
       paymentId: req.params.paymentId,
       reason: req.body?.reason,
       actor: actorOf(req),
+      access: accessOf(req),
     });
 
     if (!result.ok) return refuse(res, result.message, result.code);
@@ -141,7 +148,7 @@ export const rejectCash = async (req, res) => {
     return res.json({
       success: true,
       message: "Payment rejected. It does not count toward the agent's sales.",
-      data: await getCashPayment(req.params.paymentId),
+      data: await getCashPayment(req.params.paymentId, accessOf(req)),
     });
   } catch (error) {
     console.error("CASH REJECT ERROR:", error);

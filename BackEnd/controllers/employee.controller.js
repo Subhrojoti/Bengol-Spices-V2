@@ -357,7 +357,8 @@ export const getEmployeeProfile = async (req, res) => {
 
     return res.status(200).json({
       success: true,
-      employee,
+        employee: req.user.teamWorkspaceId ? { ...employee.toObject(), permissions: {} } : employee,
+        teamWorkspaceId: req.user.teamWorkspaceId,
       ...(warehouseManagementEnabled() && { hasWarehouses: Boolean(await WarehouseMembership.exists({ employee: employeeId, active: true })) }),
     });
   } catch (error) {

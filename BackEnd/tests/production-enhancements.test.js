@@ -4019,3 +4019,130 @@ test("phone rate alerts use the authenticated recipient and omit private rates f
   await deliverMobilePush(notes[0], mock);
   assert.equal(calls, 1);
 });
+
+test("team leaders are scoped to their team across catalogue pricing, stock, orders, bills and cash", async t => {
+  const storage = storageFixture();
+  t.after(() => storage.restore());
+  const a = await person("TEAM-A"), b = await person("TEAM-B"), mainAgent = await person("TEAM-MAIN");
+  const s = await shop("TEAM-STORE", a);
+  const mainShop = await shop("TEAM-MAIN-STORE", mainAgent);
+  const leader = await Employee.create({ employeeId: "TEAM-LEAD", name: "Leader", email: "leader@test.invalid", password: "hash",
+    permissions: { canGetAllOrders: true, canAssignLocations: true, canManageProducts: true } });
+  const other = await Employee.create({ employeeId: "TEAM-OTHER", name: "Other leader", email: "otherleader@test.invalid", password: "hash" });
+  const login = employee => jwt.sign({ id: String(employee._id), employeeId: employee.employeeId, role: "EMPLOYEE" }, process.env.JWT_SECRET);
+  const create = (employee, suffix) => call("/api/warehouses/teams", admin(), "POST", { name: "Team " + suffix, leaderId: String(employee._id), verifyCash: false, requestId: id() });
+  assert.equal((await call("/api/warehouses/teams", login(leader), "POST", {})).status, 403);
+  const one = await create(leader, "One"), two = await create(other, "Two");
+  assert.equal(one.status, 200, JSON.stringify(one.data));
+  assert.equal(two.status, 200, JSON.stringify(two.data));
+  const first = "/api/warehouses/" + one.data.warehouseId, second = "/api/warehouses/" + two.data.warehouseId, auth = login(leader);
+  assert.equal((await call("/admin/order-workspace", auth)).status, 403);
+  assert.equal((await call(second + "/orders", auth)).status, 404);
+  assert.equal((await call(first + "/cash-payments", auth)).status, 403);
+  const assign = (url, role, member) => call(url + "/staff/" + role + "/" + member._id, admin(), "PUT", { assigned: true, expectedRevision: 0, requestId: id(), permissions: {} });
+  assert.equal((await assign(first, "AGENT", a)).status, 200);
+  assert.equal((await assign(second, "AGENT", b)).status, 200);
+  await Employee.updateOne({ _id: leader._id }, { $set: { "permissions.canAssignLocations": true } });
+  const coverage = { agentId: a.agentId, state: "West Bengal", city: "Kolkata", pincodes: ["700001"] };
+  assert.equal((await call("/agent/store/assign-location", auth, "POST", coverage)).status, 403);
+  const driver = await partner("TEAM-DRIVER");
+  assert.equal((await assign(first, "DELIVERY_PARTNER", driver)).status, 200);
+  const product = await Product.create({ name: "Team spice", title: "Small", sku: "TEAM-01", category: "Whole Spices",
+    uom: "packet", price: 10, retailerPrice: 10, minOrderQty: 2, stock: 30, blockedStoreTypes: ["HORECA"],
+    images: { front: { url: "f", publicId: "f" }, back: { url: "b", publicId: "b" } } });
+  const productId = String(product._id);
+  assert.equal((await call(first + "/inventory/preview", auth, "POST", {})).status, 403);
+  const preview = await call(first + "/inventory/preview", admin(), "POST", { productId, kind: "ALLOCATE", quantity: 12, reason: "Test allocation" });
+  assert.equal(preview.status, 200, JSON.stringify(preview.data));
+  const allocation = await call(first + "/inventory/confirm", admin(), "POST", { requestId: id(), confirmationToken: preview.data.confirmationToken });
+  assert.equal(allocation.status, 200, JSON.stringify(allocation.data));
+  const rate = (agentId, prices) => call(first + "/rates/" + productId, auth, "PUT", { agentId, prices, requestId: id() });
+  assert.equal((await rate("", { retailerPrice: 14, wholesalerPrice: 11 })).status, 200);
+  assert.equal((await rate(a.agentId, { retailerPrice: 16 })).status, 200);
+  assert.equal((await rate(b.agentId, { retailerPrice: 1 })).status, 404);
+  assert.equal((await rate("", { horecaPrice: 1 })).status, 400);
+  assert.equal(await Notification.countDocuments({ recipientId: a._id, title: "Catalogue rates updated" }), 2);
+  assert.equal(await Notification.countDocuments({ recipientId: { $in: [mainAgent._id, b._id] }, title: "Catalogue rates updated" }), 0);
+  const target = await call(first + "/targets", auth, "POST", { name: "Packets", type: "ORDER", period: "DAILY", targetValue: 12, requestId: id() });
+  assert.equal(target.status, 200, JSON.stringify(target.data));
+  assert.deepEqual(target.data.target.assignedAgentIds, [a.agentId]);
+
+  const reference = await call("/products/agent/catalogue", token(a));
+  assert.deepEqual(reference.data.products[0].defaultOrderPrices, { RETAILER: 16, WHOLESALER: 11, DISTRIBUTOR: 10, HORECA: 10 });
+  const catalogue = async (agent, shop) => (await call("/agent/store/" + shop.consumerId + "/products", token(agent))).data.products[0];
+  assert.equal((await catalogue(a, s)).effectivePrice, 16);
+  assert.equal((await catalogue(a, s)).stock, 12);
+  assert.equal((await catalogue(mainAgent, mainShop)).stock, 18);
+  const place = (quantity, paidAmount = 0, unitPrice = 16) => call("/agent/orders", token(a), "POST", { consumerId: s.consumerId,
+    paymentMode: "CASH", paidAmount, requestId: id(), products: [{ productId, name: product.name, uom: "packet", unitPrice, quantity }] });
+  assert.equal((await place(7, 10, 14)).status, 409);
+  await waitForStoreRelease(s.consumerId);
+  assert.equal(await Payment.countDocuments({}), 0);
+  assert.equal((await catalogue(a, s)).stock, 12);
+  const placed = await place(7, 10);
+  assert.equal(placed.status, 201, JSON.stringify(placed.data));
+  const orderId = placed.data.orderId;
+  await waitForStoreRelease(s.consumerId);
+  assert.equal((await Order.findOne({ orderId })).warehouseId, one.data.warehouseId);
+  assert.equal((await place(6)).status, 400);
+  await waitForStoreRelease(s.consumerId);
+  assert.equal((await call(first + "/invoice/" + orderId, auth)).status, 404);
+  const confirmed = await call(first + "/orders/" + orderId + "/confirm", auth, "PUT", { expectedRevision: 0 });
+  assert.equal(confirmed.status, 200, JSON.stringify(confirmed.data));
+  assert.equal(confirmed.data.assignment.assigned, false);
+  await waitForStoreRelease(s.consumerId);
+  const outsideDriver = await partner("TEAM-OTHER-DRIVER");
+  assert.equal((await assign(second, "DELIVERY_PARTNER", outsideDriver)).status, 200);
+  const assignOrder = partnerId => call(first + "/orders/" + orderId + "/assign", auth, "PUT", { partnerId: String(partnerId) });
+  assert.equal((await assignOrder(outsideDriver._id)).status, 404);
+  await waitForStoreRelease(s.consumerId);
+  assert.equal((await assignOrder(driver._id)).status, 200);
+  await waitForStoreRelease(s.consumerId);
+  const assignedOrders = await call("/delivery-partner/orders", partnerToken(driver));
+  assert(assignedOrders.data.data.some(row => row.orderId === orderId));
+  const invoice = await call(first + "/bills", auth);
+  assert.equal(invoice.data.bills[0].orderId, orderId);
+  const download = await fetch(origin + first + "/invoice/" + orderId, { headers: { Authorization: "Bearer " + auth } });
+  assert.equal(download.status, 200);
+  assert.match(download.headers.get("content-type"), /application\/pdf/);
+  await download.arrayBuffer();
+  assert.equal((await call(first + "/orders/" + orderId, login(other))).status, 404);
+  assert.equal((await call("/admin/order-workspace/" + orderId, admin())).status, 404);
+  const cash = await Payment.findOne({ orderId });
+  assert.equal((await call(first + "/cash-payments/" + cash._id + "/approve", auth, "POST", {})).status, 403);
+  assert.equal((await call(first, admin(), "PATCH", { name: "Team One", leaderId: String(leader._id), verifyCash: true, expectedRevision: 0, requestId: id() })).status, 200);
+  assert.equal((await call(first + "/cash-payments", auth)).data.count, 1);
+  assert.equal((await call("/admin/cash-payments", admin())).data.count, 0);
+  assert.equal((await call(second + "/cash-payments/" + cash._id + "/approve", admin(), "POST", {})).status, 404);
+  assert.equal((await call(first + "/cash-payments/" + cash._id + "/approve", auth, "POST", {})).status, 200);
+  await waitForStoreRelease(s.consumerId);
+  const cancelled = await call(first + "/orders/" + orderId + "/cancel", auth, "PUT", { reason: "Test cancellation" });
+  assert.equal(cancelled.status, 200, JSON.stringify(cancelled.data));
+  assert.equal((await catalogue(a, s)).stock, 12);
+  assert.equal((await Product.findById(productId)).stock, 18);
+  assert.equal((await call(first + "/bills/download?format=pdf", auth)).status, 404);
+  assert.equal((await call(first + "/bills/download?format=zip", auth)).status, 404);
+  const move = await call(second + "/staff/AGENT/" + a._id, admin(), "PUT",
+    { assigned: true, expectedRevision: 1, requestId: id(), permissions: {} });
+  assert.equal(move.status, 200, JSON.stringify(move.data));
+  assert.equal((await Order.findOne({ orderId })).warehouseId, one.data.warehouseId);
+  assert.equal((await call(second + "/orders/" + orderId, login(other))).status, 404);
+});
+
+test("main bulk billing skips cancelled invoices while preserving bill history", async () => {
+  const agent = await person("VOID-A"), shopRow = await shop("VOID-S", agent);
+  for (const [id, status] of [["VOID-CANCELLED", "CANCELLED"], ["VOID-ISSUED", "CONFIRMED"]]) {
+    await rawOrder(id, shopRow, agent, { status });
+    await Invoice.create({ orderId: id, invoiceNumber: id, buyer: { name: "Test shop" }, totalAmount: 100,
+      items: [{ name: "Spice", quantity: 1, unitPrice: 100, totalAmount: 100 }] });
+  }
+  assert.equal((await call("/admin/bills", admin())).data.total, 2);
+  const staff = await Employee.create({ employeeId: "VOID-E", name: "Billing", email: "billing@test.invalid", password: "hash", permissions: { canViewBills: true } });
+  const staffToken = jwt.sign({ id: String(staff._id), employeeId: staff.employeeId, role: "EMPLOYEE" }, process.env.JWT_SECRET);
+  for (const format of ["zip", "pdf"]) {
+    const response = await fetch(origin + "/admin/bills/download?format=" + format, { headers: { Authorization: "Bearer " + (format === "zip" ? admin() : staffToken) } });
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("x-invoices-included"), "1");
+    await response.arrayBuffer();
+  }
+});

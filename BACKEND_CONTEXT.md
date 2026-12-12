@@ -5,6 +5,36 @@ Reviewed: **25 October 2026 (Asia/Calcutta)**. Repository HEAD at review:
 
 ## Purpose and scope
 
+**Teams and Team Leaders (12 December 2026, local).** Admin manages teams
+under Teams. Each team has one active Employee as its leader, a roster of
+agents and delivery partners, a scoped dashboard, orders, bills, product
+sales, stock, prices and targets. Team Leaders use team permissions in their
+workspace. Their employee-wide permissions are retained on the employee
+record and suspended while they lead a team. Only Admin can set the roster,
+move stock or grant agent-cash verification. PIN-code assignments still
+use the existing Admin workflow.
+
+Teams reuse the existing warehouse ownership field and stock ledger with
+distinct `TM-…` IDs. Ordinary warehouses retain their feature flags.
+Admin transfers stock from Main; checkout and cancellation transact against
+the saved workspace stock. Sales and cash reports default to Main and can
+select a team. Existing order/payment ownership is preserved, and active
+orders and pending payment operations can block a roster move. Team rates
+apply per product and channel with priority individual agent, team, location
+override, then catalogue defaults. Product channel blocks apply throughout.
+Team targets use existing agent progress and carry no financial reward.
+ZIP/PDF bill bundles skip cancelled orders while Main bill history is kept.
+
+Team Leaders can dispatch to existing team delivery partners. Team checkout
+checks the price shown in the cart and rechecks it before committing stock,
+including during concurrent rate or product changes. Payment targets use
+the original order's saved workspace even if the agent has since moved.
+
+The new fields and indexes are additive. No historical migration or mobile
+API shape change is required. Release requires the backend and office web
+build. Test team stock allocation with isolated stock before assigning live
+agents. Keep a team-aware backend if any team orders exist.
+
 **Agent rates and coverage (10 December 2026, local).** Assign Location accepts an empty list to revoke a state. Agent catalogue prices follow active state assignments. Checkout checks configured coverage and territory rates again during reservation. Agents without any assignment records retain legacy checkout. Existing order reads and delivery use saved records.
 
 **Integration review (Task 17, local, 4 December 2026).** Payment preflight now checks store-type blocking. Main cash verification, delivery alerts/returns and order-linked office events apply saved order scope. Active partner collections and delivery actions check warehouse eligibility. The [regression and release report](deploy/releases/2026-12-04-integration-review.md) records test evidence, release gates, backup rehearsal and rollback. Named warehouse checkout remains intentionally gated. No production changes.

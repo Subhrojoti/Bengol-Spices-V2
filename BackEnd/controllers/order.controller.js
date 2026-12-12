@@ -1,6 +1,8 @@
 import crypto from "crypto";
 import { guardPartnerAssignment } from "../services/deliveryPartnerActivity.service.js";
 import { warehouseFilter } from "../services/warehouseAccess.service.js";
+import WarehouseStock from "../models/WarehouseStock.js";
+import { guardTeam, isTeam, teamStock } from "../services/teamScope.service.js";
 import { effectiveMinimum } from "../utils/orderMinimums.js";
 import { newOrderCredit, deliveredCredit } from "../utils/orderCredit.js";
 import { paymentTotals } from "../utils/paymentTotals.js";
@@ -27,7 +29,7 @@ import { updateTargetProgress } from "../services/target.service.js";
 import { syncAfterSale } from "../services/salesTarget.service.js";
 import { withCashVerification } from "../services/cashVerification.service.js";
 import { availableReturnItems } from "../services/returnItems.service.js";
-import { TIER_FIELDS, getLocationOverrides } from "../utils/pricing.js";
+import { TIER_FIELDS, effectivePrice, getLocationOverrides } from "../utils/pricing.js";
 import {
   needsVerification,
   pendingVerification,
@@ -380,7 +382,7 @@ export const placeOrder = async (req, res) => {
       if (already) return await replyToExistingOrder(already);
     }
 
-    if (req.user.warehouseId) return res.status(409).json({
+    if (req.user.warehouseId && !isTeam(req.user.warehouseId)) return res.status(409).json({
       success: false, message: "Ordering is not available for your assigned warehouse yet. Contact the office.",
     });
 
@@ -521,12 +523,16 @@ export const placeOrder = async (req, res) => {
         // ✅ NEW: Auto-resolve correct price based on store type
         // If tiered price exists for this storeType → use it
         // If not → keep item.unitPrice as sent by agent (backward safe)
-        item.unitPrice = resolvePrice(
-          productDoc,
-          storeType,
-          item.unitPrice,
-          locationPrices.get(String(productDoc._id)),
-        );
+        const override = locationPrices.get(String(productDoc._id));
+        if (isTeam(req.user.warehouseId)) {
+          const { price } = effectivePrice(productDoc, storeType, override);
+          if (price === null || Math.abs(price - Number(item.unitPrice)) > 0.005) {
+            return res.status(409).json({ success: false, message: "Product prices changed. Refresh the cart and review the current rates." });
+          }
+          item.unitPrice = price;
+        } else {
+          item.unitPrice = resolvePrice(productDoc, storeType, item.unitPrice, override);
+        }
 
         stockLines.push({
           productId: productDoc._id,
@@ -546,10 +552,13 @@ export const placeOrder = async (req, res) => {
     }
 
     // Validate combined quantities before stock reservation or payment recording.
+    const stockRows = await teamStock(req.user.warehouseId, [...minimumLines.values()].map(row => row.product.toObject?.() ?? row.product));
+    const stockByProduct = new Map(stockRows.map(product => [String(product._id), product.stock]));
     for (const { product, quantity } of minimumLines.values()) {
       const minimum = effectiveMinimum(product, storeType);
-      if (!Number.isFinite(product.stock) || product.stock < quantity) return res.status(400).json({
-        success: false, message: product.stock <= 0 ? `${product.name} is out of stock. Remove it from the cart or wait for restocking.` : `Not enough stock for ${product.name}. Asked for ${quantity}, only ${quantityWithUnit(product.stock, product.uom)} available.`,
+      const stock = stockByProduct.get(String(product._id));
+      if (!Number.isFinite(stock) || stock < quantity) return res.status(400).json({
+        success: false, message: stock <= 0 ? `${product.name} is out of stock. Remove it from the cart or wait for restocking.` : `Not enough stock for ${product.name}. Asked for ${quantity}, only ${quantityWithUnit(stock, product.uom)} available.`,
       });
       if (!Number.isFinite(quantity) || quantity < minimum) return res.status(400).json({
         success: false, message: `${product.name}: minimum order is ${minimum} ${product.uom || "units"} for this store category.`,
@@ -643,6 +652,7 @@ export const placeOrder = async (req, res) => {
        ============================= */
 
     const orderFields = {
+      ...(isTeam(req.user.warehouseId) && { warehouseId: req.user.warehouseId }),
       orderId,
       consumerId,
       store: store._id,
@@ -790,6 +800,7 @@ export const placeOrder = async (req, res) => {
       agentId,
       type: "ORDER",
       order,
+      workspaceId: order.warehouseId ?? null,
     });
 
     /* The payment taken with the order counts toward PAYMENT targets however
@@ -803,6 +814,7 @@ export const placeOrder = async (req, res) => {
         type: "PAYMENT",
         value: 1,
         amount: paid,
+        workspaceId: order.warehouseId ?? null,
       });
     }
 
@@ -1085,7 +1097,8 @@ export const cancelOrder = async (req, res) => {
       });
     }
 
-    const order = await Order.findOne({ orderId, ...warehouseFilter(null) });
+    const warehouseId = req.warehouseScope?.warehouseId;
+    const order = await Order.findOne({ orderId, ...warehouseFilter(warehouseId) });
 
     if (!order) {
       return res.status(404).json({
@@ -1137,6 +1150,7 @@ export const cancelOrder = async (req, res) => {
        second request changes nothing and gets null back. Stock is released
        only by the request that actually performed the transition. */
     const cancelled = await mongoose.connection.transaction(async session => {
+      await guardTeam(warehouseId, req.user, session);
       const updated = await Order.findOneAndUpdate(
         { _id: order._id, status: { $nin: ["CANCELLED", "DELIVERED"] } },
         {
@@ -1170,7 +1184,12 @@ export const cancelOrder = async (req, res) => {
       const lines = (updated.products || [])
         .filter(item => item.productId && Number(item.quantity) > 0)
         .map(item => ({ productId: item.productId, quantity: Number(item.quantity) }));
-      await releaseStock(lines, session);
+      if (isTeam(warehouseId)) {
+        for (const line of lines) {
+          const stock = await WarehouseStock.updateOne({ warehouseId, product: line.productId }, { $inc: { available: line.quantity } }, { session });
+          if (!stock.matchedCount) throw new Error("Team stock balance is missing");
+        }
+      } else await releaseStock(lines, session);
       return updated;
     });
 
@@ -1223,7 +1242,8 @@ export const assignDeliveryPartner = async (req, res) => {
       });
     }
 
-    const order = await Order.findOne({ orderId, ...warehouseFilter(null) });
+    const warehouseId = req.warehouseScope?.warehouseId;
+    const order = await Order.findOne({ orderId, ...warehouseFilter(warehouseId) });
 
     if (!order) {
       return res.status(404).json({
@@ -1253,7 +1273,7 @@ export const assignDeliveryPartner = async (req, res) => {
 
     // A malformed id used to reach the database and answer 500
     const partner = mongoose.isValidObjectId(partnerId)
-      ? await DeliveryPartner.findOne({ _id: partnerId, ...warehouseFilter(null) })
+      ? await DeliveryPartner.findOne({ _id: partnerId, ...warehouseFilter(warehouseId) })
       : null;
 
     if (!partner || partner.status !== "ACTIVE") {
@@ -1279,7 +1299,8 @@ export const assignDeliveryPartner = async (req, res) => {
     const assigningActor = await actorOf(req.user);
 
     const assigned = await mongoose.connection.transaction(async session => {
-      await guardPartnerAssignment(partner._id, session);
+      await guardTeam(warehouseId, req.user, session);
+      await guardPartnerAssignment(partner._id, session, warehouseId);
       return Order.findOneAndUpdate(
       afterFailedAttempt
         ? {

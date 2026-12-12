@@ -65,7 +65,7 @@ function WarehouseList() {
   </section>;
 }
 
-function WarehouseDashboard({ id }) {
+export function WarehouseDashboard({ id }) {
   const request = useWarehouseData(id, "dashboard");
   if (!request.data) return <WarehouseReadState request={request} />;
   const { staff, stores, orders, sales, returns, lowStock } = request.data;

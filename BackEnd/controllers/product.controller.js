@@ -4,6 +4,8 @@ import AgentSalesLocation from "../models/AgentSalesLocation.js";
 import { coverageForState, normalizeSalesState } from "../utils/salesLocation.js";
 import Product from "../models/Product.js";
 import WarehouseStock from "../models/WarehouseStock.js";
+import TeamRate from "../models/TeamRate.js";
+import { mergeRates, teamRates, teamStock } from "../services/teamScope.service.js";
 import Order from "../models/Order.js";
 import { readProductCategory } from "./productCategory.controller.js";
 import cloudinary from "../config/cloudinary.js";
@@ -91,22 +93,26 @@ const catalogueFields = (req) =>
 export const getAgentCatalogue = async (req, res) => {
   res.setHeader("Cache-Control", "no-store");
   try {
-    const products = await Product.find({ status: "ACTIVE" })
+    const rowsOfProducts = await Product.find({ status: "ACTIVE" })
       .select(`${PUBLIC_FIELDS} ${TRADE_FIELDS} sku stock blockedStoreTypes ${Object.values(CATEGORY_MINIMUM_FIELDS).join(" ")}`)
       .sort({ name: 1, _id: 1 }).lean();
+    const [products, teamPrices] = await Promise.all([
+      teamStock(req.user.warehouseId, rowsOfProducts),
+      teamRates(req.user.warehouseId, req.user.agentId),
+    ]);
     const locations = await AgentSalesLocation.find({ agentId: req.user.agentId }).select("state pincodes priceOverrides").sort({ state: 1, _id: 1 }).lean();
     const territories = new Map();
     for (const state of new Set(locations.map(row => normalizeSalesState(row.state)))) {
       const matches = coverageForState(locations, state);
       if (!matches.some(row => row.pincodes?.length)) continue;
-      territories.set(state, new Map((matches[0].priceOverrides || []).map(entry => [String(entry.productId), entry])));
+      territories.set(state, mergeRates(new Map((matches[0].priceOverrides || []).map(entry => [String(entry.productId), entry])), teamPrices));
     }
     const rows = products.map(product => {
       const pricesFor = override => Object.fromEntries(STORE_TYPES.map(type => [type, effectivePrice(product, type, override).price]));
       const territoryPrices = Array.from(territories, ([state, overrides]) => ({ state, prices: pricesFor(overrides.get(String(product._id))) }));
       return {
         ...product, blockedStoreTypes: product.blockedStoreTypes || [],
-        defaultOrderPrices: territoryPrices[0]?.prices ?? pricesFor(),
+        defaultOrderPrices: territoryPrices[0]?.prices ?? pricesFor(teamPrices.get(String(product._id))),
         territoryPrices,
         minimumOrderQuantities: Object.fromEntries(Object.keys(CATEGORY_MINIMUM_FIELDS).map(type => [type, effectiveMinimum(product, type)])),
       };
@@ -363,6 +369,10 @@ export const updateProduct = async (req, res) => {
       const chainFields = readChainProduct(req.body, product);
       const changesUnit = req.body.uom !== undefined && normalizeUnit(req.body.uom) !== normalizeUnit(savedUnit);
       const changesChainSize = savedUnit === "chain" && chainFields.packetsPerChain !== product.packetsPerChain;
+      if ((changesUnit || changesChainSize || (req.body.pricingUnit !== undefined && chainFields.pricingUnit !== product.pricingUnit)) &&
+        await TeamRate.exists({ product: product._id }).session(session)) {
+        throw new Error("Clear the team rates before changing this product's selling unit, chain size or pricing unit.");
+      }
       if ((changesUnit || changesChainSize) && await WarehouseStock.exists({ product: product._id,
         $or: [{ available: { $gt: 0 } }, { reserved: { $gt: 0 } }] }).session(session)) {
         throw new Error("Reconcile named-warehouse stock before changing this product’s selling unit or chain size.");
@@ -484,7 +494,7 @@ export const updateProduct = async (req, res) => {
       }
 
     };
-    if (CHAIN_PRICE_FIELDS.some(key => req.body[key] !== undefined) || req.body.packetsPerChain !== undefined || (req.body.uom !== undefined && process.env.WAREHOUSE_INVENTORY_ENABLED === "true")) {
+    if (CHAIN_PRICE_FIELDS.some(key => req.body[key] !== undefined) || req.body.packetsPerChain !== undefined || req.body.uom !== undefined || req.body.pricingUnit !== undefined) {
       await mongoose.connection.transaction(persist);
     } else {
       await persist();

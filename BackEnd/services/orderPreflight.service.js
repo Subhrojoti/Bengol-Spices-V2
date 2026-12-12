@@ -1,5 +1,7 @@
 import mongoose from "mongoose";
 import Product from "../models/Product.js";
+import Agent from "../models/Agent.js";
+import { teamStock } from "./teamScope.service.js";
 import { findManagedStore } from "./storeAccess.service.js";
 import { effectiveMinimum } from "../utils/orderMinimums.js";
 import { blockedForStore } from "../utils/productAvailability.js";
@@ -23,7 +25,9 @@ export const preflightInitialPayment = async ({ agentId, payload, amount }) => {
       chain: (previous?.chain ?? true) && typeof item.uom === "string" && item.uom.trim().toLowerCase() === "chain",
       whole: (previous?.whole ?? true) && Number.isSafeInteger(Number(item.quantity)) });
   }
-  const [products, overrides] = await Promise.all([Product.find({ _id: { $in: [...lines.keys()] }, status: "ACTIVE" }).lean(), getLocationOverrides(agentId, store.address?.state, store.address?.pincode ?? "")]);
+  const [rows, overrides, agent] = await Promise.all([Product.find({ _id: { $in: [...lines.keys()] }, status: "ACTIVE" }).lean(),
+    getLocationOverrides(agentId, store.address?.state, store.address?.pincode ?? ""), Agent.findOne({ agentId }).select("+warehouseId").lean()]);
+  const products = await teamStock(agent?.warehouseId, rows);
   if (products.length !== lines.size) refuse("A product is no longer available. Refresh the cart.");
   let total = 0;
   for (const product of products) {

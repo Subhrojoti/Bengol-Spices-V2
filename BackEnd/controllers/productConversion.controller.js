@@ -2,6 +2,7 @@ import { notifyAgentRates } from "../services/rateNotification.service.js";
 import mongoose from "mongoose";
 import Product from "../models/Product.js";
 import WarehouseStock from "../models/WarehouseStock.js";
+import TeamRate from "../models/TeamRate.js";
 import Order from "../models/Order.js";
 import Return from "../models/Return.js";
 import AgentSalesLocation from "../models/AgentSalesLocation.js";
@@ -33,6 +34,9 @@ function convertRates(source, fields, factor) {
 async function buildPreview(product, factor, pricingUnit, session = null) {
   if (!product) refuse("Product not found.", 404);
   if (normalizeUnit(product.uom) !== "packet") refuse("Only existing Packet products can be converted.", 409);
+  if (await TeamRate.exists({ product: product._id }).session(session)) {
+    refuse("Clear team rates before converting the product's selling unit.", 409);
+  }
   if (await WarehouseStock.exists({ product: product._id, $or: [{ available: { $gt: 0 } }, { reserved: { $gt: 0 } }] }).session(session)) {
     refuse("Reconcile named-warehouse stock before changing this product’s unit.", 409);
   }

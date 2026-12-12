@@ -62,6 +62,7 @@ const purgePlan = async (agentId, session = null) => {
   const outsideOrders = await load(Order, { orderId: { $in: outsideOrderIds } }, session);
   const foreignProgress = await AgentTargetProgress.countDocuments({ targetId: { $in: ids(exclusiveTargets) }, agentId: { $ne: agentId } }).session(session);
   const conflicts = [];
+  if (orders.some(order => order.warehouseId?.startsWith("TM-"))) conflicts.push("This agent has team orders. Keep the account history to preserve team stock and reporting.");
   if (stores.some((s) => other(s.registeredBy, agentId) || other(managerOf(s), agentId)) || outsideStores.length) conflicts.push("This agent has transferred or inherited stores. Shared store history must be separated before complete deletion.");
   if (orders.some((o) => other(o.agentId, agentId)) || outsideOrders.length || payments.some((p) => other(p.agentId, agentId) || other(p.collectedBy?.id, agentId)) || returns.some((r) => other(r.agentId, agentId)) || gateways.some((g) => other(g.agentId, agentId)) || foreignProgress) conflicts.push("Some related transactions or targets belong to another agent. Complete deletion is blocked to preserve their records.");
   if (agent.status === "APPROVED" && (agent.accessStatus || "ACTIVE") === "ACTIVE") conflicts.push("Block or deactivate this agent before permanently deleting test data.");

@@ -2,6 +2,7 @@ import mongoose from "mongoose";
 
 const targetSchema = new mongoose.Schema(
   {
+    teamWorkspaceId: { type: String, index: true, immutable: true },
     name: {
       type: String,
       required: true,

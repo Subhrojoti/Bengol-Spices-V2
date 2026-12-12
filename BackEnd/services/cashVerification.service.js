@@ -7,7 +7,8 @@ import { updateTargetProgress } from "./target.service.js";
 import { syncAfterVerification } from "./salesTarget.service.js";
 import { publish } from "./liveEvents.js";
 import { historyConsumerIds } from "./storeAccess.service.js";
-import { mainOrderLink } from "./warehouseAccess.service.js";
+import { mainOrderLink, scopedOrderLink } from "./warehouseAccess.service.js";
+import { guardTeam } from "./teamScope.service.js";
 import { withStoreLocks } from "./storeOperation.service.js";
 import { dateKeyOf, dayRange, isDateKey, monthKeyOf, monthRange } from "../utils/salesTarget.js";
 
@@ -149,7 +150,11 @@ const collectorFilter = (role = "ALL") => {
     ...(role === "AGENT" ? { "collectedBy.role": { $in: ["AGENT", null] } } : { "collectedBy.role": role }) };
 };
 
-export const verificationSummary = async (now = new Date(), collectorRole = "ALL") => {
+const cashScope = ({ warehouseId, agentsOnly } = {}) => warehouseId
+  ? [...(agentsOnly ? [{ $match: { method: "CASH", ...collectorFilter("AGENT") } }] : []), ...scopedOrderLink(warehouseId)]
+  : mainOrderLink();
+
+export const verificationSummary = async (now = new Date(), collectorRole = "ALL", access) => {
   const { start, end } = monthRange(monthKeyOf(now));
   const lateBefore = new Date(now.getTime() - LATE_AFTER_MS);
 
@@ -167,7 +172,7 @@ export const verificationSummary = async (now = new Date(), collectorRole = "ALL
 
   const [row] = await Payment.aggregate([
     { $match: { "verification.status": { $in: VERIFICATION_STATUSES }, ...collectorFilter(collectorRole) } },
-    ...mainOrderLink(),
+    ...cashScope(access),
     {
       $facet: {
         pending: sum({ "verification.status": PENDING }),
@@ -207,7 +212,7 @@ export const verificationSummary = async (now = new Date(), collectorRole = "ALL
  * listed oldest first, since the oldest is the one to chase; the rest by
  * the newest decision. Returns { rows, truncated } or { error }.
  */
-export const listCashPayments = async ({ status = PENDING, agentId, from, to, collectorRole = "ALL" } = {}) => {
+export const listCashPayments = async ({ status = PENDING, agentId, from, to, collectorRole = "ALL", access } = {}) => {
   const scope = collectorFilter(collectorRole);
   if (!scope) return { error: "Collector must be ALL, AGENT or DELIVERY_PARTNER" };
   const wanted = String(status || PENDING).toUpperCase();
@@ -245,7 +250,7 @@ export const listCashPayments = async ({ status = PENDING, agentId, from, to, co
         ? { createdAt: -1, _id: -1 }
         : { "verification.decidedAt": -1, _id: -1 };
 
-  const payments = await Payment.aggregate([{ $match: filter }, ...mainOrderLink(),
+  const payments = await Payment.aggregate([{ $match: filter }, ...cashScope(access),
     { $sort: sort }, { $limit: MAX_ROWS + 1 }, { $unset: "linkedOrder" }]);
 
   const truncated = payments.length > MAX_ROWS;
@@ -257,13 +262,13 @@ export const listCashPayments = async ({ status = PENDING, agentId, from, to, co
 };
 
 /** One payment in full, with its history. Null when there is none. */
-export const getCashPayment = async (paymentId) => {
+export const getCashPayment = async (paymentId, access) => {
   if (!mongoose.isValidObjectId(paymentId)) return null;
 
   const [payment] = await Payment.aggregate([{ $match: {
     _id: new mongoose.Types.ObjectId(paymentId),
     "verification.status": { $in: VERIFICATION_STATUSES },
-  } }, ...mainOrderLink(), { $unset: "linkedOrder" }]);
+  } }, ...cashScope(access), { $unset: "linkedOrder" }]);
 
   if (!payment) return null;
 
@@ -352,7 +357,16 @@ const whyNot = async (paymentId, action) => {
  *
  * @returns {Promise<{ok: true, payment: object} | {ok: false, code: number, message: string}>}
  */
-const approveCashPaymentUnlocked = async ({ paymentId, note, actor, now = new Date() }) => {
+const writeDecision = (access, filter, update) => {
+  const write = session => Payment.findOneAndUpdate(filter, update, { returnDocument: "after", session }).lean();
+  if (!access?.warehouseId) return write(null);
+  return mongoose.connection.transaction(async session => {
+    await guardTeam(access.warehouseId, access.user, session, true);
+    return write(session);
+  });
+};
+
+const approveCashPaymentUnlocked = async ({ paymentId, note, actor, access, now = new Date() }) => {
   if (!mongoose.isValidObjectId(paymentId)) return refuse(404, "Payment not found");
 
   const found = await Payment.findById(paymentId).select("createdAt").lean();
@@ -360,7 +374,7 @@ const approveCashPaymentUnlocked = async ({ paymentId, note, actor, now = new Da
 
   const remark = clean(note);
 
-  const payment = await Payment.findOneAndUpdate(
+  const payment = await writeDecision(access,
     { _id: paymentId, "verification.status": { $in: [PENDING, REJECTED] } },
     {
       $set: {
@@ -381,8 +395,7 @@ const approveCashPaymentUnlocked = async ({ paymentId, note, actor, now = new Da
         },
       },
     },
-    { new: true },
-  ).lean();
+  );
 
   if (!payment) return whyNot(paymentId, "APPROVE");
 
@@ -390,7 +403,7 @@ const approveCashPaymentUnlocked = async ({ paymentId, note, actor, now = new Da
      errors, so one of them failing can neither undo the approval nor stop
      the others. */
   const order = await Order.findOne({ orderId: payment.orderId })
-    .select("status createdAt")
+    .select("status createdAt warehouseId")
     .lean()
     .catch(() => null);
 
@@ -404,6 +417,7 @@ const approveCashPaymentUnlocked = async ({ paymentId, note, actor, now = new Da
       value: 1,
       amount: payment.amount,
       at: payment.createdAt,
+      workspaceId: order?.warehouseId ?? null,
     });
   }
 
@@ -432,13 +446,13 @@ const approveCashPaymentUnlocked = async ({ paymentId, note, actor, now = new Da
  * amount does not match. It stays out of the agent's sales. The order is
  * not touched. A reason is required; the agent is shown it.
  */
-const rejectCashPaymentUnlocked = async ({ paymentId, reason, actor, now = new Date() }) => {
+const rejectCashPaymentUnlocked = async ({ paymentId, reason, actor, access, now = new Date() }) => {
   if (!mongoose.isValidObjectId(paymentId)) return refuse(404, "Payment not found");
 
   const why = clean(reason);
   if (!why) return refuse(400, "Give the reason this payment is being rejected");
 
-  const payment = await Payment.findOneAndUpdate(
+  const payment = await writeDecision(access,
     { _id: paymentId, "verification.status": PENDING },
     {
       $set: {
@@ -452,8 +466,7 @@ const rejectCashPaymentUnlocked = async ({ paymentId, reason, actor, now = new D
         "verification.history": { status: REJECTED, at: now, by: actor, reason: why },
       },
     },
-    { new: true },
-  ).lean();
+  );
 
   if (!payment) return whyNot(paymentId, "REJECT");
 
@@ -472,10 +485,9 @@ const rejectCashPaymentUnlocked = async ({ paymentId, reason, actor, now = new D
 const withPaymentStoreLock = async (options, work) => {
   if (!mongoose.isValidObjectId(options.paymentId)) return work(options);
   const [payment] = await Payment.aggregate([{ $match: { _id: new mongoose.Types.ObjectId(options.paymentId) } },
-    ...mainOrderLink(), { $project: { consumerId: 1 } }]);
+    ...cashScope(options.access), { $project: { consumerId: 1 } }]);
   if (!payment) return refuse(404, "Payment not found");
-  if (!payment?.consumerId) return work(options);
-  try { return await withStoreLocks([payment.consumerId], () => work(options)); }
+  try { return payment.consumerId ? await withStoreLocks([payment.consumerId], () => work(options)) : await work(options); }
   catch (error) { if (error.status) return refuse(error.status, error.message); throw error; }
 };
 
@@ -490,13 +502,13 @@ export const rejectCashPayment = (options) => withPaymentStoreLock(options, reje
  * has just dealt with does not stop the rest.
  * Returns { approved: [ids], skipped: [{ id, message }] }.
  */
-export const approveCashPayments = async ({ paymentIds, note, actor, now = new Date() }) => {
+export const approveCashPayments = async ({ paymentIds, note, actor, access, now = new Date() }) => {
   const approved = [];
   const skipped = [];
 
   for (const paymentId of [...new Set(paymentIds.map(String))]) {
     try {
-      const result = await approveCashPayment({ paymentId, note, actor, now });
+      const result = await approveCashPayment({ paymentId, note, actor, access, now });
 
       if (result.ok) approved.push(paymentId);
       else skipped.push({ id: paymentId, message: result.message });

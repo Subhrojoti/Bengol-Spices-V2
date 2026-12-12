@@ -1,5 +1,6 @@
 import Warehouse from "../models/Warehouse.js";
 import WarehouseMembership from "../models/WarehouseMembership.js";
+import { isTeam, teamPermissions } from "./teamScope.service.js";
 
 export const warehouseManagementEnabled = () => process.env.WAREHOUSE_MANAGEMENT_ENABLED === "true";
 export const warehouseIdPattern = /^WH-[A-F0-9]{16}$/;
@@ -27,8 +28,14 @@ export const scopedOrderLink = (warehouseId, retainUnlinked = false) => [
 export const mainOrderLink = ({ retainUnlinked = !warehouseManagementEnabled() } = {}) => scopedOrderLink(null, retainUnlinked);
 
 export async function resolveWarehouseScope(user, warehouseId, session = null) {
-  if (!warehouseIdPattern.test(warehouseId)) throw warehouseError(404, "Warehouse not found.");
+  if (!warehouseIdPattern.test(warehouseId) && !isTeam(warehouseId)) throw warehouseError(404, "Warehouse not found.");
   const admin = user.role === "ADMIN";
+  if (isTeam(warehouseId)) {
+    const warehouse = await Warehouse.findOne({ warehouseId, ...(admin ? {} : { teamLeader: user.id, status: "ACTIVE" }) }).session(session).lean();
+    if (!warehouse) throw warehouseError(404, "Team not found.");
+    return { admin, warehouse, warehouseId, team: true, permissions: teamPermissions(warehouse) };
+  }
+  if (user.teamWorkspaceId) throw warehouseError(403, "Use your team workspace.");
   const grant = !admin && await WarehouseMembership.findOne({ warehouseId, employee: user.id, active: true }).session(session).lean();
   if (!admin && !grant) throw warehouseError(404, "Warehouse not found.");
   const warehouse = await Warehouse.findOne({ warehouseId }).session(session).lean();

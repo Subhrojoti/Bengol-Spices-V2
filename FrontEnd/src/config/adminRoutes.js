@@ -22,6 +22,7 @@ const Agent = lazy(() => import("../pages/Admin/Tabs/Agent/Agent"));
 const AgentDuty = lazy(() => import("../pages/Admin/Tabs/Agent/AgentDuty"));
 const StoreManagement = lazy(() => import("../pages/Admin/Tabs/Stores/StoreManagement"));
 const Warehouses = lazy(() => import("../pages/Admin/Tabs/Warehouses/Warehouses"));
+const Teams = lazy(() => import("../pages/Admin/Tabs/Warehouses/Teams"));
 const EmpCreation = lazy(() => import("../pages/Admin/Tabs/EmpCreation/EmpCreation"));
 const ProductCreation = lazy(() => import("../pages/Admin/Tabs/ProductCreation/ProductCreation"));
 const AllProducts = lazy(() => import("../pages/Admin/Tabs/AllProducts/AllProducts"));
@@ -32,8 +33,8 @@ const OrderManagement = lazy(() => import("../pages/Admin/Tabs/Orders/AdminOrder
 const ReturnManagement = lazy(() => import("../pages/Admin/Tabs/Returns/ReturnManagement"));
 const PaymentInfo = lazy(() => import("../pages/Admin/Tabs/PaymentInfo/PaymentInfo"));
 const Targets = lazy(() => import("../pages/Admin/Tabs/Targets/Targets"));
-const ProductSales = lazy(() => import("../pages/Admin/Tabs/ProductSales/ProductSales"));
-const CashVerification = lazy(() => import("../pages/Admin/Tabs/CashVerification/CashVerification"));
+const ProductSales = lazy(() => import("../pages/Admin/Tabs/Warehouses/TeamReports"));
+const CashVerification = lazy(() => import("../pages/Admin/Tabs/Warehouses/TeamReports").then(module => ({ default: module.TeamCashReport })));
 const Bills = lazy(() => import("../pages/Admin/Tabs/Bills/Bills"));
 const CustomNotification = lazy(() => import("../pages/Admin/Tabs/CustomNotification/CustomNotification"));
 const AssignLocation = lazy(() => import("../pages/Admin/Tabs/AssignLocation/AssignLocation"));
@@ -47,6 +48,7 @@ export const adminRoutes = [
     component: AdminDashboard,
   },
   { label: "Warehouses", path: "warehouses/*", navigationPath: "warehouses", group: "Operations", icon: Inventory2Icon, component: Warehouses },
+  { label: "Teams", path: "teams/*", navigationPath: "teams", group: "Operations", icon: Inventory2Icon, component: Teams },
   { label: "Attendance & Live Tracking", path: "agent-duty", group: "People", icon: Groups3Icon, component: AgentDuty },
   {
     label: "Agent",
