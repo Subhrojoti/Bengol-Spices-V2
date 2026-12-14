@@ -41,6 +41,7 @@ import { approveCashPayment, rejectCashPayment } from "../services/cashVerificat
 import { withStoreLocks } from "../services/storeOperation.service.js";
 import adminRoutes from "../routes/admin.routes.js";
 import warehouseRoutes from "../routes/warehouse.routes.js";
+import targetRoutes from "../routes/target.routes.js";
 import WarehouseStock from "../models/WarehouseStock.js";
 import Warehouse from "../models/Warehouse.js";
 import WarehouseMembership from "../models/WarehouseMembership.js";
@@ -1833,6 +1834,7 @@ before(async () => {
   app.use("/returns", returnRoutes); app.use("/api/invoice", invoiceRoutes); app.use("/agent", agentRoutes);
   app.use("/delivery-partner", deliveryRoutes); app.use("/employee", employeeRoutes); app.use("/products", productRoutes);
   app.use("/api/notifications", notificationRoutes);
+  app.use("/targets", targetRoutes);
   app.use("/api/incentives", incentiveRoutes);
   app.use((err, req, res, next) => res.status(err.status || 500).json({ success: false, message: err.message }));
   server = app.listen(0, "127.0.0.1"); await new Promise((resolve) => server.once("listening", resolve));
@@ -4000,6 +4002,79 @@ test("placement-period reconciliation separates earlier dues, later payments and
   assert.deepEqual([totals.orderValue, r.delivered, r.undelivered, r.collected, r.earlierDues, totals.collected], [200, 100, 100, 30, 35, 65]);
   assert.deepEqual([r.pendingVerification, r.deliveredBalance, r.pendingBalance, r.laterCollected, r.adjustments], [5, 50, 90, 25, 0]);
   assert.equal(r.pendingUnits[0].soldQuantity, 1);
+});
+
+test("product sales combines only selected agents within the authorized workspace", async () => {
+  const a = await person("FILTER-A"), b = await person("FILTER-B"), other = await person("FILTER-C");
+  const store = await shop("FILTER-STORE", a);
+  const workspace = "TM-00000000000000A1";
+  await Warehouse.create({ warehouseId: workspace, name: "Filter team" });
+  await rawOrder("FILTER-TEAM", store, a, { warehouseId: workspace });
+  for (const [index, agent] of [a, b, other].entries()) {
+    const orderId = `FILTER-MAIN-${index}`;
+    await rawOrder(orderId, store, agent);
+    await Payment.collection.insertOne({ orderId, agentId: agent.agentId, amount: 10 + index, method: "RAZORPAY", createdAt: new Date() });
+  }
+  const params = `agentIds=${a.agentId},${b.agentId},${a.agentId}`;
+  const combined = await call(`/admin/analytics/product-sales?${params}`, admin());
+  assert.equal(combined.status, 200);
+  assert.deepEqual(combined.data.agentIds, [a.agentId, b.agentId]);
+  assert.deepEqual(combined.data.data.agents.map(row => row.agentId).sort(), [a.agentId, b.agentId]);
+  assert.deepEqual([combined.data.data.totals.orderValue, combined.data.data.totals.collected], [200, 21]);
+  assert.equal(combined.data.data.trend[0].orderValue, 200);
+  const single = await call(`/admin/analytics/product-sales?agentId=${a.agentId}`, admin());
+  assert.equal(single.data.agentId, a.agentId);
+  assert.equal(single.data.data.totals.orderValue, 100);
+  const team = await call(`/api/warehouses/${workspace}/product-sales?${params}`, admin());
+  assert.equal(team.data.data.totals.orderValue, 100);
+  assert.equal(team.data.data.totals.collected, 0);
+  assert.equal((await call(`/admin/analytics/product-sales?${params}&agentId=${a.agentId}`, admin())).status, 400);
+  assert.equal((await call(`/admin/analytics/product-sales?${params}`, token(a))).status, 403);
+});
+
+test("team sales targets use verified team receipts and can be edited or removed with an audit trail", async () => {
+  const workspace = "TM-00000000000000B1", otherWorkspace = "TM-00000000000000B2";
+  const a = await person("GOAL-A", { warehouseId: workspace });
+  const other = await person("GOAL-B", { warehouseId: otherWorkspace });
+  const store = await shop("GOAL-STORE", a);
+  const employee = await Employee.create({ employeeId: "GOAL-LEAD", name: "Lead", email: "goal-lead@test.invalid", password: "hash" });
+  const office = await Employee.create({ employeeId: "GOAL-OFFICE", name: "Office", email: "goal-office@test.invalid", password: "hash", permissions: { canSetTargets: true } });
+  await Warehouse.create([{ warehouseId: workspace, name: "Goal team", teamLeader: employee._id }, { warehouseId: otherWorkspace, name: "Another team" }]);
+  const login = user => jwt.sign({ id: String(user._id), employeeId: user.employeeId, role: "EMPLOYEE" }, process.env.JWT_SECRET);
+  const auth = login(employee), base = `/api/warehouses/${workspace}/targets`;
+  const command = { name: "New sales goal", type: "SALES", targetValue: 150.50, period: "DAILY" };
+  assert.equal((await call(base, auth, "POST", { ...command, agentId: other.agentId, requestId: id() })).status, 400);
+  const saved = await call(base, auth, "POST", { ...command, requestId: id() });
+  assert.equal(saved.status, 200, JSON.stringify(saved.data));
+  const targetId = saved.data.target._id, url = `${base}/${targetId}`;
+  const now = new Date();
+  for (const [key, warehouseId, status] of [["OWN", workspace, "DELIVERED"], ["OTHER", otherWorkspace, "DELIVERED"], ["CANCEL", workspace, "CANCELLED"]]) {
+    const orderId = `GOAL-${key}`;
+    await rawOrder(orderId, store, a, { warehouseId, status, createdAt: now });
+    await Payment.collection.insertOne({ orderId, agentId: a.agentId, amount: 100, method: "RAZORPAY", createdAt: now });
+  }
+  await Payment.collection.insertOne({ orderId: "GOAL-OWN", agentId: a.agentId, amount: 50, method: "CASH", createdAt: now, verification: { status: "PENDING" } });
+  const today = "/targets/agent/today-target";
+  assert.equal((await call(today, token(a))).data.targets, undefined);
+  assert.equal((await call(today + "?includeTeamSales=true", token(other))).data.targets, undefined);
+  const read = () => call(today + "?includeTeamSales=true", token(a));
+  assert.equal((await read()).data.progress[0].achievedValue, 100);
+  const edit = { name: "Revised sales goal", targetValue: 85.25, expectedRevision: 0, requestId: id() };
+  assert.equal((await call(`/api/warehouses/${otherWorkspace}/targets/${targetId}`, auth, "PATCH", edit)).status, 404);
+  assert.equal((await call(base, login(office))).status, 404);
+  assert.equal((await call(`/targets/admin/${targetId}`, login(office), "PATCH", edit)).status, 404);
+  assert.equal((await call(url, auth, "PATCH", edit)).status, 200);
+  assert.equal((await call(url, auth, "PATCH", { ...edit, requestId: id() })).status, 409);
+  assert.equal((await read()).data.progress[0].isCompleted, true);
+  assert.equal((await call(base, auth)).data.targets[0].completedAgents, 1);
+  assert.equal(await AgentIncentiveLedger.countDocuments(), 0);
+  assert.equal((await call(url, auth, "DELETE", { expectedRevision: 1, requestId: id() })).status, 200);
+  assert.equal((await call(base, auth)).data.targets.length, 0);
+  assert.equal((await read()).data.targets, undefined);
+  assert.ok((await Target.findById(targetId)).teamDeletedAt);
+  const auditScope = { action: { $in: ["UPDATE_TEAM_TARGET", "DELETE_TEAM_TARGET"] }, "actor.id": employee.employeeId };
+  assert.equal(await AdminAudit.countDocuments({ ...auditScope, outcome: "COMPLETED" }), 2);
+  assert.equal(await AdminAudit.countDocuments({ ...auditScope, outcome: "REFUSED" }), 1);
 });
 
 test("phone rate alerts use the authenticated recipient and omit private rates from the lock screen", async () => {

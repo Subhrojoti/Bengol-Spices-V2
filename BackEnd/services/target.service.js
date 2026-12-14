@@ -39,7 +39,7 @@ const addProgress = async ({
    requests arrive together. Returns null when this call completed nothing
    (already complete, or not there yet), otherwise the reward it added,
    which is 0 for a target that carries none. */
-export const settleCompletion = async (progressId, target) => {
+export const settleCompletion = async (progressId, target, session = null) => {
   const reward = Number(target.rewardAmount) || 0;
 
   const completed = await AgentTargetProgress.findOneAndUpdate(
@@ -52,7 +52,7 @@ export const settleCompletion = async (progressId, target) => {
       $set: { isCompleted: true, completedAt: new Date() },
       $inc: { earnedAmount: reward },
     },
-    { new: true },
+    { new: true, session },
   );
 
   return completed ? { reward } : null;
@@ -62,29 +62,29 @@ export const settleCompletion = async (progressId, target) => {
    are complete now, not at their next order or store. Each is completed and
    paid through the same once-only step as everywhere else. Returns how many
    agents this completed. */
-export const settleTarget = async (target) => {
+export const settleTarget = async (target, session = null) => {
   const reached = await AgentTargetProgress.find({
     targetId: target._id,
     isCompleted: false,
     achievedValue: { $gte: target.targetValue },
-  }).select("_id agentId");
+  }).session(session).select("_id agentId");
 
   let completedNow = 0;
 
   for (const progress of reached) {
-    const settled = await settleCompletion(progress._id, target);
+    const settled = await settleCompletion(progress._id, target, session);
     if (!settled) continue; // an order placed this instant got there first
 
     completedNow += 1;
 
     if (settled.reward > 0) {
-      await AgentIncentiveLedger.create({
+      await AgentIncentiveLedger.create([{
         agentId: progress.agentId,
         amount: settled.reward,
         type: "EARNING",
         source: "TARGET",
         referenceId: progress._id,
-      });
+      }], { session });
     }
   }
 

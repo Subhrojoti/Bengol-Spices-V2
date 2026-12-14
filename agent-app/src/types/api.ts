@@ -241,7 +241,7 @@ export type OrderListEntry = Pick<Order,
 
 // ---------- Targets ----------
 
-export type TargetType = "STORE_CREATION" | "ORDER" | "PAYMENT";
+export type TargetType = "STORE_CREATION" | "ORDER" | "PAYMENT" | "SALES";
 
 // How long a target runs from its start: a day, a week or a month
 export type TargetPeriod = "DAILY" | "WEEKLY" | "MONTHLY";

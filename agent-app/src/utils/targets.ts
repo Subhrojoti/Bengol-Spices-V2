@@ -1,5 +1,6 @@
 import { format } from "date-fns";
 import type { Target, TargetPeriod, TargetProgress, TargetType } from "@/types/api";
+import { formatCurrency } from "./currency";
 
 /* How a target and the agent's progress on it are put into words. Kept out
    of the screen so the Targets tab and the "target achieved" notice read
@@ -9,6 +10,7 @@ export const TARGET_TYPE_LABEL: Record<TargetType, string> = {
   STORE_CREATION: "Store Creation",
   ORDER: "Order Placement",
   PAYMENT: "Payment Collection",
+  SALES: "Team Sales",
 };
 
 const PERIOD_LABEL: Record<TargetPeriod, string> = {
@@ -30,9 +32,9 @@ const NOUNS = {
   UNITS: ["unit", "units"],
 } as const;
 
-function noun(target: Target, count: number): string {
+function noun(type: Exclude<TargetType, "SALES">, metric: Target["orderMetric"], count: number): string {
   // An order target counts units unless it says it counts orders
-  const key = target.type === "ORDER" ? (target.orderMetric === "ORDERS" ? "ORDERS" : "UNITS") : target.type;
+  const key = type === "ORDER" ? (metric === "ORDERS" ? "ORDERS" : "UNITS") : type;
   const [one, many] = NOUNS[key] ?? NOUNS.STORE_CREATION;
   return count === 1 ? one : many;
 }
@@ -62,11 +64,18 @@ export function describeTarget(target: Target, progress: TargetProgress): Target
 
   const remaining = Math.max(0, goal - done);
 
+  if (target.type === "SALES") return {
+    achieved,
+    percent,
+    progressText: `${formatCurrency(done)} of ${formatCurrency(goal)} verified sales`,
+    remainingText: achieved ? null : `${formatCurrency(remaining)} more to go`,
+  };
+
   return {
     achieved,
     percent,
-    progressText: `${done} of ${goal} ${noun(target, goal)}${countsUnits(target) ? " ordered" : ""}`,
-    remainingText: achieved ? null : `${remaining} more ${noun(target, remaining)} to go`,
+    progressText: `${done} of ${goal} ${noun(target.type, target.orderMetric, goal)}${countsUnits(target) ? " ordered" : ""}`,
+    remainingText: achieved ? null : `${remaining} more ${noun(target.type, target.orderMetric, remaining)} to go`,
   };
 }
 

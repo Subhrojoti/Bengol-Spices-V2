@@ -2,6 +2,7 @@ import { useRef, useState } from "react";
 import { Link, Route, Routes, useParams } from "react-router-dom";
 import axios from "../../../../api/axiosInstance";
 import { button, field, primary } from "../Stores/storeFields";
+import ConfirmDialog from "../../../../components/common/ConfirmDialog";
 import CashVerification from "../CashVerification/CashVerification";
 import ProductSales from "../ProductSales/ProductSales";
 import { WarehouseDashboard } from "./Warehouses";
@@ -34,7 +35,7 @@ function TeamForm({ team, employees, saved }) {
   </SaveForm>;
 }
 
-function SaveForm({ label, save, saved, children }) {
+function SaveForm({ label, save, saved, onCancel, children }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const requestId = useRef(null);
@@ -50,7 +51,10 @@ function SaveForm({ label, save, saved, children }) {
   return <form onSubmit={submit} onChange={() => { requestId.current = null; }} className={card}>
     <fieldset disabled={busy} className="grid gap-3 sm:grid-cols-2">{children}</fieldset>
     {error && <p role="alert" className="text-sm text-rose-700">{error}</p>}
-    <button className={primary} disabled={busy}>{busy ? "Saving…" : label}</button>
+    <div className="flex flex-wrap gap-2">
+      <button className={primary} disabled={busy}>{busy ? "Saving…" : label}</button>
+      {onCancel && <button type="button" className={button} disabled={busy} onClick={onCancel}>Cancel</button>}
+    </div>
   </form>;
 }
 
@@ -112,24 +116,72 @@ function TeamRates({ id }) {
   </section>;
 }
 
+const targetTypes = { ORDER: "Units ordered", PAYMENT: "Verified payment count", STORE_CREATION: "Stores registered", SALES: "Sales target" };
+
+function TeamTargetGoal({ type, value }) {
+  const sales = type === "SALES";
+  return <label>{sales ? "Goal (₹ per agent)" : "Goal per agent"}
+    <input name="targetValue" className={field} defaultValue={value} type="number" required min={sales ? ".01" : "1"} step={sales ? ".01" : "1"} />
+  </label>;
+}
+
 function TeamTargets({ id }) {
   const request = useWarehouseData(id, "targets");
+  const [type, setType] = useState("ORDER");
+  const [editing, setEditing] = useState(null);
+  const [removal, setRemoval] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const targetsPath = `${path(id)}/targets`;
+  const remove = async () => {
+    if (!removal || busy) return;
+    setBusy(true); setError("");
+    try {
+      await axios.delete(`${targetsPath}/${removal.target._id}`, { data: { expectedRevision: removal.target.teamRevision || 0, requestId: removal.requestId } });
+      setRemoval(null); request.refresh();
+    } catch (failure) { setError(warehouseMessage(failure)); }
+    finally { setBusy(false); }
+  };
   if (!request.data) return <WarehouseReadState request={request} />;
-  const types = { ORDER: "Units ordered", PAYMENT: "Verified collections", STORE_CREATION: "Stores registered" };
   return <section className="space-y-3">
     <SaveForm label="Create target" saved={request.refresh} save={(requestId, form) =>
-      axios.post(`${path(id)}/targets`, { ...Object.fromEntries(form), targetValue: Number(form.get("targetValue")), requestId })}>
+      axios.post(targetsPath, { ...Object.fromEntries(form), targetValue: Number(form.get("targetValue")), requestId })}>
       <label>Target name<input name="name" className={field} required maxLength={120} /></label>
-      <label>Metric<select name="type" className={field}>{Object.entries(types).map(([key, value]) => <option key={key} value={key}>{value}</option>)}</select></label>
-      <label>Goal<input name="targetValue" className={field} type="number" required min="1" step="1" /></label>
+      <label>Metric<select name="type" className={field} value={type} onChange={event => setType(event.target.value)}>{Object.entries(targetTypes).map(([key, value]) => <option key={key} value={key}>{value}</option>)}</select></label>
+      <TeamTargetGoal type={type} />
       <label>Period<select name="period" className={field}><option value="DAILY">Daily</option><option value="WEEKLY">Weekly</option><option value="MONTHLY">Monthly</option></select></label>
       <label>Assigned to<select name="agentId" className={field}><option value="">Current team agents</option>
         {request.data.agents.map(agent => <option key={agent.agentId} value={agent.agentId}>{agent.name}</option>)}
       </select></label>
+      {type === "SALES" && <p className="sm:col-span-2 text-sm text-slate-600">Counts verified sales from team orders placed in the target period. Each assigned agent has their own goal.</p>}
     </SaveForm>
-    {request.data.targets.map(target => <p className={card} key={target._id}>
-      {target.name} · {target.targetValue} {types[target.type].toLowerCase()} · {target.period.toLowerCase()}
-    </p>)}
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <h2 className="font-semibold text-slate-900">Assigned targets</h2>
+      <button type="button" className={button} onClick={request.refresh}>Refresh</button>
+    </div>
+    {!request.data.targets.length && <p className="text-sm text-slate-600">No team targets yet.</p>}
+    {request.data.targets.map(target => <article className={card} key={target._id}>
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h3 className="font-semibold text-slate-900">{target.name}</h3>
+          <p className="text-sm text-slate-600">{targetTypes[target.type]} · {target.type === "SALES" ? rupees.format(target.targetValue) : target.targetValue} per agent · {(target.period || "DAILY").toLowerCase()}</p>
+          <p className="text-sm text-slate-600">{target.assignedAgentIds.length} assigned · {target.editable ? "Active" : "Ended"}{target.editable && target.type === "SALES" && ` · ${target.completedAgents} reached their goal`}</p>
+        </div>
+        <div className="flex gap-2">
+          {target.editable && editing !== target._id && <button type="button" className={button} onClick={() => setEditing(target._id)}>Edit target</button>}
+          <button type="button" className={`${button} text-rose-700`} disabled={editing === target._id} onClick={() => { setError(""); setRemoval({ target, requestId: crypto.randomUUID() }); }}>Delete target</button>
+        </div>
+      </div>
+      {editing === target._id && target.editable && <SaveForm label="Save changes" onCancel={() => setEditing(null)} saved={() => { setEditing(null); request.refresh(); }}
+        save={(requestId, form) => axios.patch(`${targetsPath}/${target._id}`, { name: form.get("name"), targetValue: Number(form.get("targetValue")), expectedRevision: target.teamRevision || 0, requestId })}>
+        <label>Target name<input name="name" className={field} defaultValue={target.name} required maxLength={120} /></label>
+        <TeamTargetGoal type={target.type} value={target.targetValue} />
+      </SaveForm>}
+    </article>)}
+    <ConfirmDialog open={Boolean(removal)} title="Delete team target?" tone="danger" confirmLabel="Delete target" busy={busy}
+      description={removal && `“${removal.target.name}” will be removed from the active list. Its audit history and recorded progress will be kept.`}
+      detail={error && <p role="alert" className="text-sm text-rose-700">{error}</p>}
+      onConfirm={remove} onClose={() => setRemoval(null)} />
   </section>;
 }
 

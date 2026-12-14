@@ -23,7 +23,7 @@ import {
   Users,
 } from "lucide-react";
 import { toast } from "sonner";
-import { getProductSales, getTargetAgents } from "../../../../api/services";
+import { getProductSales } from "../../../../api/services";
 import Pagination from "../../../../components/common/Pagination";
 import usePagination from "../../../../hooks/usePagination";
 import { useChartChrome } from "../../../../theme/useChartChrome";
@@ -170,8 +170,9 @@ const MEASURES = [
   { key: "orderValue", label: "Order value" },
 ];
 
-const Card = ({ className = "", children }) => (
+const Card = ({ className = "", children, role }) => (
   <div
+    role={role}
     className={`rounded-2xl border border-slate-200/80 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.04),0_8px_24px_-12px_rgba(15,23,42,0.12)] ${className}`}>
     {children}
   </div>
@@ -270,6 +271,30 @@ function QuantityCells({ row, aggregate = false }) {
   ));
 }
 
+function SalesAgentFilter({ options, selected, onChange }) {
+  const [search, setSearch] = useState("");
+  const query = search.trim().toLowerCase();
+  const matches = options.filter(agent => `${agent.name} ${agent.agentId}`.toLowerCase().includes(query));
+  const checked = new Set(selected);
+  return <details className="relative w-full sm:w-auto">
+    <summary className={`${selectClass} cursor-pointer`}>Agents · {selected.length ? `${selected.length} selected` : "All agents"}</summary>
+    <div className="absolute z-20 mt-2 w-full space-y-2 rounded-xl border border-slate-200 bg-white p-3 shadow-lg sm:w-72">
+      <input type="search" aria-label="Find agents" placeholder="Search name or ID" value={search} onChange={event => setSearch(event.target.value)} className={`${selectClass} w-full`} />
+      <button type="button" disabled={!selected.length} onClick={() => onChange([])} className="text-sm font-medium text-blue-700 disabled:opacity-50">Clear selection</button>
+      <fieldset className="max-h-56 overflow-y-auto text-sm text-slate-700">
+        <legend className="sr-only">Agents to include in product sales</legend>
+        {matches.map(({ agentId, name }) => <label key={agentId} className="flex items-start gap-2 rounded-md p-2 hover:bg-slate-50">
+          <input type="checkbox" className="mt-1" checked={checked.has(agentId)} disabled={selected.length >= 200 && !checked.has(agentId)}
+            onChange={event => onChange(event.target.checked ? [...selected, agentId] : selected.filter(id => id !== agentId))} />
+          <span className="min-w-0 break-words">{name}{name !== agentId && <span className="block text-xs text-slate-500">{agentId}</span>}</span>
+        </label>)}
+        {!matches.length && <p className="px-2 py-3 text-slate-500">No matching agents.</p>}
+      </fieldset>
+      {selected.length >= 200 && <p className="text-xs text-slate-500">Up to 200 agents can be selected.</p>}
+    </div>
+  </details>;
+}
+
 export default function ProductSales({ warehouseId, warehouseName }) {
   const beginRequest = useLatestRequest();
   const chrome = useChartChrome();
@@ -292,21 +317,22 @@ export default function ProductSales({ warehouseId, warehouseName }) {
   const [searchParams, setSearchParams] = useSearchParams();
   const location = useLocation();
   const navigate = useNavigate();
-  const agentId = searchParams.get("agent") || "";
+  const selectedAgents = useMemo(() => [...new Set(searchParams.getAll("agent").filter(Boolean))].sort(), [searchParams]);
+  const agentId = selectedAgents.length === 1 ? selectedAgents[0] : "";
 
-  const setAgentId = useCallback(
-    (id, { fromTable = false } = {}) => {
+  const setSelectedAgents = useCallback(
+    (ids, fromTable = false) => {
       setSearchParams(
         (prev) => {
           const next = new URLSearchParams(prev);
-          if (id) next.set("agent", id);
-          else next.delete("agent");
+          next.delete("agent");
+          ids.forEach(id => next.append("agent", id));
           return next;
         },
-        fromTable ? { state: { fromAgentTable: true } } : { replace: true },
+        fromTable ? { state: { fromAgentTable: true, fromSelection: selectedAgents.length > 1 } } : { replace: true },
       );
     },
-    [setSearchParams],
+    [selectedAgents.length, setSearchParams],
   );
 
   const pageTop = useRef(null);
@@ -318,7 +344,7 @@ export default function ProductSales({ warehouseId, warehouseName }) {
 
   const openAgent = (id) => {
     openedFromTable.current = true;
-    setAgentId(id, { fromTable: true });
+    setSelectedAgents([id], true);
     // The agent's figures start at the top of the page, not at the table
     pageTop.current?.scrollIntoView({ block: "start" });
   };
@@ -327,7 +353,7 @@ export default function ProductSales({ warehouseId, warehouseName }) {
     // One step back in the browser when the agent was opened from the
     // table, so the browser's Back does not then return to the agent
     if (location.state?.fromAgentTable) navigate(-1);
-    else setAgentId("");
+    else setSelectedAgents([]);
   };
 
   // Leaving an agent opened from the table, by either Back: return to the table
@@ -340,23 +366,13 @@ export default function ProductSales({ warehouseId, warehouseName }) {
     previousAgent.current = agentId;
   }, [agentId]);
 
-  const [agents, setAgents] = useState([]);
   const [report, setReport] = useState(null);
   const [status, setStatus] = useState("loading");
   const [refreshing, setRefreshing] = useState(false);
-  const [loadedQuery, setLoadedQuery] = useState("");
-  const reportQuery = `${warehouseId || ""}|${from}|${to}|${groupBy}|${agentId}|${productId}`;
-  const staleReport = loadedQuery !== reportQuery;
-
-  useEffect(() => {
-    if (warehouseId) return undefined;
-    const controller = new AbortController();
-    // Staff who may see this report but not set targets simply get no list
-    getTargetAgents({ signal: controller.signal })
-      .then((res) => { if (!controller.signal.aborted) setAgents(res?.data || []); })
-      .catch(() => { if (!controller.signal.aborted) setAgents([]); });
-    return () => controller.abort();
-  }, [warehouseId]);
+  const [loadedQuery, setLoadedQuery] = useState(null);
+  const agentFilterKey = JSON.stringify(selectedAgents);
+  const reportQuery = JSON.stringify([warehouseId, from, to, groupBy, selectedAgents, productId]);
+  const staleReport = loadedQuery?.key !== reportQuery;
 
   const load = useCallback(
     async (isRefresh = false) => {
@@ -372,22 +388,23 @@ export default function ProductSales({ warehouseId, warehouseName }) {
           to,
           groupBy,
           ...(agentId ? { agentId } : {}),
+          ...(selectedAgents.length > 1 ? { agentIds: selectedAgents.join(",") } : {}),
           ...(productId ? { productId } : {}),
         }, { signal: request.signal }, warehouseId);
         if (!request.current()) return;
         setReport(res);
-        setLoadedQuery(reportQuery);
+        setLoadedQuery({ key: reportQuery, agentFilterKey });
         setStatus("ready");
       } catch (error) {
         if (!request.current()) return;
         const message = error?.response?.data?.message;
         if (message && error.response.status === 400) toast.error(message);
-        else setStatus("error");
+        setStatus("error");
       } finally {
         if (request.current()) setRefreshing(false);
       }
     },
-    [from, to, groupBy, agentId, productId, warehouseId, reportQuery, beginRequest],
+    [from, to, groupBy, agentId, selectedAgents, productId, warehouseId, reportQuery, agentFilterKey, beginRequest],
   );
 
   useEffect(() => {
@@ -429,15 +446,15 @@ export default function ProductSales({ warehouseId, warehouseName }) {
 
   const agentOptions = useMemo(() => {
     const names = { ...seen };
-    agents.forEach((a) => {
+    (report?.agentOptions || []).forEach((a) => {
       names[a.agentId] = a.name || a.agentId;
     });
-    if (agentId && !names[agentId]) names[agentId] = agentId;
+    selectedAgents.forEach(id => { if (!names[id]) names[id] = id; });
 
     return Object.entries(names)
       .map(([id, name]) => ({ agentId: id, name }))
       .sort((a, b) => String(a.name).localeCompare(String(b.name)));
-  }, [agents, seen, agentId]);
+  }, [report?.agentOptions, seen, selectedAgents]);
 
   const ordered = useMemo(() => products.filter((p) => p.quantity > 0), [products]);
   // Nothing ordered and nothing collected in the period
@@ -449,7 +466,7 @@ export default function ProductSales({ warehouseId, warehouseName }) {
   const weakest = ordered.length > 1 ? ordered[ordered.length - 1] : null;
 
   const [pager, pagerTop] = usePagination(products, {
-    resetKey: `${from}|${to}|${agentId}`,
+    resetKey: reportQuery,
   });
   const [agentPager, agentPagerTop] = usePagination(data?.agents || [], {
     resetKey: `${from}|${to}|${productId}`,
@@ -473,7 +490,7 @@ export default function ProductSales({ warehouseId, warehouseName }) {
   const exportCsv = () => {
     if (refreshing || staleReport) return;
     const count = downloadCsv(
-      `product-sales-${warehouseId ? `${warehouseId}-` : ""}${from}-to-${to}${agentId ? `-${agentId}` : ""}.csv`,
+      `product-sales-${warehouseId ? `${warehouseId}-` : ""}${from}-to-${to}${agentId ? `-${agentId}` : selectedAgents.length > 1 ? `-${selectedAgents.length}-agents` : ""}.csv`,
       [
         { header: "Product", value: (p) => p.name },
         { header: "Unit", value: (p) => p.quantityByUnit ? "Mixed" : p.uom },
@@ -507,7 +524,7 @@ export default function ProductSales({ warehouseId, warehouseName }) {
     );
   }
 
-  const who = agentId ? agentName : "All agents";
+  const who = agentId ? agentName : selectedAgents.length ? `${selectedAgents.length} selected agents` : "All agents";
 
   return (
     <div
@@ -524,7 +541,7 @@ export default function ProductSales({ warehouseId, warehouseName }) {
               size={15}
               className="transition-transform group-hover:-translate-x-0.5"
             />
-            Back to all agents
+            {location.state?.fromSelection ? "Back to selected agents" : "Back to all agents"}
           </button>
           <span className="text-[13.5px] text-slate-500">
             Showing{" "}
@@ -575,18 +592,7 @@ export default function ProductSales({ warehouseId, warehouseName }) {
         </div>
 
         <div className="mt-3 flex flex-wrap items-center gap-3">
-          <select
-            value={agentId}
-            onChange={(e) => setAgentId(e.target.value)}
-            aria-label="Agent"
-            className={selectClass}>
-            <option value="">All agents (whole business)</option>
-            {agentOptions.map((agent) => (
-              <option key={agent.agentId} value={agent.agentId}>
-                {agent.name || agent.agentId} · {agent.agentId}
-              </option>
-            ))}
-          </select>
+          <SalesAgentFilter options={agentOptions} selected={selectedAgents} onChange={setSelectedAgents} />
 
           <select
             value={productId}
@@ -645,6 +651,8 @@ export default function ProductSales({ warehouseId, warehouseName }) {
             Retry
           </button>
         </Card>
+      ) : loadedQuery?.agentFilterKey !== agentFilterKey && from && to ? (
+        <Card className="p-8 text-center text-sm text-slate-600" role="status">Loading sales for the selected filters…</Card>
       ) : (
         <>
           {/* ===== THE THREE FIGURES ===== */}

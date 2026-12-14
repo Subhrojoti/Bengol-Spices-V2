@@ -283,6 +283,28 @@ export const collectionsByAgent = async ({ from, to, agentIds }) => {
   return result;
 };
 
+// Team targets use the same sales eligibility and month attribution as the
+// business sales target, with exact times for each team's target window.
+export async function teamSalesReceipts({ from, to, agentIds, warehouseId }) {
+  const receipts = await Payment.aggregate([
+    ...countedIn(from, to, { agentId: { $in: agentIds } }),
+    { $project: { _id: 0, agentId: 1, orderId: 1, amount: 1, countedOn: 1 } },
+  ]);
+  if (!receipts.length) return [];
+  const orders = await Order.find({ ...warehouseFilter(warehouseId), createdAt: { $gte: from, $lt: to },
+    orderId: { $in: [...new Set(receipts.map(receipt => receipt.orderId))] } })
+    .select("orderId agentId createdAt").lean();
+  const byOrder = new Map(orders.map(order => [order.orderId, order]));
+  const fractions = await eligibilityOf([...byOrder.keys()]);
+  return receipts.flatMap(receipt => {
+    const order = byOrder.get(receipt.orderId);
+    const amount = receipt.amount * (fractions.get(receipt.orderId) ?? 1);
+    if (!order || order.agentId !== receipt.agentId || amount <= 0 ||
+      monthKeyOf(order.createdAt) !== monthKeyOf(receipt.countedOn)) return [];
+    return [{ agentId: receipt.agentId, countedOn: receipt.countedOn, placedAt: order.createdAt, amount }];
+  });
+}
+
 export const NOTHING_UNVERIFIED = Object.freeze({
   pending: 0,
   pendingCount: 0,
@@ -390,7 +412,7 @@ const settle = (rows, field, total) => {
  *   rejected               verified, or has rejected: in none of the above,
  *                          shown so that it is not simply missing
  *
- * `agentId` narrows everything to one agent. `productId` narrows the
+ * `agentId` or `agentIds` narrows everything to the selected agents. `productId` narrows the
  * totals, the trend and the agent split to one product; the product table
  * still lists every product so the chosen one can be seen against the rest.
  */
@@ -398,6 +420,7 @@ export const productSales = async ({
   from,
   to,
   agentId = null,
+  agentIds = [],
   productId = null,
   groupBy = "day",
   withAgents = false,
@@ -405,7 +428,7 @@ export const productSales = async ({
   warehouseId = null,
 }) => {
   const wanted = productId ? String(productId) : null;
-  const scope = agentId ? { agentId } : {};
+  const scope = agentId ? { agentId } : agentIds.length ? { agentId: { $in: agentIds } } : {};
 
   /* ── orders placed in the period ─────────────────────────────── */
 

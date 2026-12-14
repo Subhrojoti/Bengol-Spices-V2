@@ -2,6 +2,7 @@ import Target from "../models/Target.js";
 import AgentTargetProgress from "../models/AgentTargetProgress.js";
 import { sendBulkNotification } from "../services/notification.service.js";
 import { settleTarget } from "../services/target.service.js";
+import { teamSalesProgress } from "../services/teamTargets.service.js";
 import Agent from "../models/Agent.js";
 import Product from "../models/Product.js";
 import mongoose from "mongoose";
@@ -291,7 +292,7 @@ export const updateTarget = async (req, res) => {
       return refuse(res, "Target not found", 404);
     }
 
-    const target = await Target.findById(id);
+    const target = await Target.findOne({ _id: id, teamWorkspaceId: null });
 
     if (!target) return refuse(res, "Target not found", 404);
 
@@ -382,7 +383,7 @@ export const endTarget = async (req, res) => {
 
     const now = new Date();
 
-    const target = await Target.findById(id).select(
+    const target = await Target.findOne({ _id: id, teamWorkspaceId: null }).select(
       "startDate endDate endedEarlyAt isActive",
     );
 
@@ -482,7 +483,7 @@ export const getTargetPerformance = async (req, res) => {
       };
     }
 
-    const targets = await Target.find(targetFilter)
+    const targets = await Target.find({ ...targetFilter, teamWorkspaceId: null })
       .select(
         "name type targetValue rewardAmount startDate endDate period isMandatory orderMetric assignedAgentIds",
       )
@@ -628,6 +629,7 @@ export const getTodayTarget = async (req, res) => {
       startDate: { $lte: now },
       endDate: { $gte: now },
       teamWorkspaceId: { $in: [null, req.user.warehouseId ?? null] },
+      ...(req.query.includeTeamSales !== "true" && { type: { $ne: "SALES" } }),
       ...appliesToAgent(req.user.agentId),
     }).lean();
 
@@ -653,15 +655,15 @@ export const getTodayTarget = async (req, res) => {
     // calendar-date string. A target's 24h window can span midnight, so
     // "today's date" could miss progress made earlier in the same still-
     // active target.
-    const progress = await AgentTargetProgress.find({
-      agentId: req.user.agentId,
-      targetId: { $in: targets.map((t) => t._id) },
-    });
+    const [progress, salesProgress] = await Promise.all([
+      AgentTargetProgress.find({ agentId: req.user.agentId, targetId: { $in: targets.filter(t => t.type !== "SALES").map(t => t._id) } }),
+      teamSalesProgress(found, { warehouseId: req.user.warehouseId, now, agentId: req.user.agentId }),
+    ]);
 
     return res.json({
       success: true,
       targets,
-      progress,
+      progress: [...progress, ...salesProgress],
       // So an app can count down to a target's close by the server's clock
       serverTime: now,
     });
@@ -683,7 +685,7 @@ export const getTodayTarget = async (req, res) => {
 ===================================================== */
 export const getAllTargets = async (req, res) => {
   try {
-    const targets = await Target.find()
+    const targets = await Target.find({ teamWorkspaceId: null })
       .populate("productCommissions.productId", "name sku uom")
       .sort({ startDate: -1 })
       .lean();

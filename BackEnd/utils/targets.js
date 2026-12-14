@@ -6,6 +6,7 @@
    ===================================================================== */
 
 export const TARGET_TYPES = ["STORE_CREATION", "ORDER", "PAYMENT"];
+export const TEAM_TARGET_TYPES = [...TARGET_TYPES, "SALES"];
 
 /* How long a target runs from its start: one day (24 hours), seven days,
    or one calendar month. */

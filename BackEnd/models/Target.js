@@ -1,8 +1,11 @@
 import mongoose from "mongoose";
+import { TEAM_TARGET_TYPES } from "../utils/targets.js";
 
 const targetSchema = new mongoose.Schema(
   {
     teamWorkspaceId: { type: String, index: true, immutable: true },
+    teamDeletedAt: Date,
+    teamRevision: { type: Number, default: 0 },
     name: {
       type: String,
       required: true,
@@ -10,7 +13,7 @@ const targetSchema = new mongoose.Schema(
 
     type: {
       type: String,
-      enum: ["STORE_CREATION", "ORDER", "PAYMENT"],
+      enum: TEAM_TARGET_TYPES,
       required: true,
     },
 

@@ -158,3 +158,46 @@ test("Team Leader navigation stays inside the team and hides cash without permis
   await page.getByRole("link", { name: "All teams" }).click();
   await expect(page.getByRole("link", { name: "East team" })).toBeVisible();
 });
+
+test("Team Leaders create, edit and confirm deletion of a team sales target", async ({ context, page }) => {
+  const team = { warehouseId: "TM-0000000000000002", name: "Target team", status: "ACTIVE" };
+  const prefix = `/api/warehouses/${team.warehouseId}`;
+  let targets = [];
+  await installFixtures(context, { role: "EMPLOYEE", overrides: {
+    "/employee/profile": route => route.fulfill({ json: { teamWorkspaceId: team.warehouseId, employee: { ...employees[0], status: "ACTIVE", permissions: {} } } }),
+    [prefix]: route => route.fulfill({ json: { team: true, warehouse: team, admin: false, permissions: {} } }),
+    [prefix + "/targets"]: async (route, entry) => {
+      if (entry.method === "POST") {
+        const body = JSON.parse(entry.body);
+        expect(body).toMatchObject({ type: "SALES", targetValue: 100.5, period: "DAILY" });
+        targets = [{ ...body, _id: "target-one", assignedAgentIds: ["EAST-A"], editable: true, completedAgents: 0, teamRevision: 0 }];
+      }
+      await route.fulfill({ json: { success: true, agents: [{ agentId: "EAST-A", name: "Agent A" }], targets } });
+    },
+    [prefix + "/targets/target-one"]: async (route, entry) => {
+      const body = JSON.parse(entry.body);
+      if (entry.method === "PATCH") {
+        expect(body).toMatchObject({ name: "Revised target", targetValue: 100.5, expectedRevision: 0 });
+        targets = [{ ...targets[0], ...body, teamRevision: 1 }];
+      } else {
+        expect(entry.method).toBe("DELETE");
+        expect(body.expectedRevision).toBe(1);
+        targets = [];
+      }
+      await route.fulfill({ json: { success: true } });
+    },
+  } });
+  await page.goto(`/employee/teams/${team.warehouseId}/targets`);
+  await page.getByLabel("Target name", { exact: true }).fill("Original target");
+  await page.getByRole("combobox", { name: "Metric", exact: true }).selectOption("SALES");
+  await page.getByLabel("Goal (₹ per agent)", { exact: true }).fill("100.50");
+  await page.getByRole("button", { name: "Create target", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Original target" })).toBeVisible();
+  await page.getByRole("button", { name: "Edit target", exact: true }).click();
+  await page.locator("article").getByLabel("Target name", { exact: true }).fill("Revised target");
+  await page.getByRole("button", { name: "Save changes", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Revised target" })).toBeVisible();
+  await page.getByRole("button", { name: "Delete target", exact: true }).click();
+  await page.getByRole("dialog", { name: "Delete team target?" }).getByRole("button", { name: "Delete target", exact: true }).click();
+  await expect(page.getByText("No team targets yet.")).toBeVisible();
+});

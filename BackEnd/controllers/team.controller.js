@@ -13,7 +13,9 @@ import { guardTeam, partnerWorkScope } from "../services/teamScope.service.js";
 import { listWorkspaceOrders } from "../services/orderWorkspace.service.js";
 import { leaderboardRange, rankLeaderboard } from "../services/leaderboard.service.js";
 import { TIER_FIELDS } from "../utils/pricing.js";
-import { TARGET_TYPES, windowEnd } from "../utils/targets.js";
+import { PERIODS, TEAM_TARGET_TYPES, windowEnd } from "../utils/targets.js";
+import { settleTarget } from "../services/target.service.js";
+import { teamSalesProgress } from "../services/teamTargets.service.js";
 import { warehouseHandler } from "./warehouse.controller.js";
 import { notifyAgentRates } from "../services/rateNotification.service.js";
 
@@ -134,16 +136,29 @@ export const saveTeamRate = warehouseHandler(req => {
   } });
 });
 
-export const listTeamTargets = warehouseHandler(async ({ warehouseScope: { warehouseId } }) => ({
-  success: true, agents: await workspace(warehouseId), targets: await Target.find({ teamWorkspaceId: warehouseId }).sort({ createdAt: -1 }).limit(100).lean(),
-}));
+export const listTeamTargets = warehouseHandler(async ({ warehouseScope: { warehouseId } }) => {
+  const now = new Date();
+  const [agents, targets] = await Promise.all([
+    workspace(warehouseId), Target.find({ teamWorkspaceId: warehouseId, teamDeletedAt: null }).sort({ createdAt: -1 }).limit(100).lean(),
+  ]);
+  const progress = await teamSalesProgress(targets, { warehouseId, now });
+  const completedByTarget = new Map();
+  for (const row of progress) if (row.isCompleted) completedByTarget.set(row.targetId, (completedByTarget.get(row.targetId) ?? 0) + 1);
+  return { success: true, agents, targets: targets.map(target => ({ ...target,
+    editable: target.isActive && !target.endedEarlyAt && target.endDate > now,
+    completedAgents: completedByTarget.get(String(target._id)) ?? 0,
+  })) };
+});
+
+const validTargetName = name => typeof name === "string" && name.trim() && name.trim().length <= 120;
+const validTargetGoal = (type, goal) => Number.isFinite(goal) && goal > 0 && (type === "SALES"
+  ? Number.isSafeInteger(Math.round(goal * 100)) && Number(goal.toFixed(2)) === goal : Number.isSafeInteger(goal));
 
 export const createTeamTarget = warehouseHandler(req => {
   const { warehouseId } = req.warehouseScope;
   const { name, type, targetValue, period, agentId = "", requestId } = req.body || {};
-  if (typeof name !== "string" || !name.trim() || name.trim().length > 120 || !TARGET_TYPES.includes(type) ||
-    !["DAILY", "WEEKLY", "MONTHLY"].includes(period) || !Number.isSafeInteger(targetValue) || targetValue <= 0 ||
-    typeof agentId !== "string") refuse("Enter a valid team target.");
+  if (!validTargetName(name) || !TEAM_TARGET_TYPES.includes(type) || !PERIODS.includes(period) ||
+    !validTargetGoal(type, targetValue) || typeof agentId !== "string" || agentId.length > 80) refuse("Enter a valid team target.");
   return runAdminOperation({ requestId, input: { warehouseId, name, type, targetValue, period, agentId },
     action: "CREATE_TEAM_TARGET", actor: actorOf(req.user), work: async session => {
       await guardTeam(warehouseId, req.user, session);
@@ -155,3 +170,37 @@ export const createTeamTarget = warehouseHandler(req => {
       return { result: { success: true, target }, details: { warehouseId, targetId: target.id, assignedAgentIds } };
     } });
 });
+
+const changeTeamTarget = (remove) => warehouseHandler(req => {
+  const { warehouseId } = req.warehouseScope;
+  const { targetId } = req.params;
+  const { name, targetValue, expectedRevision, requestId } = req.body || {};
+  if (!mongoose.isObjectIdOrHexString(targetId)) refuse("Team target not found.", 404);
+  if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 0) refuse("Refresh the target and try again.");
+  if (!remove && !validTargetName(name)) refuse("Enter a target name of up to 120 characters.");
+
+  return runAdminOperation({ requestId, input: { warehouseId, targetId, expectedRevision, ...(!remove && { name: name.trim(), targetValue }) },
+    action: remove ? "DELETE_TEAM_TARGET" : "UPDATE_TEAM_TARGET", actor: actorOf(req.user), work: async session => {
+      await guardTeam(warehouseId, req.user, session);
+      const filter = { _id: targetId, teamWorkspaceId: warehouseId, teamDeletedAt: null };
+      const target = await Target.findOne(filter).session(session).lean();
+      if (!target) refuse("Team target not found.", 404);
+      if ((target.teamRevision ?? 0) !== expectedRevision) refuse("The target changed. Refresh and try again.", 409);
+      const now = new Date();
+      if (!remove && (!target.isActive || target.endedEarlyAt || target.endDate <= now)) refuse("This target has ended.", 409);
+      if (!remove && !validTargetGoal(target.type, targetValue)) refuse("Enter a valid positive goal for this target.");
+
+      // Keep earned progress and the target's original end time for closed targets.
+      const change = remove ? { teamDeletedAt: now, isActive: false, ...(target.endDate > now && !target.endedEarlyAt && {
+        endedEarlyAt: now, ...(target.startDate <= now && { endDate: now }),
+      }) } : { name: name.trim(), targetValue };
+      const updated = await Target.findOneAndUpdate(filter, { $set: change, $inc: { teamRevision: 1 } },
+        { session, returnDocument: "after", runValidators: true });
+      if (!remove && target.type !== "SALES" && targetValue < target.targetValue && target.startDate <= now) await settleTarget(updated, session);
+      return { result: { success: true }, details: { warehouseId, targetId,
+        before: { name: target.name, targetValue: target.targetValue, endDate: target.endDate }, after: change } };
+    } });
+});
+
+export const updateTeamTarget = changeTeamTarget(false);
+export const deleteTeamTarget = changeTeamTarget(true);

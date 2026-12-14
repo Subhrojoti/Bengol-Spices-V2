@@ -5,6 +5,22 @@ Reviewed: **25 October 2026 (Asia/Calcutta)**. Repository HEAD at review:
 
 ## Purpose and scope
 
+**Product Sales agent filters and team targets (14 December 2026, local).** Office Product Sales
+accepts `agentIds=A,B` in addition to `agentId=A`. The combined report applies
+the selection to orders, collections, quantities, trends and exports within the
+authorized Main or team/warehouse workspace. Agent choices are scoped to that
+workspace and supplemented by historical agents in report rows.
+
+Team Leaders and Admins can create a rupee-denominated Sales target per agent
+in Teams > Targets. Progress is calculated from verified eligible collections
+on orders placed within the target window and saved to that team, using the
+existing sales-target month and return rules. The goals carry no incentives.
+Scoped target PATCH changes the name or goal while active, and DELETE closes
+and hides the target while keeping its stored history and audit. Standard
+office target endpoints remain scoped to non-team targets. Updated Agent Apps
+opt in with `includeTeamSales=true` on the existing today-target API. Legacy
+clients retain their supported target types. No historical migration is needed.
+
 **Teams and Team Leaders (12 December 2026, local).** Admin manages teams
 under Teams. Each team has one active Employee as its leader, a roster of
 agents and delivery partners, a scoped dashboard, orders, bills, product

@@ -179,19 +179,44 @@ test("product sales agent drilldown and returning to all agents preserve the rep
   } } });
   await page.goto("/admin/product-sales");
   await page.locator("tbody button").filter({ hasText: agents[0].agentId }).click();
-  await expect(page.getByRole("combobox", { name: "Agent", exact: true })).toHaveValue(agents[0].agentId);
+  await expect(page.getByText("Agents · 1 selected", { exact: true })).toBeVisible();
   await expect.poll(() => network.requests.some((r) => r.query.includes("agentId=" + agents[0].agentId))).toBe(true);
-  // The owner's separate, uncommitted navigation enhancement adds a Back
-  // button. The release retains the existing Agent filter for returning.
   const back = page.getByRole("button", { name: "Back to all agents", exact: true });
-  if (await back.count()) {
-    await expect(page).toHaveURL(new RegExp("agent=" + agents[0].agentId));
-    await back.click();
-  } else await page.getByRole("combobox", { name: "Agent", exact: true }).selectOption("");
-  await expect(page.getByRole("combobox", { name: "Agent", exact: true })).toHaveValue("");
+  await expect(page).toHaveURL(new RegExp("agent=" + agents[0].agentId));
+  await back.click();
+  await expect(page.getByText("Agents · All agents", { exact: true })).toBeVisible();
   await expect(page).toHaveURL(/\/admin\/product-sales$/);
   await expect(page.getByRole("heading", { name: "By agent", exact: true })).toBeVisible();
   expect(network.unknown).toEqual([]);
+});
+
+test("product sales agent checkboxes combine the selection and preserve it through drilldown", async ({ context, page }) => {
+  let chosen = [];
+  await installFixtures(context, { overrides: { "/admin/analytics/product-sales": (route, entry) => {
+    const params = new URLSearchParams(entry.query);
+    const body = fixtureResponse("/admin/analytics/product-sales");
+    body.agentOptions = agents.slice(0, 3);
+    body.agentId = params.get("agentId");
+    if (params.has("agentIds")) chosen = params.get("agentIds").split(",");
+    body.data.agents = body.agentOptions.filter(agent => !params.has("agentIds") || chosen.includes(agent.agentId))
+      .map(agent => ({ agentId: agent.agentId, name: agent.name, orderValue: 200, orders: 1 }));
+    return route.fulfill({ json: body });
+  } } });
+  await page.goto("/admin/product-sales");
+  await page.getByText("Agents · All agents", { exact: true }).click();
+  await page.getByRole("searchbox", { name: "Find agents" }).fill(agents[0].agentId);
+  const firstAgent = page.getByRole("checkbox", { name: new RegExp(agents[0].agentId) });
+  await firstAgent.click();
+  await expect(firstAgent).toBeChecked();
+  await page.getByRole("searchbox", { name: "Find agents" }).fill(agents[1].agentId);
+  const secondAgent = page.getByRole("checkbox", { name: new RegExp(agents[1].agentId) });
+  await secondAgent.click();
+  await expect(secondAgent).toBeChecked();
+  await expect.poll(() => chosen).toEqual(agents.slice(0, 2).map(agent => agent.agentId));
+  await page.getByText("Agents · 2 selected", { exact: true }).click();
+  await page.locator("tbody button").filter({ hasText: agents[1].agentId }).click();
+  await page.getByRole("button", { name: "Back to selected agents", exact: true }).click();
+  await expect(page.getByText("Agents · 2 selected", { exact: true })).toBeVisible();
 });
 
 test("product sales separates delivered, returned and net quantities in the report and filtered CSV", async ({ context, page }) => {

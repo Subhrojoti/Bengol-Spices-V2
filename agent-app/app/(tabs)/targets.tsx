@@ -19,6 +19,7 @@ const TYPE_ICON: Record<TargetType, typeof TargetIcon> = {
   STORE_CREATION: StoreIcon,
   ORDER: ShoppingCart,
   PAYMENT: Banknote,
+  SALES: TargetIcon,
 };
 
 // While this tab is open, progress and "time left" are brought up to date this often

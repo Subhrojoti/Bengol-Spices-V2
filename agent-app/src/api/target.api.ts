@@ -46,5 +46,5 @@ function toTodayTargets(body: unknown): TodayTarget[] {
 }
 
 export const targetApi = {
-  getTodayTargets: (): Promise<TodayTarget[]> => api.get("/targets/agent/today-target").then((r) => toTodayTargets(r.data)),
+  getTodayTargets: (): Promise<TodayTarget[]> => api.get("/targets/agent/today-target", { params: { includeTeamSales: true } }).then((r) => toTodayTargets(r.data)),
 };

@@ -1,5 +1,7 @@
 import mongoose from "mongoose";
+import Agent from "../models/Agent.js";
 import { productSales } from "../services/sales.service.js";
+import { warehouseFilter } from "../services/warehouseAccess.service.js";
 import {
   dateKeyOf,
   dayRange,
@@ -48,7 +50,7 @@ const readGroupBy = (value) =>
    (quantity and order value), what was COLLECTED in the period, and what
    is still OUTSTANDING on those orders. See services/sales.service.js.
 
-   The whole business, or one agent with ?agentId=. ?productId= narrows the
+   One agent with ?agentId= or several with ?agentIds=A,B. ?productId= narrows the
    totals, the trend and the per-agent split to one product.
    ?groupBy=day|week|month sets the steps of the trend.
 ===================================================== */
@@ -57,10 +59,17 @@ export const getProductSales = async (req, res) => {
     const range = readRange(req.query);
     if (range.error) return refuse(res, range.error);
 
-    const agentId =
-      typeof req.query.agentId === "string" && req.query.agentId.trim()
-        ? req.query.agentId.trim()
-        : null;
+    const { agentIds: multiple, agentId: single } = req.query;
+    if ((single !== undefined && typeof single !== "string") ||
+      (multiple !== undefined && (typeof multiple !== "string" || single !== undefined))) {
+      return refuse(res, "Choose one agent filter.");
+    }
+    const agentIds = multiple === undefined ? (single?.trim() ? [single.trim()] : [])
+      : [...new Set(multiple.split(",").map(id => id.trim()))];
+    if (agentIds.length > 200 || agentIds.some(id => !id || id.length > 80)) {
+      return refuse(res, "Choose up to 200 valid agent IDs.");
+    }
+    const agentId = agentIds.length === 1 ? agentIds[0] : null;
 
     const productId =
       typeof req.query.productId === "string" && req.query.productId.trim()
@@ -75,23 +84,27 @@ export const getProductSales = async (req, res) => {
       req.query.groupBy === undefined ? "day" : readGroupBy(req.query.groupBy);
     if (!groupBy) return refuse(res, "groupBy must be day, week or month");
 
-    const data = await productSales({
+    const warehouseId = req.warehouseScope?.warehouseId ?? null;
+    const [data, agentOptions] = await Promise.all([productSales({
       from: range.start,
       to: range.end,
-      agentId,
+      agentIds,
       productId,
       groupBy,
       // The business view shows who sold it; one agent's view has no need
       withAgents: !agentId,
-      withUnsold: !req.warehouseScope?.warehouseId,
-      warehouseId: req.warehouseScope?.warehouseId ?? null,
-    });
+      withUnsold: !warehouseId,
+      warehouseId,
+    }), Agent.find({ ...warehouseFilter(warehouseId), status: "APPROVED", agentId: { $type: "string", $ne: "" } })
+      .select("agentId name -_id").sort({ name: 1, agentId: 1 }).lean()]);
 
     return res.json({
       success: true,
       from: range.from,
       to: range.to,
       agentId,
+      agentIds,
+      agentOptions,
       productId,
       groupBy,
       data,
