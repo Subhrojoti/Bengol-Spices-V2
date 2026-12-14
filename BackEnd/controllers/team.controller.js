@@ -7,8 +7,11 @@ import Product from "../models/Product.js";
 import Target from "../models/Target.js";
 import TeamRate from "../models/TeamRate.js";
 import Warehouse from "../models/Warehouse.js";
+import Order from "../models/Order.js";
 import { actorOf, refuse, runAdminOperation } from "../services/adminManagement.service.js";
-import { guardTeam } from "../services/teamScope.service.js";
+import { guardTeam, partnerWorkScope } from "../services/teamScope.service.js";
+import { listWorkspaceOrders } from "../services/orderWorkspace.service.js";
+import { leaderboardRange, rankLeaderboard } from "../services/leaderboard.service.js";
 import { TIER_FIELDS } from "../utils/pricing.js";
 import { TARGET_TYPES, windowEnd } from "../utils/targets.js";
 import { warehouseHandler } from "./warehouse.controller.js";
@@ -49,6 +52,48 @@ const workspace = async warehouseId => Agent.find({ warehouseId, status: "APPROV
 export const teamDeliveryPartners = warehouseHandler(async ({ warehouseScope: { warehouseId } }) => ({
   success: true, partners: await DeliveryPartner.find({ warehouseId, status: "ACTIVE" }).select("name").sort("name").lean(),
 }));
+
+export const teamOrderHistory = warehouseHandler(async ({ warehouseScope: { warehouseId }, query }) => {
+  const [agents, partners] = await Promise.all([
+    Agent.distinct("agentId", { warehouseId }), DeliveryPartner.distinct("_id", { warehouseId }),
+  ]);
+  return listWorkspaceOrders(query, { warehouseId, historyScope: {
+    $and: [partnerWorkScope(warehouseId), { warehouseId: { $ne: warehouseId } }],
+    $or: [{ agentId: { $in: agents } }, { "delivery.partnerId": { $in: partners } }],
+  } });
+});
+
+export const teamLeaderboard = warehouseHandler(async ({ warehouseScope: { warehouseId }, query }) => {
+  const { start, end } = leaderboardRange(query.from, query.to);
+  const period = { $gte: start, $lt: end };
+  const [agents, partners] = await Promise.all([
+    Agent.find({ warehouseId, status: "APPROVED", accessStatus: { $in: [null, "ACTIVE"] } }).select("agentId name").lean(),
+    DeliveryPartner.find({ warehouseId, status: "ACTIVE" }).select("name").lean(),
+  ]);
+  const [agentResults, partnerResults] = await Promise.all([
+    Order.aggregate([
+      { $match: { warehouseId, agentId: { $in: agents.map(agent => agent.agentId) }, createdAt: period, status: { $ne: "CANCELLED" } } },
+      { $group: { _id: "$agentId", sales: { $sum: "$totalAmount" }, orders: { $sum: 1 } } },
+    ]),
+    Order.aggregate([
+      { $match: { warehouseId, status: "DELIVERED", "delivery.deliveredAt": period, "delivery.partnerId": { $in: partners.map(partner => partner._id) } } },
+      { $group: { _id: "$delivery.partnerId", delivered: { $sum: 1 } } },
+    ]),
+  ]);
+  const sales = new Map(agentResults.map(row => [row._id, row]));
+  const deliveries = new Map(partnerResults.map(row => [String(row._id), row.delivered]));
+  const agentRows = rankLeaderboard(agents.map(agent => ({
+    agentId: agent.agentId, name: agent.name, sales: sales.get(agent.agentId)?.sales ?? 0, orders: sales.get(agent.agentId)?.orders ?? 0,
+  })), "SALES", agents.length);
+  const deliveryRows = partners.map(partner => ({ id: String(partner._id), name: partner.name, delivered: deliveries.get(String(partner._id)) ?? 0 }))
+    .sort((a, b) => b.delivered - a.delivered || a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
+  let previous = null, rank = 0;
+  return { success: true, agents: agentRows, partners: deliveryRows.map((partner, index) => {
+    if (previous !== partner.delivered) rank = index + 1;
+    previous = partner.delivered;
+    return { ...partner, rank };
+  }) };
+});
 const tiers = Object.values(TIER_FIELDS);
 
 export const listTeamRates = warehouseHandler(async ({ warehouseScope: { warehouseId }, query }) => {

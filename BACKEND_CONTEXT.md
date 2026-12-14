@@ -18,8 +18,16 @@ Teams reuse the existing warehouse ownership field and stock ledger with
 distinct `TM-…` IDs. Ordinary warehouses retain their feature flags.
 Admin transfers stock from Main; checkout and cancellation transact against
 the saved workspace stock. Sales and cash reports default to Main and can
-select a team. Existing order/payment ownership is preserved, and active
-orders and pending payment operations can block a roster move. Team rates
+select a team. Main/Team roster changes take effect for new orders even when
+staff have active orders or pending payments. Existing orders retain their
+original stock, rates and reporting ownership. Already assigned partners
+can finish deliveries, pickups and collections after a Main/Team move.
+Sequential mobile cash and offline UPI receipts release the store lock before
+replying, so the next instalment can begin as soon as the prior one succeeds.
+Team Leaders can view their current members' earlier orders in a read-only
+history and their managed stores under Stores. The team leaderboard ranks
+current agents by non-cancelled order value and current delivery partners
+by completed deliveries on team orders over the past 30 days. Team rates
 apply per product and channel with priority individual agent, team, location
 override, then catalogue defaults. Product channel blocks apply throughout.
 Team targets use existing agent progress and carry no financial reward.

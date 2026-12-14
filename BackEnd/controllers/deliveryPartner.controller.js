@@ -13,6 +13,7 @@ import { signDeliverySession } from "../utils/deliverySession.js";
 import { revokeSession } from "../utils/sessionRevocation.js";
 import { populatePartnerStores, pickupStoreSnapshot } from "../services/partnerDeliveryRead.service.js";
 import { mainOrderLink, scopedOrderLink, warehouseFilter } from "../services/warehouseAccess.service.js";
+import { partnerWorkScope } from "../services/teamScope.service.js";
 import {
   COULD_NOT_DELIVER_REASONS,
   getDeliverySettings,
@@ -348,7 +349,7 @@ export const getMyAssignedOrders = async (req, res) => {
     if (withPlanning) res.setHeader("Cache-Control", "no-store");
     const orders = await Order.find({
       "delivery.partnerId": partnerId,
-      ...warehouseFilter(req.user.warehouseId),
+      ...partnerWorkScope(req.user.warehouseId),
       ...(orderId && { orderId }),
       status: {
         $in: ["ASSIGNED", "SHIPPED", "OUT_FOR_DELIVERY"],
@@ -438,7 +439,7 @@ export const getDeliveryPartnerDashboard = async (req, res) => {
 
     const activeDeliveries = await Order.countDocuments({
       "delivery.partnerId": partnerId,
-      ...warehouseFilter(req.user.warehouseId),
+      ...partnerWorkScope(req.user.warehouseId),
       status: { $in: ["ASSIGNED", "SHIPPED", "OUT_FOR_DELIVERY"] },
     });
 
@@ -447,7 +448,7 @@ export const getDeliveryPartnerDashboard = async (req, res) => {
       status: {
         $in: ["PICKUP_ASSIGNED", "PICKED_UP", "RECEIVED_AT_WAREHOUSE"],
       },
-    } }, ...scopedOrderLink(req.user.warehouseId), { $count: "total" }]);
+    } }, ...scopedOrderLink(partnerWorkScope(req.user.warehouseId).warehouseId), { $count: "total" }]);
     const totalPendingPickups = pendingPickups?.total || 0;
 
     /* ============================

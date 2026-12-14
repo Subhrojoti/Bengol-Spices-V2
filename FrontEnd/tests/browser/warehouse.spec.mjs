@@ -133,6 +133,8 @@ test("Team Leader navigation stays inside the team and hides cash without permis
       await route.fulfill({ json: { success: true } });
     },
     [prefix + "/rates"]: route => route.fulfill({ json: { agents: [], products: [], rates: [], total: 0 } }),
+    [prefix + "/order-history"]: route => route.fulfill({ json: { orders: [{ orderId: "EARLIER-ORDER", storeName: "Existing store", status: "SHIPPED", totalAmount: 15, dueAmount: 15 }], pages: 1 } }),
+    [prefix + "/leaderboard"]: route => route.fulfill({ json: { agents: [{ agentId: "EAST-A", name: "East agent", sales: 125, rank: 1 }], partners: [{ id: "east-driver", name: "East driver", delivered: 1, rank: 1 }] } }),
   } });
   await page.goto("/employee/teams/" + team.warehouseId + "/orders");
   const navigation = page.getByRole("navigation", { name: "Team sections" });
@@ -147,6 +149,12 @@ test("Team Leader navigation stays inside the team and hides cash without permis
   await navigation.getByRole("link", { name: "Rates" }).click();
   await expect(page).toHaveURL("/employee/teams/" + team.warehouseId + "/rates");
   await expect(page.getByLabel("Rates for")).toBeVisible();
+  await navigation.getByRole("link", { name: "Earlier orders" }).click();
+  await expect(page.getByRole("heading", { name: /EARLIER-ORDER/ })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Cancel order" })).toHaveCount(0);
+  await navigation.getByRole("link", { name: "Leaderboard" }).click();
+  await expect(page.getByRole("cell", { name: "East agent" })).toBeVisible();
+  await expect(page.getByRole("cell", { name: "East driver" })).toBeVisible();
   await page.getByRole("link", { name: "All teams" }).click();
   await expect(page.getByRole("link", { name: "East team" })).toBeVisible();
 });

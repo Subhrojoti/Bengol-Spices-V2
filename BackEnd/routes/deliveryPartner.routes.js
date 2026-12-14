@@ -42,7 +42,7 @@ router.get(
 router.get("/orders", protect, isDeliveryPartner, getMyAssignedOrders);
 router.get("/collections", protect, isDeliveryPartner, getPartnerCollections);
 router.get("/orders/:orderId/payments", protect, isDeliveryPartner, getMobilePaymentHistory);
-router.post("/orders/:orderId/payments", protect, isDeliveryPartner, storeOperation(collectDeliveryPayment));
+router.post("/orders/:orderId/payments", protect, isDeliveryPartner, collectDeliveryPayment);
 router.post("/orders/:orderId/payment-qr", protect, isDeliveryPartner, storeOperation(createDeliveryQr));
 router.get("/orders/:orderId/payment-qr", protect, isDeliveryPartner, recoverDeliveryQr);
 router.get("/orders/:orderId/payment-qr/:qrCodeId", protect, isDeliveryPartner, deliveryQrStatus);

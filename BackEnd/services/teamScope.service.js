@@ -5,8 +5,19 @@ import TeamRate from "../models/TeamRate.js";
 export const teamIdPattern = /^TM-[A-F0-9]{16}$/;
 export const isTeam = id => typeof id === "string" && teamIdPattern.test(id);
 
+// An existing partner assignment survives Main/Team moves. Named warehouse
+// boundaries still apply. Callers must also verify the saved partner identity.
+export const partnerWorkScope = warehouseId => ({
+  warehouseId: !warehouseId || isTeam(warehouseId) ? { $in: [null, teamIdPattern] } : warehouseId,
+});
+
+export const canContinuePartnerWork = (currentWorkspace, orderWorkspace) =>
+  (currentWorkspace ?? null) === (orderWorkspace ?? null) ||
+  ((!currentWorkspace || isTeam(currentWorkspace)) && (!orderWorkspace || isTeam(orderWorkspace)));
+
 export const teamPermissions = team => ({
   canViewDashboardSummary: true,
+  canViewStores: true,
   canGetAllOrders: true,
   canConfirmOrders: true,
   canCancelOrders: true,

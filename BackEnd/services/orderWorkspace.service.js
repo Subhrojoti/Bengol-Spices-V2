@@ -56,8 +56,12 @@ const labelsFor = async (rows, warehouseId) => {
     storeImage: storeMap.get(o.consumerId)?.image?.url || "" }));
 };
 
-export const listWorkspaceOrders = async (query, { activeOnly = false, warehouseId = null } = {}) => {
+export const listWorkspaceOrders = async (query, { activeOnly = false, warehouseId = null, historyScope } = {}) => {
   const { filter, statusMatch, dateBasis, page: wanted, pageSize } = await workspaceFilter(query, warehouseId);
+  if (historyScope) {
+    delete filter.warehouseId;
+    filter.$and = [...(filter.$and || []), historyScope];
+  }
   // Server-controlled scope: a supplied status cannot override active-only reads.
   if (activeOnly) filter.$and = [...(filter.$and || []), { status: { $in: ACTIVE_ORDER_STATUSES } }];
   // Facets share the same filtered read. Status counts retain the other filters

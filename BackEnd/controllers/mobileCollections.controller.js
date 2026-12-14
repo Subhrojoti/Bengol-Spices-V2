@@ -5,11 +5,16 @@ import { mayReadStoreHistory } from "../services/storeAccess.service.js";
 import { applyDuePayment } from "../services/payment.service.js";
 import { paymentTotals, publicPayment } from "../utils/paymentTotals.js";
 import { partnerCollectionFilter } from "../services/partnerDeliveryRead.service.js";
+import { withStoreLocks } from "../services/storeOperation.service.js";
 
-const handle = (work) => async (req, res) => {
+const handle = (work) => async (req, res, next) => {
   res.setHeader("Cache-Control", "no-store");
   try { await work(req, res); }
-  catch (error) { console.error("MOBILE COLLECTION ERROR:", error.message); res.status(500).json({ success: false, message: "Could not load or record payment. Retry with the same request identifier." }); }
+  catch (error) {
+    if (error.status === 409) return next(error);
+    console.error("MOBILE COLLECTION ERROR:", error.message);
+    res.status(500).json({ success: false, message: "Could not load or record payment. Retry with the same request identifier." });
+  }
 };
 const scopedOrder = async (req) => {
   if (typeof req.params.orderId !== "string" || req.params.orderId.length > 100) return null;
@@ -32,12 +37,18 @@ export const getMobilePaymentHistory = handle(async (req, res) => {
 export const collectDeliveryPayment = handle(async (req, res) => {
   if (!req.body.clientRequestId) return res.status(400).json({ success: false, message: "A payment request identifier is required" });
   if (req.body.method === "UPI" && (typeof req.body.note !== "string" || req.body.note.trim().length < 3)) return res.status(400).json({ success: false, message: "Enter the UPI transaction reference for office verification" });
-  const partner = await DeliveryPartner.findById(req.user.id).select("name").lean();
-  const result = await applyDuePayment({ orderId: req.params.orderId, amount: req.body.amount, method: req.body.method,
+  const orderId = req.params.orderId;
+  const [partner, order] = await Promise.all([
+    DeliveryPartner.findById(req.user.id).select("name").lean(),
+    Order.findOne({ orderId }).select("consumerId").lean(),
+  ]);
+  const recordPayment = () => applyDuePayment({ orderId, amount: req.body.amount, method: req.body.method,
     note: typeof req.body.note === "string" ? req.body.note.trim().slice(0, 500) : undefined,
     clientRequestId: req.body.clientRequestId, partnerWarehouseId: req.user.warehouseId,
     collector: { id: String(req.user.id), role: "DELIVERY_PARTNER", name: partner?.name || "" },
   });
+  // Release the store lock before replying so a sequential instalment can start immediately.
+  const result = order?.consumerId ? await withStoreLocks([order.consumerId], recordPayment) : await recordPayment();
   if (!result.ok) return res.status(result.code).json({ success: false, message: result.message });
   res.json({ success: true, paidAmount: result.order.paidAmount, dueAmount: result.order.dueAmount, payment: publicPayment(result.payment), replayed: Boolean(result.replayed), paymentVerification: result.payment.verification?.status || null });
 });

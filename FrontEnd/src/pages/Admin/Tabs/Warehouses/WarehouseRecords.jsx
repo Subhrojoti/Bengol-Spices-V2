@@ -15,6 +15,7 @@ import useBillExport from "../Bills/useBillExport";
 const money = new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", maximumFractionDigits: 2 });
 export default function WarehouseRecords({ id, section, warehouseName, canConfirm, team = false, canAssignDelivery = false }) {
   const orders = section === "orders";
+  const history = section === "order-history";
   const bills = section === "bills";
   const [query, setQuery] = useState("");
   const [page, setPage] = useState(1);
@@ -28,8 +29,8 @@ export default function WarehouseRecords({ id, section, warehouseName, canConfir
   useEffect(() => () => operation.current?.abort(), []);
   const billExport = useBillExport(id);
   const billFilters = { q: query.trim() };
-  const request = useWarehouseData(id, section, { [orders || bills ? "q" : "search"]: query, page });
-  const rows = request.data?.[section];
+  const request = useWarehouseData(id, section, { [orders || history || bills ? "q" : "search"]: query, page });
+  const rows = request.data?.[history ? "orders" : section];
   const refreshOrders = () => { request.refresh(); setRevision(value => value + 1); };
   const bulk = useBulkOrderConfirmation({ enabled: orders && canConfirm, filters: { q: query },
     eligibleCount: request.data ? request.data.counts?.PLACED || 0 : undefined, warehouseId: id, onComplete: refreshOrders });
@@ -54,7 +55,7 @@ export default function WarehouseRecords({ id, section, warehouseName, canConfir
   };
   return <section className="space-y-3">
     <div className="flex flex-wrap items-end justify-between gap-3">
-      <label className="block w-full max-w-sm text-sm text-slate-700">Search {section}<input className={field} type="search" value={query}
+      <label className="block w-full max-w-sm text-sm text-slate-700">Search {history ? "earlier orders" : section}<input className={field} type="search" value={query}
         disabled={Boolean(billExport.format)} onChange={event => { setQuery(event.target.value); setPage(1); }} /></label>
       {bills && <BillExportButtons total={request.data?.total} disabled={Boolean(download)} buttonClass={button}
         billExport={billExport} filters={billFilters} />}
@@ -67,12 +68,13 @@ export default function WarehouseRecords({ id, section, warehouseName, canConfir
     <BulkConfirmationControls bulk={bulk} />
     {error && <p role="alert" className="text-sm text-rose-700">{error}</p>}
     {orders && nearest ? <NearestOrderStores bulk={bulk} filters={{ q: query }} warehouseId={id} warehouseName={warehouseName} revision={revision} /> : !rows ? <WarehouseReadState request={request} /> : <>
-      {rows.length === 0 && <p className="text-sm text-slate-600">No matching {section} in this warehouse.</p>}
+      {rows.length === 0 && <p className="text-sm text-slate-600">No matching {history ? "earlier orders" : section} in this {team ? "team" : "warehouse"}.</p>}
       {rows.map(row => <article key={row.id || row.orderId || row.consumerId} className="rounded-xl border border-slate-200 bg-white p-3 text-sm">
         <div className="flex items-center gap-2">{orders && <OrderSelection bulk={bulk} order={row} />}
           <h2 className="font-semibold text-slate-900">{row.storeName} · {row.invoiceNumber || row.orderId || row.consumerId}</h2></div>
-        <p className="text-slate-700">{orders || bills ? `${row.status} · ${money.format(row.billAmount ?? row.totalAmount)} · ${money.format(row.dueAmount)} due` :
+        <p className="text-slate-700">{orders || history || bills ? `${row.status} · ${money.format(row.billAmount ?? row.totalAmount)} · ${money.format(row.dueAmount)} due` :
           `${row.ownerName} · ${row.phone} · ${row.storeType} · ${row.address?.city || ""} · ${row.currentAgentId}`}</p>
+        {history && <p className="text-slate-600">{[row.agentName, row.createdAt && new Date(row.createdAt).toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata" })].filter(Boolean).join(" · ")}</p>}
         {bills && <button className={`${button} mt-2`} disabled={Boolean(download || billExport.format)} onClick={() => invoice(row.orderId)}>{download === row.orderId ? "Downloading…" : "Download invoice"}</button>}
         {orders && canConfirm && row.status === "PLACED" && <button className={`${button} mt-2`} disabled={confirming || bulk.busy} onClick={() => setConfirmation(row)}>Confirm order</button>}
         {orders && team && <TeamOrderActions id={id} row={row} canAssignDelivery={canAssignDelivery} refresh={refreshOrders} invoice={invoice} downloading={Boolean(download)} />}

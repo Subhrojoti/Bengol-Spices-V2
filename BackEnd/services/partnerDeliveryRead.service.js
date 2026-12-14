@@ -1,11 +1,12 @@
 import Agent from "../models/Agent.js";
 import Order from "../models/Order.js";
 import { warehouseFilter } from "./warehouseAccess.service.js";
+import { partnerWorkScope } from "./teamScope.service.js";
 
 export const partnerCollectionFilter = (partnerId, warehouseId) => ({
   "delivery.partnerId": partnerId,
   $or: [{ status: "DELIVERED" }, {
-    status: { $in: ["ASSIGNED", "SHIPPED", "OUT_FOR_DELIVERY"] }, ...warehouseFilter(warehouseId),
+    status: { $in: ["ASSIGNED", "SHIPPED", "OUT_FOR_DELIVERY"] }, ...partnerWorkScope(warehouseId),
   }],
 });
 

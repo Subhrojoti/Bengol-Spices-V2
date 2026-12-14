@@ -154,13 +154,36 @@ function TeamReturns({ id }) {
   </section>;
 }
 
+const rupees = new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR" });
+
+function TeamLeaderboard({ id }) {
+  const request = useWarehouseData(id, "leaderboard");
+  if (!request.data) return <WarehouseReadState request={request} />;
+  const groups = [
+    { title: "Agents by sales", rows: request.data.agents, keyOf: row => row.agentId, metric: "Order value", valueOf: row => rupees.format(row.sales) },
+    { title: "Delivery partners by completed deliveries", rows: request.data.partners, keyOf: row => row.id, metric: "Delivered", valueOf: row => row.delivered },
+  ];
+  return <section className="space-y-4">
+    <p className="text-sm text-slate-600">Last 30 days for current members. Rankings use orders placed under this team.</p>
+    <div className="grid gap-4 lg:grid-cols-2">{groups.map(({ title, rows, keyOf, metric, valueOf }) => <section className={card} key={title}>
+      <h2 className="font-semibold text-slate-900">{title}</h2>
+      {rows.length ? <table className="w-full text-left text-sm">
+        <thead><tr className="text-slate-600"><th scope="col" className="p-2">Rank</th><th scope="col" className="p-2">Member</th><th scope="col" className="p-2 text-right">{metric}</th></tr></thead>
+        <tbody>{rows.map(row => <tr className="border-t border-slate-200" key={keyOf(row)}>
+          <td className="p-2">{row.rank}</td><td className="p-2">{row.name}</td><td className="p-2 text-right tabular-nums">{valueOf(row)}</td>
+        </tr>)}</tbody>
+      </table> : <p className="text-sm text-slate-600">No active members in this group.</p>}
+    </section>)}</div>
+  </section>;
+}
+
 function TeamWorkspace() {
   const { id, section = "dashboard" } = useParams();
   const request = useWarehouseData(id);
   const roster = useWarehouseData(null, "teams", null, section === "settings");
   if (!request.data) return <WarehouseReadState request={request} />;
   const { admin, warehouse, permissions } = request.data;
-  const sections = { dashboard: "Dashboard", orders: "Orders", bills: "Bills", "product-sales": "Product Sales",
+  const sections = { dashboard: "Dashboard", leaderboard: "Leaderboard", orders: "Orders", "order-history": "Earlier orders", stores: "Stores", bills: "Bills", "product-sales": "Product Sales",
     rates: "Rates", targets: "Targets", inventory: "Stock",
     ...((admin || permissions.canVerifyPayments) && { cash: "Cash Verification" }),
     ...(admin && { returns: "Returns", staff: "Members", settings: "Team settings" }) };
@@ -171,9 +194,11 @@ function TeamWorkspace() {
       to={`../${id}/${key}`} aria-current={key === section ? "page" : undefined} className={key === section ? primary : button}>{label}</Link>)}</nav>
     {!sections[section] ? <p>This section is unavailable for your account.</p> : <>
       {section === "dashboard" && <WarehouseDashboard key={id} id={id} />}
+      {section === "leaderboard" && <TeamLeaderboard key={id} id={id} />}
+      {section === "order-history" && <p className="text-sm text-slate-600">Earlier orders from current members. Manage them in their original workspace.</p>}
       {section === "product-sales" && <ProductSales key={id} warehouseId={id} warehouseName={warehouse.name} />}
       {section === "cash" && <CashVerification key={id} workspaceId={id} agentsOnly={!admin} />}
-      {["orders", "bills"].includes(section) && <WarehouseRecords key={`${id}:${section}`} section={section} id={id} warehouseName={warehouse.name} canConfirm team canAssignDelivery={admin || permissions.canAssignDelivery === true} />}
+      {["orders", "order-history", "stores", "bills"].includes(section) && <WarehouseRecords key={`${id}:${section}`} section={section} id={id} warehouseName={warehouse.name} canConfirm team canAssignDelivery={admin || permissions.canAssignDelivery === true} />}
       {section === "inventory" && <WarehouseInventory key={id} id={id} admin={admin} canManage={admin} team />}
       {section === "returns" && <TeamReturns key={id} id={id} />}
       {section === "staff" && <WarehouseStaff key={id} id={id} team />}

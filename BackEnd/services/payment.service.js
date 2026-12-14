@@ -12,6 +12,7 @@ import { updateTargetProgress } from "./target.service.js";
 import { syncAfterSale } from "./salesTarget.service.js";
 import { publish } from "./liveEvents.js";
 import { managesStore } from "./storeAccess.service.js";
+import { canContinuePartnerWork } from "./teamScope.service.js";
 import {
   needsVerification,
   pendingVerification,
@@ -142,7 +143,7 @@ export const applyDuePayment = async ({
         : String(order.delivery?.partnerId) === String(actor.id) && ["ASSIGNED", "SHIPPED", "OUT_FOR_DELIVERY", "DELIVERED"].includes(order.status));
       if (!authorised) return refuse(403, "You are not allowed to collect payment for this order");
       const activePartnerReceipt = actor.role === "DELIVERY_PARTNER" && !gatewayVerified && order.status !== "DELIVERED";
-      if (activePartnerReceipt && (order.warehouseId ?? null) !== partnerWarehouseId) {
+      if (activePartnerReceipt && !canContinuePartnerWork(partnerWarehouseId, order.warehouseId)) {
         return refuse(403, "This active delivery is outside your current warehouse.");
       }
       let previous;
@@ -163,7 +164,7 @@ export const applyDuePayment = async ({
       // Serialize a new offline receipt with partner transfers. A captured QR
       // is reconciled through its original gateway claim, including after a move.
       if (activePartnerReceipt) {
-        const partner = await DeliveryPartner.updateOne({ _id: actor.id, status: "ACTIVE", warehouseId: order.warehouseId ?? null },
+        const partner = await DeliveryPartner.updateOne({ _id: actor.id, status: "ACTIVE", warehouseId: partnerWarehouseId },
           { $inc: { activityVersion: 1 } }, { session, timestamps: false });
         if (!partner.matchedCount) return refuse(403, "This active delivery is outside your current warehouse.");
       }

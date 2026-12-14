@@ -141,20 +141,18 @@ export const updateWarehouseStaff = warehouseHandler(req => {
       before = staff.warehouseId ?? null;
       after = input.assigned ? warehouseId : null;
       if (before && after && isTeam(before) !== isTeam(after)) refuse("Remove the current team or warehouse assignment first.", 409);
-      if (req.warehouseScope.team || isTeam(before)) {
+      const teamMove = isTeam(before) || isTeam(after);
+      if (teamMove) {
         await guardTeam(warehouseId, req.user, session);
         if (before !== warehouseId) await guardTeam(before, req.user, session);
-        if (role === "AGENT" && await Order.exists({ agentId: staff.agentId, status: { $nin: ["DELIVERED", "CANCELLED"] } }).session(session)) {
-          refuse("Resolve the agent's active orders before changing their team.", 409);
-        }
       }
       if (currentRevision !== (staff.warehouseRevision || 0) || (!input.assigned && before !== warehouseId) || before === after) refuse("Assignment changed or is already set. Refresh and review again.", 409);
-      if (role === "DELIVERY_PARTNER") {
+      if (!teamMove && role === "DELIVERY_PARTNER") {
         if (await Order.exists({ "delivery.partnerId": staff._id, status: { $nin: ["DELIVERED", "CANCELLED"] } }).session(session)
           || await Return.exists({ "pickup.partnerId": staff._id, status: { $in: activeReturns } }).session(session)) refuse("Resolve the partner’s active deliveries or return pickups first.", 409);
       }
       const collector = role === "AGENT" ? { agentId: staff.agentId, purpose: "ORDER_INITIAL" } : { "collectedBy.id": staffId, "collectedBy.role": role };
-      if (await GatewayPayment.exists({ ...collector, status: { $in: unsettledGateway } }).session(session)) refuse("Resolve the pending online payment or QR first.", 409);
+      if (!teamMove && await GatewayPayment.exists({ ...collector, status: { $in: unsettledGateway } }).session(session)) refuse("Resolve the pending online payment or QR first.", 409);
       await model.updateOne({ _id: staff._id }, { $set: { warehouseId: after }, $inc: { warehouseRevision: 1 } }, { session });
     }
     if (input.assigned) {

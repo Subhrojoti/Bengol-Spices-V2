@@ -11,7 +11,7 @@ Object.assign(labels, { canViewWarehouseInventory: "View warehouse inventory", c
 
 export default function WarehouseStaff({ id, permissionKeys, team = false }) {
   const [role, setRole] = useState("AGENT");
-  const [view, setView] = useState("assigned");
+  const [view, setView] = useState(team ? "eligible" : "assigned");
   const [page, setPage] = useState(1);
   const [search, setSearch] = useState("");
   const [selected, setSelected] = useState(null);
@@ -42,6 +42,7 @@ export default function WarehouseStaff({ id, permissionKeys, team = false }) {
     {selected && <div className="space-y-3 rounded-xl border border-slate-200 bg-white p-4">
       <h3 className="font-semibold">{selected.assigned ? (role === "EMPLOYEE" && selected.member.assigned ? "Update access for" : "Assign") : "Remove warehouse assignment for"} {selected.member.name}</h3>
       {role !== "EMPLOYEE" && <p className="text-sm text-slate-600">Current assignment {selected.member.warehouseId || "Main Operations"}. Existing orders keep their original ownership.</p>}
+      {team && <p className="text-sm text-slate-600">The change applies immediately. New orders use the new assignment. Existing deliveries stay with their assigned partner.</p>}
       {role === "EMPLOYEE" && selected.assigned && <fieldset className="grid gap-2 sm:grid-cols-2" disabled={busy}><legend className="mb-2 text-sm">Warehouse permissions</legend>
         {permissionKeys.map(key => <label className="flex items-center gap-2 text-sm text-slate-700" key={key}>
           <input type="checkbox" checked={selected.permissions[key] === true} onChange={event => setSelected({ ...selected,

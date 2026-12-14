@@ -47,8 +47,7 @@ const handle = (work, gatewayMessage = "Could not reach the payment gateway. Ret
 };
 
 export const createDeliveryQr = handle(async (req, res) => {
-  // An active assignment belongs to the partner's current workspace.
-  // An assigned delivered order remains collectible in its original scope.
+  // A saved assignment remains collectible after a Main/Team move.
   const order = await Order.findOne({ orderId: req.params.orderId,
     ...partnerCollectionFilter(req.user.id, req.user.warehouseId),
   }).lean();

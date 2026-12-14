@@ -13,6 +13,7 @@ import mongoose from "mongoose";
 import { managesStore, historyConsumerIds, mayReadStoreHistory } from "../services/storeAccess.service.js";
 import { pickupStoreSnapshot } from "../services/partnerDeliveryRead.service.js";
 import { mainOrderLink, scopedOrderLink, warehouseFilter } from "../services/warehouseAccess.service.js";
+import { canContinuePartnerWork, partnerWorkScope } from "../services/teamScope.service.js";
 
 const officeReturnsScope = req => req.warehouseScope?.team ? scopedOrderLink(req.warehouseScope.warehouseId) : mainOrderLink();
 
@@ -27,7 +28,7 @@ const returnActor = async (order, user) => {
     return { id: agent.agentId, name: agent.name, role: "AGENT" };
   }
   if (user.role === "DELIVERY_PARTNER" && String(order.delivery?.partnerId) === String(user.id)
-    && (order.warehouseId ?? null) === (user.warehouseId ?? null)) {
+    && canContinuePartnerWork(user.warehouseId, order.warehouseId)) {
     const partner = await DeliveryPartner.findById(user.id).select("name status").lean();
     if (partner?.status === "ACTIVE") return { id: String(partner._id), name: partner.name, role: "DELIVERY_PARTNER" };
   }
@@ -84,7 +85,7 @@ export const initiateReturn = async (req, res) => {
         const productIds = selected.map(line => line.productId).filter(Boolean);
         if (productIds.length) await Product.updateMany({ _id: { $in: productIds } }, { $inc: { catalogueWriteVersion: 1 } }, { session, timestamps: false });
         const atDelivery = actor.role === "DELIVERY_PARTNER";
-        if (atDelivery) await guardPartnerAssignment(req.user.id, session, order.warehouseId ?? null);
+        if (atDelivery) await guardPartnerAssignment(req.user.id, session, req.user.warehouseId ?? null);
         const year = new Date().getFullYear();
         const counter = await Counter.findOneAndUpdate({ _id: "return-" + year }, { $inc: { seq: 1 } }, { new: true, upsert: true, session });
         const returnId = "RET" + year + "-" + String(counter.seq).padStart(4, "0");
@@ -237,7 +238,7 @@ export const getAssignedReturns = async (req, res) => {
     // to collect: a partner is sent nothing about money (see below).
     const orders = orderIds.length ? await Order.find({
       orderId: { $in: orderIds },
-      ...warehouseFilter(req.user.warehouseId),
+      ...partnerWorkScope(req.user.warehouseId),
     })
       .select(
         "orderId consumerId deliveryAddress orderLocation products._id products.name products.quantity products.uom products.image",
@@ -326,7 +327,7 @@ export const updateReturnStatus = async (req, res) => {
 
     const returnRequest = await Return.findOne({ returnId });
 
-    if (!returnRequest || !await Order.exists({ orderId: returnRequest.orderId, ...warehouseFilter(req.user.warehouseId) })) {
+    if (!returnRequest || !await Order.exists({ orderId: returnRequest.orderId, ...partnerWorkScope(req.user.warehouseId) })) {
       return res.status(404).json({
         success: false,
         message: "Return not found",

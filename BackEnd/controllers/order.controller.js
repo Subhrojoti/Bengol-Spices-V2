@@ -2,7 +2,7 @@ import crypto from "crypto";
 import { guardPartnerAssignment } from "../services/deliveryPartnerActivity.service.js";
 import { warehouseFilter } from "../services/warehouseAccess.service.js";
 import WarehouseStock from "../models/WarehouseStock.js";
-import { guardTeam, isTeam, teamStock } from "../services/teamScope.service.js";
+import { guardTeam, isTeam, partnerWorkScope, teamStock } from "../services/teamScope.service.js";
 import { effectiveMinimum } from "../utils/orderMinimums.js";
 import { newOrderCredit, deliveredCredit } from "../utils/orderCredit.js";
 import { paymentTotals } from "../utils/paymentTotals.js";
@@ -1414,7 +1414,7 @@ export const updateDeliveryStatus = async (req, res) => {
     const { orderId } = req.params;
     const { status } = req.body;
 
-    const order = await Order.findOne({ orderId, ...warehouseFilter(req.user.warehouseId) });
+    const order = await Order.findOne({ orderId, ...partnerWorkScope(req.user.warehouseId) });
 
     if (!order) {
       return res.status(404).json({

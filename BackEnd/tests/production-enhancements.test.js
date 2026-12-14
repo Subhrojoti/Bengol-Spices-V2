@@ -3283,7 +3283,17 @@ test("delivery collections are scoped, idempotent, atomic and credit the origina
   const auth = partnerToken(p), body = { amount: 20, method: "UPI", clientRequestId: id(), note: "Reference synthetic" };
   assert.equal((await call("/delivery-partner/orders/O/payments", partnerToken(other))).status, 404);
   assert.equal((await call("/delivery-partner/orders/O/payments", auth, "POST", { ...body, method: "CARD" })).status, 400);
-  const first = await call("/delivery-partner/orders/O/payments", auth, "POST", body); assert.equal(first.status, 200); assert.equal(first.data.dueAmount, 79);
+  const locks = mongoose.model("OperationLock");
+  const deleteLock = locks.deleteOne;
+  try {
+    locks.deleteOne = async function (filter, ...args) {
+      if (filter.key === "store-management:S") await new Promise(resolve => setTimeout(resolve, 100));
+      return deleteLock.call(this, filter, ...args);
+    };
+    const first = await call("/delivery-partner/orders/O/payments", auth, "POST", body);
+    assert.equal(first.status, 200); assert.equal(first.data.dueAmount, 79);
+    assert.equal(await locks.exists({ key: "store-management:S" }), null);
+  } finally { locks.deleteOne = deleteLock; }
   const replay = await call("/delivery-partner/orders/O/payments", auth, "POST", body); assert.equal(replay.data.replayed, true); assert.equal(replay.data.dueAmount, 79);
   assert.equal((await call("/delivery-partner/orders/O/payments", auth, "POST", { ...body, amount: 21 })).status, 409);
   const payment = await Payment.findOne({ clientRequestId: body.clientRequestId }); assert.equal(payment.agentId, "A"); assert.equal(payment.collectedBy.role, "DELIVERY_PARTNER"); assert.equal(payment.verification.status, "PENDING");
@@ -4145,4 +4155,52 @@ test("main bulk billing skips cancelled invoices while preserving bill history",
     assert.equal(response.headers.get("x-invoices-included"), "1");
     await response.arrayBuffer();
   }
+});
+
+test("team moves preserve pending orders, pickups and store access and leaderboard counts team orders only", async () => {
+  const a = await person("MOVE-A"), outsider = await person("MOVE-OUTSIDE");
+  const ownedStore = await shop("MOVE-STORE", a), outsideStore = await shop("MOVE-OTHER", outsider);
+  const driver = await partner("MOVE-DRIVER"), otherDriver = await partner("MOVE-OTHER-DRIVER");
+  const employee = await Employee.create({ employeeId: "MOVE-E", name: "Team leader", email: "move@test.invalid", password: "hash" });
+  const employeeToken = jwt.sign({ id: String(employee._id), employeeId: employee.employeeId, role: "EMPLOYEE" }, process.env.JWT_SECRET);
+  const oldOrder = await rawOrder("MOVE-OPEN", ownedStore, a, {
+    status: "ASSIGNED", paidAmount: 0, dueAmount: 100, paymentStatus: "PENDING", delivery: { partnerId: driver._id },
+  });
+  await rawOrder("MOVE-UNRELATED", outsideStore, outsider, { status: "ASSIGNED", delivery: { partnerId: otherDriver._id } });
+  await Return.collection.insertOne({ returnId: "MOVE-PICKUP", orderId: oldOrder.orderId, consumerId: ownedStore.consumerId,
+    agentId: a.agentId, status: "PICKUP_ASSIGNED", pickup: { partnerId: driver._id } });
+  await GatewayPayment.create({ key: "qr:qr_moveFixture", agentId: a.agentId, status: "QR_OPEN", purpose: "ORDER_INITIAL" });
+
+  const created = await call("/api/warehouses/teams", admin(), "POST",
+    { name: "Move test", leaderId: String(employee._id), verifyCash: false, requestId: id() });
+  assert.equal(created.status, 200);
+  const { warehouseId } = created.data;
+  const path = "/api/warehouses/" + warehouseId;
+  for (const [role, member] of [["AGENT", a], ["DELIVERY_PARTNER", driver]]) {
+    const result = await call(path + "/staff/" + role + "/" + member._id, admin(), "PUT",
+      { assigned: true, expectedRevision: 0, requestId: id(), permissions: {} });
+    assert.equal(result.status, 200, JSON.stringify(result.data));
+  }
+  assert.equal((await Order.findOne({ orderId: oldOrder.orderId })).warehouseId, undefined);
+  assert.equal((await call(path + "/stores", employeeToken)).data.total, 1);
+  assert.equal((await call("/agent/store/my-stores", token(a))).status, 200);
+  assert.deepEqual((await call(path + "/order-history", employeeToken)).data.orders.map(row => row.orderId), [oldOrder.orderId]);
+  assert.equal((await call(path + "/orders/" + oldOrder.orderId + "/cancel", employeeToken, "PUT", { reason: "Scoped history" })).status, 404);
+  assert.equal((await call(path + "/order-history", token(a))).status, 403);
+  const credential = partnerToken(driver);
+  assert.deepEqual((await call("/delivery-partner/orders?view=mobile-planning", credential)).data.data.map(row => row.orderId), [oldOrder.orderId]);
+  assert.deepEqual((await call("/returns/delivery/assigned", credential)).data.data.map(row => row.returnId), ["MOVE-PICKUP"]);
+  const status = await call("/agent/orders/" + oldOrder.orderId + "/delivery-status", credential, "PUT", { status: "SHIPPED" });
+  assert.equal(status.status, 200, JSON.stringify(status.data));
+  await waitForStoreRelease(ownedStore.consumerId);
+  const receipt = await call("/delivery-partner/orders/" + oldOrder.orderId + "/payments", credential, "POST", { amount: 25, method: "CASH", clientRequestId: id() });
+  assert.equal(receipt.status, 200, JSON.stringify(receipt.data));
+  assert.equal((await Order.findOne({ orderId: oldOrder.orderId })).paidAmount, 25);
+  await rawOrder("MOVE-NEW-TEAM", ownedStore, a, { warehouseId, createdAt: new Date(Date.now() - 1000),
+    delivery: { partnerId: driver._id, deliveredAt: new Date(Date.now() - 1000) }, totalAmount: 125 });
+  await rawOrder("MOVE-CANCELLED", ownedStore, a, { warehouseId, status: "CANCELLED", totalAmount: 999, createdAt: new Date(Date.now() - 1000) });
+  const ranking = await call(path + "/leaderboard", employeeToken);
+  assert.equal(ranking.status, 200, JSON.stringify(ranking.data));
+  assert.deepEqual(ranking.data.agents.map(row => [row.agentId, row.sales]), [[a.agentId, 125]]);
+  assert.deepEqual(ranking.data.partners.map(row => [row.id, row.delivered]), [[String(driver._id), 1]]);
 });

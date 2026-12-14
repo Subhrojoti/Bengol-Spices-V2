@@ -11,7 +11,7 @@ import { downloadInvoice } from "../controllers/invoice.controller.js";
 import { storeOperation } from "../services/storeOperation.service.js";
 import { assignDeliveryPartner, cancelOrder, confirmOrder } from "../controllers/order.controller.js";
 import { approveCash, approveCashBulk, getCashPaymentDetail, getCashPayments, rejectCash } from "../controllers/cashVerification.controller.js";
-import { createTeamTarget, listTeamRates, listTeamTargets, listTeams, saveTeam, saveTeamRate, teamDeliveryPartners } from "../controllers/team.controller.js";
+import { createTeamTarget, listTeamRates, listTeamTargets, listTeams, saveTeam, saveTeamRate, teamDeliveryPartners, teamLeaderboard, teamOrderHistory } from "../controllers/team.controller.js";
 import { isTeam } from "../services/teamScope.service.js";
 import { assignReturnPickup, getAllReturns } from "../controllers/return.controller.js";
 import { previewBulkConfirmation, advanceBulkConfirmation, readBulkConfirmation } from "../controllers/bulkOrderConfirmation.controller.js";
@@ -45,6 +45,8 @@ router.put("/:warehouseId/orders/:orderId/confirm", requireWarehousePermission("
 router.put("/:warehouseId/orders/:orderId/cancel", teamOnly, requireWarehousePermission("canCancelOrders"), storeOperation(cancelOrder));
 router.put("/:warehouseId/orders/:orderId/assign", teamOnly, requireWarehousePermission("canAssignDelivery"), storeOperation(assignDeliveryPartner));
 router.get("/:warehouseId/delivery-partners", teamOnly, requireWarehousePermission("canAssignDelivery"), teamDeliveryPartners);
+router.get("/:warehouseId/order-history", teamOnly, requireWarehousePermission("canGetAllOrders"), teamOrderHistory);
+router.get("/:warehouseId/leaderboard", teamOnly, requireWarehousePermission("canViewDashboardSummary"), teamLeaderboard);
 router.get("/:warehouseId/returns", teamOnly, isAdmin, getAllReturns);
 router.put("/:warehouseId/returns/:returnId/assign-pickup", teamOnly, isAdmin, storeOperation(assignReturnPickup));
 router.get("/:warehouseId/rates", teamOnly, listTeamRates);
