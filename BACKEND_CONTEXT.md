@@ -5,6 +5,10 @@ Reviewed: **25 October 2026 (Asia/Calcutta)**. Repository HEAD at review:
 
 ## Purpose and scope
 
+Agent clock-out accepts a valid phone timestamp even when the device clock
+has drifted. The API bounds it by server clock-in, retained GPS evidence and
+receipt time. This also lets previously queued clock-outs retry successfully.
+
 **Agent choices in Product Sales, Orders and Bills (15 December 2026, local).**
 Pickers default to approved agents with active access, including approved
 legacy records with no access status. Blocked, Restricted, Deactivated and

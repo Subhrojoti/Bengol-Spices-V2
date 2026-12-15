@@ -902,6 +902,18 @@ test("Agent duty requires fresh GPS, prevents overlap and scopes live/history ac
   assert.equal(await AgentDutyPosition.countDocuments({ shiftId: shift }), 2);
   assert.equal(await AgentDuty.countDocuments({ agentId: a.agentId, open: true }), 0);
   assert.equal((await call(workspace + "?status=off", employee)).data.shifts.length, 1);
+  for (const offset of [-120_000, 120_000]) {
+    const started = await duty("/start", { location: { ...location, capturedAt: Date.now() } }, token(a), selectedDevice);
+    const endPath = `/${started.data.shift.id}/end`;
+    const clockOut = { endedAt: Date.now() + offset };
+    assert.equal((await duty(endPath, clockOut, token(other), selectedDevice)).status, 404);
+    const closed = await duty(endPath, clockOut, token(a), selectedDevice);
+    assert.equal(closed.status, 200);
+    assert.equal(closed.data.shift.open, false);
+    assert(Date.parse(closed.data.shift.endedAt) >= Date.parse(started.data.shift.startedAt));
+    assert(Date.parse(closed.data.shift.endedAt) <= Date.now());
+    assert.equal((await duty(endPath, clockOut, token(a), selectedDevice)).data.shift.endedAt, closed.data.shift.endedAt);
+  }
   await Agent.updateOne({ _id: a._id }, { $set: { warehouseId: null } });
   assert.equal((await call(`${workspace}/${shift}/track`, employee)).status, 404);
 });

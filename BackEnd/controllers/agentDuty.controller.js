@@ -118,18 +118,17 @@ export const recordAgentDutyLocations = handle(async req => {
 
 export const endAgentDuty = handle(async req => {
   const key = ownedShift(req);
-  const end = readTimestamp(req.body?.endedAt);
-  if (!end) fail(400, "Invalid clock-out time.");
+  const end = req.body?.endedAt;
+  if (!Number.isSafeInteger(end) || end <= 0 || !Number.isFinite(new Date(end).getTime())) fail(400, "Invalid clock-out time.");
   const shift = await mongoose.connection.transaction(async session => {
     const current = await AgentDuty.findOne(key).session(session).lean();
     if (!current) fail(404, "Duty session not found.");
     if (!current.open) return current;
-    if (end < current.startedAt) fail(400, "Clock-out time must follow clock-in.");
     const receivedAt = new Date();
     const last = await AgentDutyPosition.findOne({ shiftId: current._id, capturedAt: { $lte: receivedAt } })
       .sort({ capturedAt: -1 }).session(session).lean();
     // A delayed clock-out cannot be backdated before a recorded GPS fix.
-    const endedAt = new Date(Math.min(+receivedAt, Math.max(+end, last ? +last.capturedAt : +end)));
+    const endedAt = new Date(Math.min(+receivedAt, Math.max(end, +current.startedAt, last ? +last.capturedAt : 0)));
     const closed = await AgentDuty.findOneAndUpdate({ ...key, open: true },
       { $set: { endedAt, endRecordedAt: receivedAt, open: false } }, { session, new: true }).lean();
     await AgentDutyPosition.deleteMany({ shiftId: current._id, capturedAt: { $gt: endedAt } }).session(session);
