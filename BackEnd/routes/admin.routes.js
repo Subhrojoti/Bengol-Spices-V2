@@ -38,7 +38,7 @@ import { previewBulkConfirmation, advanceBulkConfirmation, readBulkConfirmation 
 import { getDispatchMappings, saveDispatchMapping, revokeDispatchMapping } from "../controllers/dispatchMapping.controller.js";
 import { getDeliveryPerformance, getPartnerOrders } from "../controllers/deliveryPerformance.controller.js";
 import { getPartnerCollections } from "../controllers/partnerCollections.controller.js";
-import { getBills, getBill, getBillOptions, downloadBills } from "../controllers/bills.controller.js";
+import { getBills, getBill, getBillOptions, getSelectableBills, downloadBills } from "../controllers/bills.controller.js";
 import { getStoreDues, getStoreDueOrders, getOfficeOrderPayments, recordOfficeCollection } from "../controllers/storeDues.controller.js";
 import { getAggregateMinimumSettings, updateAggregateMinimum } from "../controllers/aggregateOrderMinimum.controller.js";
 import { listOfficeStores, officeStoreOptions, updateOfficeStore } from "../controllers/officeStores.controller.js";
@@ -70,6 +70,8 @@ router.post("/delivery-codes/:orderId/reveal", checkPermission("canGetAllOrders"
 router.get("/bills", checkPermission("canViewBills"), getBills);
 router.get("/bills/options", checkPermission("canViewBills"), getBillOptions);
 router.get("/bills/download", checkPermission("canViewBills"), downloadBills);
+router.post("/bills/download", checkPermission("canViewBills"), downloadBills);
+router.get("/bills/selection", checkPermission("canViewBills"), getSelectableBills);
 router.get("/bills/:invoiceId", checkPermission("canViewBills"), getBill);
 router.get("/delivery-partners/:partnerId/purge-preview", checkPermission("canManageDeliveryPartners"), getDeliveryPartnerPurgePreview);
 router.post("/delivery-partners/:partnerId/purge", checkPermission("canManageDeliveryPartners"), executeDeliveryPartnerPurge);

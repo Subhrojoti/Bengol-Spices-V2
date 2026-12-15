@@ -4,7 +4,7 @@ import Agent from "../models/Agent.js";
 import { teamStock } from "./teamScope.service.js";
 import { findManagedStore } from "./storeAccess.service.js";
 import { effectiveMinimum } from "../utils/orderMinimums.js";
-import { blockedForStore } from "../utils/productAvailability.js";
+import { blockedForStore, orderableProducts } from "../utils/productAvailability.js";
 import { effectivePrice, getLocationOverrides } from "../utils/pricing.js";
 import { assertAggregateMinimum, requiredOrderPackets } from "./aggregateOrderMinimum.service.js";
 const refuse = (message, status = 400) => { throw Object.assign(new Error(message), { status, preflight: true }); };
@@ -25,7 +25,7 @@ export const preflightInitialPayment = async ({ agentId, payload, amount }) => {
       chain: (previous?.chain ?? true) && typeof item.uom === "string" && item.uom.trim().toLowerCase() === "chain",
       whole: (previous?.whole ?? true) && Number.isSafeInteger(Number(item.quantity)) });
   }
-  const [rows, overrides, agent] = await Promise.all([Product.find({ _id: { $in: [...lines.keys()] }, status: "ACTIVE" }).lean(),
+  const [rows, overrides, agent] = await Promise.all([Product.find({ _id: { $in: [...lines.keys()] }, ...orderableProducts }).lean(),
     getLocationOverrides(agentId, store.address?.state, store.address?.pincode ?? ""), Agent.findOne({ agentId }).select("+warehouseId").lean()]);
   const products = await teamStock(agent?.warehouseId, rows);
   if (products.length !== lines.size) refuse("A product is no longer available. Refresh the cart.");

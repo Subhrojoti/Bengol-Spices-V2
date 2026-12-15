@@ -1,5 +1,6 @@
 import express from "express";
 import {
+  addProductVariants,
   createProduct,
   getAgentCatalogue,
   getCataloguePreview,
@@ -8,6 +9,7 @@ import {
   getAllPublicProducts,
   getProductById,
   getSinglePublicProduct,
+  setProductVariantAvailability,
   updateProduct,
 } from "../controllers/product.controller.js";
 import { optionalAuth, protect } from "../middleware/auth.js";
@@ -24,6 +26,8 @@ router.get("/categories", protect, checkPermission("canManageProducts"), listPro
 router.post("/categories", protect, isAdmin, createProductCategory);
 router.post("/:productId/packet-to-chain/preview", protect, checkPermission("canManageProducts"), previewPacketToChain);
 router.post("/:productId/packet-to-chain", protect, checkPermission("canManageProducts"), convertPacketToChain);
+router.post("/:productId/variants", protect, checkPermission("canManageProducts"), addProductVariants);
+router.patch("/:productId/variant-availability", protect, checkPermission("canManageProducts"), setProductVariantAvailability);
 
 router.post(
   "/create",

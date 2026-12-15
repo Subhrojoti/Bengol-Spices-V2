@@ -103,3 +103,53 @@ test("invoice PDF retains packet units, precise net rates and the reported four-
   await fs.writeFile(new URL("invoice-packets-page-1.png", output), canvas.toBuffer("image/png"));
   await loadingTask.destroy();
 });
+
+test("new invoices show gross rates and line amounts with GST only in the tax summary", async () => {
+  const items = [
+    ["HALDI POWDER (50g)", 4, 143],
+    ["DHANIYA POWDER (50g)", 2, 135],
+    ["JEERA POWDER (50g)", 2, 220],
+    ["LAL MIRCH POWDER (50g)", 2, 210],
+  ].map(([name, quantity, inclusiveUnitPrice]) => {
+    const totalAmount = quantity * inclusiveUnitPrice;
+    const taxable = Math.round(totalAmount / 1.05 * 100) / 100;
+    return { name, quantity, inclusiveUnitPrice, totalAmount, unitPrice: taxable / quantity, gstAmount: totalAmount - taxable, gstRate: 5, uom: "chain", hsn: "0910" };
+  });
+  const invoice = { ...sample(4, "WEST BENGAL"), totalAmount: 1702, showInclusiveRates: true, items };
+  const order = { deliveryAddress: { state: "WEST BENGAL" }, products: items.map(item => ({ ...item, uom: "packet" })) };
+  const buffer = await generateInvoicePDFBuffer(invoice, order);
+  const task = getDocument({ data: new Uint8Array(buffer), standardFontDataUrl });
+  try {
+    const pdf = await task.promise;
+    assert.equal(pdf.numPages, 1);
+    const page = await pdf.getPage(1);
+    const { items: content } = await page.getTextContent();
+    const text = content.map(item => item.str).join(" ").replace(/\s+/g, " ");
+    for (const [name, quantity, rate, amount] of [
+      ["HALDI", "4 chains", "143.00", "572.00"], ["DHANIYA", "2 chains", "135.00", "270.00"],
+      ["JEERA", "2 chains", "220.00", "440.00"], ["LAL MIRCH", "2 chains", "210.00", "420.00"],
+    ]) assert.match(text, new RegExp(`${name}.*? ${quantity} ${rate} chain ${amount}`));
+    assert.match(text, /Total incl\. GST\s+10 chains\s+₹?\s*1,702\.00/);
+    const billingBlock = text.slice(0, text.indexOf("Amount Chargeable"));
+    assert.doesNotMatch(billingBlock, /CGST|SGST|IGST|Taxable|1,620\.95|Adjustment/);
+    const taxBlock = text.slice(text.indexOf("Amount Chargeable"));
+    for (const label of ["CGST", "SGST", "2.5%", "Taxable", "1,620.95", "81.05"]) assert(taxBlock.includes(label), label);
+
+    await fs.mkdir(output, { recursive: true });
+    const viewport = page.getViewport({ scale: 1.55 });
+    const canvas = createCanvas(Math.ceil(viewport.width), Math.ceil(viewport.height));
+    await page.render({ canvasContext: canvas.getContext("2d"), viewport }).promise;
+    await fs.writeFile(new URL("invoice-inclusive-example.png", output), canvas.toBuffer("image/png"));
+  } finally { await task.destroy(); }
+
+  const adjusted = await generateInvoicePDFBuffer({ ...invoice, totalAmount: 1699 }, { deliveryAddress: { state: "BIHAR" } });
+  const adjustmentTask = getDocument({ data: new Uint8Array(adjusted), standardFontDataUrl });
+  try {
+    const page = await (await adjustmentTask.promise).getPage(1);
+    const text = (await page.getTextContent()).items.map(item => item.str).join(" ").replace(/\s+/g, " ");
+    assert.match(text, /Adjustment \(-\)3\.00 Total incl\. GST/);
+    assert.match(text, /1,699\.00/);
+    assert.match(text, /IGST/);
+    assert.doesNotMatch(text, /CGST|SGST/);
+  } finally { await adjustmentTask.destroy(); }
+});

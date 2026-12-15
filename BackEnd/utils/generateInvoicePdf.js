@@ -2,6 +2,7 @@ import PDFDocument from "pdfkit";
 import fs from "fs";
 import { fileURLToPath } from "url";
 import { normalizeUnit, quantityWithUnit } from "./uom.js";
+import { invoiceAdjustment, invoiceInclusiveRate } from "./invoiceAmounts.js";
 
 /* ══════════════════════════════════════════════════════════════
    TAX INVOICE — a recreation of the company's Tally invoice
@@ -310,10 +311,12 @@ const buildInvoiceData = (invoice, order) => {
   const address = order?.deliveryAddress ?? {};
   const state = resolveState(address.state);
   const savedPhone = invoice.showStorePhone === true && typeof invoice.buyer?.phone === "string" ? invoice.buyer.phone.trim() : "";
+  const showInclusiveRates = invoice.showInclusiveRates === true;
 
   const items = (invoice.items ?? []).map((item, index) => {
     const total = Number(item.totalAmount) || 0;
     const tax = Number(item.gstAmount) || 0;
+    const taxable = round2(total - tax);
     const original = order?.products?.[index];
     const matchingLine = original?.name === item.name && Number(original.quantity) === Number(item.quantity);
 
@@ -321,8 +324,9 @@ const buildInvoiceData = (invoice, order) => {
       name: item.name ?? "",
       hsn: item.hsn ?? "",
       quantity: Number(item.quantity) || 0,
-      rate: Number(item.unitPrice) || 0,
-      taxable: round2(total - tax),
+      rate: showInclusiveRates ? invoiceInclusiveRate(item) : Number(item.unitPrice) || 0,
+      amount: showInclusiveRates ? total : taxable,
+      taxable,
       tax,
       gstRate: Number(item.gstRate) || 0,
       unit: normalizeUnit(item.uom || (matchingLine ? original.uom : "")) || "pcs",
@@ -401,6 +405,8 @@ const buildInvoiceData = (invoice, order) => {
       state,
     },
     items,
+    showInclusiveRates,
+    adjustment: showInclusiveRates ? invoiceAdjustment(invoice, grandTotal) : 0,
     totalQuantity: sumOf(items, "quantity"),
     totalUnit: new Set(items.map((item) => item.unit)).size === 1 ? items[0].unit : null,
     intraState,
@@ -606,7 +612,7 @@ const drawHeader = (doc, data, header, logo, pageNumber) => {
   return hb;
 };
 
-const drawItemsHeader = (doc, hb) => {
+const drawItemsHeader = (doc, hb, showInclusiveRates) => {
   hline(doc, BOX_L, BOX_R, hb);
   hline(doc, 37, 503, hb, 1); // Tally draws the table's top edge heavier
   hline(doc, 37, 503, hb + 30);
@@ -622,6 +628,10 @@ const drawItemsHeader = (doc, hb) => {
     ["per", 407],
     ["Amount", 448],
   ].forEach(([label, x]) => put(doc, label, x, hb + 13, { size: 9 }));
+  if (showInclusiveRates) {
+    put(doc, "incl. GST", (COL.rate + COL.per) / 2, hb + 25, { size: 8, align: "center" });
+    put(doc, "incl. GST", (COL.amount + COL.end) / 2, hb + 25, { size: 8, align: "center" });
+  }
 };
 
 /* Draws item rows from the given first baseline; returns the baseline of
@@ -664,7 +674,7 @@ const drawRows = (doc, rows, firstBaseline) => {
 
     put(doc, item.unit, 406, y, { size: 8, scale: fitScale(doc, item.unit, 18, { size: 8 }) });
 
-    const amount = money(item.taxable);
+    const amount = money(item.amount);
     put(doc, amount, 495, y, {
       font: F.b,
       align: "right",
@@ -692,7 +702,8 @@ const drawTaxLines = (doc, data, lastBaseline) => {
 };
 
 const taxLinesHeight = (data) =>
-  data.taxLines.length ? 38 + LINE * (data.taxLines.length - 1) : 0;
+  data.showInclusiveRates ? (data.adjustment ? 25 : 0)
+    : data.taxLines.length ? 38 + LINE * (data.taxLines.length - 1) : 0;
 
 const drawBodyFrame = (doc, hb, bodyBottom) => {
   COL_EDGES.forEach((x) => vline(doc, x, hb, bodyBottom));
@@ -723,7 +734,7 @@ const drawTotals = (doc, data, layout, bodyBottom, rupeeFont) => {
   vline(doc, BOX_R, bb, bb + 17);
   hline(doc, BOX_L, BOX_R, bb + 17);
 
-  put(doc, "Total", 240.6, bb + 11, { size: 9, align: "right" });
+  put(doc, data.showInclusiveRates ? "Total incl. GST" : "Total", 240.6, bb + 11, { size: 9, align: "right" });
   if (data.items.length) {
     const quantity = data.totalUnit ? quantityWithUnit(count(data.totalQuantity), data.totalUnit) : "Mixed units";
     put(doc, quantity, 343, bb + 11, {
@@ -876,7 +887,7 @@ const drawTotals = (doc, data, layout, bodyBottom, rupeeFont) => {
 
   /* ── Tax in words ── */
   const tw = tableBottom;
-  put(doc, "Tax Amount (in words) :", 39, tw + 16, { size: 9, scale: 81 });
+  put(doc, data.showInclusiveRates ? "GST included (in words)" : "Tax Amount (in words) :", 39, tw + 16, { size: 9, scale: 81 });
   layout.taxWords.forEach((line, i) =>
     put(doc, line.text, 133, tw + 16 + LINE * i, {
       font: F.b,
@@ -1028,7 +1039,7 @@ export const generateInvoicePDFBuffer = async (invoice, order = null) => {
         const isLast = i === plan.pages.length - 1;
 
         const hb = drawHeader(doc, data, header, logoImage, i + 1);
-        drawItemsHeader(doc, hb);
+        drawItemsHeader(doc, hb, data.showInclusiveRates);
 
         const lastBaseline = pageRows.length
           ? drawRows(doc, pageRows, plan.firstBaseline)
@@ -1050,7 +1061,14 @@ export const generateInvoicePDFBuffer = async (invoice, order = null) => {
           return;
         }
 
-        drawTaxLines(doc, data, lastBaseline);
+        if (data.showInclusiveRates) {
+          if (data.adjustment) {
+            put(doc, "Adjustment", 240, lastBaseline + 22, { font: F.bi, align: "right" });
+            put(doc, signedMoney(data.adjustment), 495, lastBaseline + 22, { font: F.b, align: "right" });
+          }
+        } else {
+          drawTaxLines(doc, data, lastBaseline);
+        }
         const lineCount = pageRows.reduce((total, row) => total + row.lines, 0);
         const bodyBottom = plan.bodyBottomFor(lineCount);
         drawBodyFrame(doc, hb, bodyBottom);

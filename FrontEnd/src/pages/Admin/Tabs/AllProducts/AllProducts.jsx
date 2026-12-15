@@ -120,9 +120,9 @@ const ProductCard = ({ product, onView, onEdit, onDelete }) => {
           </span>
         )}
 
-        {product.status === "INACTIVE" && (
+        {(product.variantBlocked || product.status === "INACTIVE") && (
           <span className="absolute left-3 top-3 rounded-full bg-slate-900/80 px-2 py-0.5 dark:bg-black/70 text-[11px] font-semibold text-white">
-            Inactive
+            {product.variantBlocked ? "Blocked" : "Inactive"}
           </span>
         )}
       </button>
@@ -145,12 +145,12 @@ const ProductCard = ({ product, onView, onEdit, onDelete }) => {
               className="rounded-lg p-1.5 text-slate-400 transition hover:bg-blue-50 hover:text-blue-600">
               <Pencil size={15} />
             </button>
-            <button
+            {onDelete && <button
               onClick={onDelete}
               title="Delete product"
               className="rounded-lg p-1.5 text-slate-400 transition hover:bg-rose-50 hover:text-rose-600">
               <Trash2 size={15} />
-            </button>
+            </button>}
           </div>
         </div>
 
@@ -461,7 +461,7 @@ export default function AllProducts() {
                 product={product}
                 onView={() => navigate(`${basePath}/allproducts/${product._id}`)}
                 onEdit={() => setEditTarget(product)}
-                onDelete={() => setDeleteTarget(product)}
+                onDelete={product.variantGroupId ? undefined : () => setDeleteTarget(product)}
               />
             ))}
           </div>
@@ -474,6 +474,7 @@ export default function AllProducts() {
       {editTarget && (
         <EditProductDetails
           product={editTarget}
+          variants={editTarget.variantGroupId ? products.filter(row => row.variantGroupId === editTarget.variantGroupId) : []}
           onClose={() => setEditTarget(null)}
           onSuccess={() => load(true)}
         />

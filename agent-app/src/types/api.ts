@@ -113,6 +113,7 @@ export interface Store {
 
 export interface PublicProduct {
   packSize?: string;
+  variantGroupId?: string;
   _id: string;
   name: string;
   title?: string;

@@ -2,6 +2,7 @@ import reportAdminError from "../../../../utils/reportAdminError";
 import useLatestRequest from "../../../../hooks/useLatestRequest";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Dialog } from "@mui/material";
+import { Link } from "react-router-dom";
 import { toast } from "sonner";
 import {
   AlertCircle,
@@ -16,6 +17,7 @@ import {
   Search,
   ShieldCheck,
   Trash2,
+  UserCheck,
   UserPlus,
   Users,
   X,
@@ -27,6 +29,8 @@ import { PERMISSION_GROUPS, PERMISSION_KEYS } from "../../../../config/permissio
 import {
   createEmployee,
   getAllEmployees,
+  resetEmployeePassword,
+  reactivateEmployee,
   updateEmployeePermissions,
   deleteEmployee,
 } from "../../../../api/services";
@@ -451,17 +455,57 @@ const PermissionsDialog = ({ employee, open, busy, onClose, onSave }) => {
 
 /* ------------------------------------------------------------------ */
 
+function EmployeePasswordDialog({ employee, onClose }) {
+  const [password, setPassword] = useState("");
+  const [confirm, setConfirm] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const save = async event => {
+    event.preventDefault();
+    if (busy) return;
+    if (!PASSWORD_RULES.every(rule => rule.test(password)) || new TextEncoder().encode(password).length > 72) {
+      setError("Use 8 or more characters with uppercase, lowercase, a number and a symbol, up to 72 bytes.");
+      return;
+    }
+    if (password !== confirm) { setError("Passwords do not match."); return; }
+    setBusy(true); setError("");
+    try {
+      await resetEmployeePassword(employee.employeeId, password, confirm);
+      toast.success(`Password reset for ${employee.name}`);
+      onClose();
+    } catch (failure) {
+      setError(failure.response?.data?.message || "Could not reset the password. Try again.");
+    } finally { setBusy(false); }
+  };
+  return <Dialog open onClose={busy ? undefined : onClose} aria-labelledby="employee-reset-title" fullWidth maxWidth="xs">
+    <form onSubmit={save} className="space-y-4 p-6">
+      <h2 id="employee-reset-title" className="font-semibold text-slate-900">Reset employee password</h2>
+      <p className="text-sm text-slate-600">{employee.name} · {employee.employeeId}. Resetting the password signs out existing sessions.</p>
+      <Input label="New password" type="password" autoComplete="new-password" required disabled={busy} value={password} onChange={event => setPassword(event.target.value)} />
+      <Input label="Confirm new password" type="password" autoComplete="new-password" required disabled={busy} value={confirm} onChange={event => setConfirm(event.target.value)} />
+      {error && <p role="alert" className="text-sm text-rose-700">{error}</p>}
+      <div className="flex justify-end gap-2">
+        <button type="button" onClick={onClose} disabled={busy} className="rounded-lg border border-slate-200 bg-white px-4 py-2 text-sm text-slate-700">Cancel</button>
+        <button disabled={busy} className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">{busy ? "Resetting…" : "Reset password"}</button>
+      </div>
+    </form>
+  </Dialog>;
+}
+
 const EmployeeList = () => {
   const [employees, setEmployees] = useState([]);
   const [status, setStatus] = useState("loading");
   const [refreshing, setRefreshing] = useState(false);
   const [search, setSearch] = useState("");
+  const [employeeStatus, setEmployeeStatus] = useState("ALL");
 
   const [permissionTarget, setPermissionTarget] = useState(null);
+  const [resetTarget, setResetTarget] = useState(null);
   const [savingPermissions, setSavingPermissions] = useState(false);
 
-  const [deactivateTarget, setDeactivateTarget] = useState(null);
-  const [deactivating, setDeactivating] = useState(false);
+  const [statusTarget, setStatusTarget] = useState(null);
+  const [changingStatus, setChangingStatus] = useState(false);
+  const restoring = statusTarget?.status === "INACTIVE";
 
   const beginRequest = useLatestRequest();
   const load = useCallback(async (isRefresh = false) => {
@@ -470,7 +514,7 @@ const EmployeeList = () => {
     else setStatus("loading");
 
     try {
-      const res = await getAllEmployees({ signal: request.signal });
+      const res = await getAllEmployees({ signal: request.signal, params: { status: "ALL" } });
       if (!request.current()) return;
       setEmployees(res?.employees || []);
       setStatus("ready");
@@ -489,16 +533,14 @@ const EmployeeList = () => {
 
   const visible = useMemo(() => {
     const term = search.trim().toLowerCase();
-    if (!term) return employees;
-
-    return employees.filter((e) =>
-      [e.employeeId, e.name, e.email]
+    return employees.filter((e) => (employeeStatus === "ALL" || (e.status || "ACTIVE") === employeeStatus) &&
+      (!term || [e.employeeId, e.name, e.email]
         .filter(Boolean)
-        .some((f) => String(f).toLowerCase().includes(term)),
+        .some((f) => String(f).toLowerCase().includes(term))),
     );
-  }, [employees, search]);
+  }, [employeeStatus, employees, search]);
 
-  const [pager, pagerTop] = usePagination(visible, { resetKey: search });
+  const [pager, pagerTop] = usePagination(visible, { resetKey: `${employeeStatus}:${search}` });
 
   const savePermissions = async (draft) => {
     if (!permissionTarget) return;
@@ -534,23 +576,24 @@ const EmployeeList = () => {
     }
   };
 
-  const confirmDeactivate = async () => {
-    if (!deactivateTarget) return;
+  const confirmStatus = async () => {
+    if (!statusTarget || changingStatus) return;
 
     try {
-      setDeactivating(true);
-      await deleteEmployee(deactivateTarget.employeeId);
+      setChangingStatus(true);
+      if (restoring) await reactivateEmployee(statusTarget.employeeId);
+      else await deleteEmployee(statusTarget.employeeId);
 
       setEmployees((prev) =>
-        prev.filter((e) => e.employeeId !== deactivateTarget.employeeId),
+        prev.map(e => e.employeeId === statusTarget.employeeId ? { ...e, status: restoring ? "ACTIVE" : "INACTIVE" } : e),
       );
 
-      toast.success(`${deactivateTarget.name} has been deactivated`);
-      setDeactivateTarget(null);
+      toast.success(`${statusTarget.name} has been ${restoring ? "reactivated" : "deactivated"}`);
+      setStatusTarget(null);
     } catch (error) {
-      toast.error(error?.message || "Failed to deactivate employee");
+      toast.error(error.response?.data?.message || "Could not update employee status");
     } finally {
-      setDeactivating(false);
+      setChangingStatus(false);
     }
   };
 
@@ -579,10 +622,17 @@ const EmployeeList = () => {
       <div className="mb-4 flex flex-wrap items-center gap-3">
         <p className="text-[14px] text-slate-500">
           <span className="font-semibold tabular-nums text-slate-900">
-            {employees.length}
+            {visible.length}
           </span>{" "}
-          active employee{employees.length === 1 ? "" : "s"}
+          employee{visible.length === 1 ? "" : "s"}
         </p>
+
+        <select aria-label="Employee status" value={employeeStatus} onChange={event => setEmployeeStatus(event.target.value)}
+          className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-700">
+          <option value="ALL">All Employees</option>
+          <option value="ACTIVE">Active Employees</option>
+          <option value="INACTIVE">Deactivated Employees</option>
+        </select>
 
         <div className="relative ml-auto">
           <Search
@@ -631,7 +681,7 @@ const EmployeeList = () => {
             <p className="mt-1 text-[14px] text-slate-400">
               {employees.length === 0
                 ? "Create one from the Employee Creation tab."
-                : "Try a different ID, name or email."}
+                : "Try a different status, ID, name or email."}
             </p>
           </div>
         ) : (
@@ -643,6 +693,7 @@ const EmployeeList = () => {
                   <th className={TH}>Employee</th>
                   <th className={TH}>Employee ID</th>
                   <th className={TH}>Role</th>
+                  <th className={TH}>Status</th>
                   <th className={TH}>Access</th>
                   <th className={TH}>Created</th>
                   <th className={`${TH} text-right`}>Actions</th>
@@ -651,6 +702,7 @@ const EmployeeList = () => {
 
               <tbody className="divide-y divide-slate-100">
                 {pager.pageItems.map((emp) => {
+                  const inactive = emp.status === "INACTIVE";
                   const granted = PERMISSION_KEYS.filter(
                     (k) => emp.permissions?.[k] === true,
                   ).length;
@@ -693,18 +745,23 @@ const EmployeeList = () => {
 
                       <td className="px-6 py-3.5">
                         <span className="inline-flex rounded-full bg-blue-50 px-2.5 py-1 text-[12.5px] font-semibold text-blue-700 ring-1 ring-inset ring-blue-600/20">
-                          {emp.role}
+                          {emp.teamWorkspaceId ? "Team Leader" : emp.role}
                         </span>
                       </td>
 
+                      <td className="px-6 py-3.5 text-sm text-slate-600">
+                        {inactive ? "Deactivated" : "Active"}
+                      </td>
+
                       <td className="px-6 py-3.5">
-                        <button
+                        {emp.teamWorkspaceId ? <Link to={`/admin/teams/${encodeURIComponent(emp.teamWorkspaceId)}/settings`}
+                          className="text-sm font-medium text-blue-700 hover:underline">Team permissions</Link> : <button
                           onClick={() => setPermissionTarget(emp)}
                           title="Manage permissions"
                           className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[12.5px] font-semibold ring-1 ring-inset transition hover:brightness-95 ${tone}`}>
                           <ShieldCheck size={12} />
                           {label}
-                        </button>
+                        </button>}
                       </td>
 
                       <td className="whitespace-nowrap px-6 py-3.5 text-[14px] text-slate-500">
@@ -719,11 +776,16 @@ const EmployeeList = () => {
 
                       <td className="px-6 py-3.5">
                         <div className="flex justify-end">
+                          <button type="button" onClick={() => setResetTarget(emp)} title="Reset password" aria-label={`Reset password for ${emp.name}`}
+                            className="rounded-lg p-2 text-slate-400 transition hover:bg-blue-50 hover:text-blue-600">
+                            <KeyRound size={15} />
+                          </button>
                           <button
-                            onClick={() => setDeactivateTarget(emp)}
-                            title="Deactivate employee"
-                            className="rounded-lg p-2 text-slate-400 transition hover:bg-rose-50 hover:text-rose-600">
-                            <Trash2 size={15} />
+                            onClick={() => setStatusTarget(emp)}
+                            title={inactive ? "Reactivate employee" : "Deactivate employee"}
+                            aria-label={`${inactive ? "Reactivate" : "Deactivate"} ${emp.name}`}
+                            className={`rounded-lg p-2 text-slate-400 transition ${inactive ? "hover:bg-emerald-50 hover:text-emerald-700" : "hover:bg-rose-50 hover:text-rose-600"}`}>
+                            {inactive ? <UserCheck size={15} /> : <Trash2 size={15} />}
                           </button>
                         </div>
                       </td>
@@ -742,6 +804,7 @@ const EmployeeList = () => {
         )}
       </Card>
 
+      {resetTarget && <EmployeePasswordDialog employee={resetTarget} onClose={() => setResetTarget(null)} />}
       <PermissionsDialog
         employee={permissionTarget}
         open={Boolean(permissionTarget)}
@@ -750,35 +813,33 @@ const EmployeeList = () => {
         onSave={savePermissions}
       />
 
-      {/* The API soft-deletes: it flips the account to INACTIVE and the list
-          only returns ACTIVE ones. Calling that "delete" overstated it. */}
       <ConfirmDialog
-        open={Boolean(deactivateTarget)}
-        busy={deactivating}
-        tone="danger"
-        icon={<Trash2 size={18} />}
-        title="Deactivate this employee?"
-        description="They lose access immediately and disappear from this list. There is no way to reactivate them from the admin panel yet."
+        open={Boolean(statusTarget)}
+        busy={changingStatus}
+        tone={restoring ? "success" : "danger"}
+        icon={restoring ? <UserCheck size={18} /> : <Trash2 size={18} />}
+        title={restoring ? "Reactivate this employee?" : "Deactivate this employee?"}
+        description={restoring ? "The employee can sign in again with their current password and saved permissions." : "Their sessions will end immediately. You can reactivate the account later."}
         detail={
-          deactivateTarget && (
+          statusTarget && (
             <div className="flex items-center gap-3">
               <span className="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-white text-[13px] font-bold text-slate-600 ring-1 ring-slate-200">
-                {initialsOf(deactivateTarget.name)}
+                {initialsOf(statusTarget.name)}
               </span>
               <div className="min-w-0">
                 <p className="truncate text-[14px] font-semibold text-slate-900">
-                  {deactivateTarget.name}
+                  {statusTarget.name}
                 </p>
                 <p className="truncate text-[13px] text-slate-500">
-                  {deactivateTarget.employeeId} · {deactivateTarget.email}
+                  {statusTarget.employeeId} · {statusTarget.email}
                 </p>
               </div>
             </div>
           )
         }
-        confirmLabel={deactivating ? "Deactivating…" : "Deactivate"}
-        onConfirm={confirmDeactivate}
-        onClose={() => setDeactivateTarget(null)}
+        confirmLabel={restoring ? "Reactivate" : "Deactivate"}
+        onConfirm={confirmStatus}
+        onClose={() => setStatusTarget(null)}
       />
     </>
   );

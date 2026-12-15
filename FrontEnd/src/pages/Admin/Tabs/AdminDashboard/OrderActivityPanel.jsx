@@ -94,7 +94,7 @@ function ActivityChart({ activity, chartType }) {
   </>;
 }
 
-export default function OrderActivityPanel({ initial, warehouseId, refreshing = false }) {
+export default function OrderActivityPanel({ initial, warehouseId, refreshing = false, agentId, lockedRange = false }) {
   const titleId = useId();
   const [chartType, setChartType] = useState("bar");
   const [range, setRange] = useState(DEFAULT_RANGE);
@@ -104,13 +104,13 @@ export default function OrderActivityPanel({ initial, warehouseId, refreshing = 
   const [result, setResult] = useState(null);
   const from = range === "custom" ? custom?.from : undefined;
   const to = range === "custom" ? custom?.to : undefined;
-  const shouldFetch = range !== DEFAULT_RANGE && (range !== "custom" || Boolean(from && to));
-  const key = JSON.stringify([warehouseId, range, from, to, retry, refreshing, initial?.today]);
+  const shouldFetch = !lockedRange && range !== DEFAULT_RANGE && (range !== "custom" || Boolean(from && to));
+  const key = JSON.stringify([warehouseId, agentId, range, from, to, retry, refreshing, initial?.today]);
 
   useEffect(() => {
     if (!shouldFetch || refreshing) return;
     const controller = new AbortController();
-    const params = { chartRange: range, from, to };
+    const params = { chartRange: range, from, to, agentId };
     const request = warehouseId ? readWarehouse(warehouseId, "dashboard", params, controller.signal)
       : getDashboardSummary({ params, signal: controller.signal });
     request.then(({ activity }) => {
@@ -120,9 +120,9 @@ export default function OrderActivityPanel({ initial, warehouseId, refreshing = 
       if (!controller.signal.aborted) setResult({ key, error: error.response?.data?.message || "Could not load chart data. Try again." });
     });
     return () => controller.abort();
-  }, [warehouseId, range, from, to, key, shouldFetch, refreshing]);
+  }, [warehouseId, agentId, range, from, to, key, shouldFetch, refreshing]);
 
-  const shown = range === DEFAULT_RANGE ? initial : result?.key === key ? result.activity : null;
+  const shown = lockedRange || range === DEFAULT_RANGE ? initial : result?.key === key ? result.activity : null;
   const error = result?.key === key && result.error;
   const datesInForm = draft || { from: initial?.from || "", to: initial?.today || "" };
   const invalid = !datesInForm.from || !datesInForm.to || datesInForm.from > datesInForm.to;
@@ -140,14 +140,14 @@ export default function OrderActivityPanel({ initial, warehouseId, refreshing = 
             <option value="line">Line</option>
           </select>
         </label>
-        <label className="text-xs font-medium text-slate-700">Chart date range
+        {!lockedRange && <label className="text-xs font-medium text-slate-700">Chart date range
           <select className={`${field} mt-1`} value={range} onChange={event => setRange(event.target.value)}>
             {ranges.map(([value, name]) => <option key={value} value={value}>{name}</option>)}
           </select>
-        </label>
+        </label>}
       </div>
     </header>
-    {range === "custom" && <form className="flex flex-wrap items-end gap-3" onSubmit={event => { event.preventDefault(); setCustom(datesInForm); setRetry(value => value + 1); }}>
+    {!lockedRange && range === "custom" && <form className="flex flex-wrap items-end gap-3" onSubmit={event => { event.preventDefault(); setCustom(datesInForm); setRetry(value => value + 1); }}>
       <label className="text-xs font-medium text-slate-700">From date<input type="date" className={field} required
         max={datesInForm.to || initial?.today} value={datesInForm.from} onChange={event => setDraft({ ...datesInForm, from: event.target.value })} /></label>
       <label className="text-xs font-medium text-slate-700">To date<input type="date" className={field} required

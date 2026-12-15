@@ -5,7 +5,7 @@ import Payment from "../models/Payment.js";
 import Product from "../models/Product.js";
 import Agent from "../models/Agent.js";
 import { warehouseManagementEnabled, warehouseError } from "./warehouseAccess.service.js";
-import { blockedForStore } from "../utils/productAvailability.js";
+import { blockedForStore, isOrderableProduct, orderableProducts, productPackName } from "../utils/productAvailability.js";
 import { createInvoiceFromOrder } from "./invoice.service.js";
 import { effectiveMinimum } from "../utils/orderMinimums.js";
 import { needsVerification, pendingVerification } from "../utils/paymentVerification.js";
@@ -37,13 +37,17 @@ export const createInitialOrderRecords = ({ fields, territory, stockLines, store
   for (const [productId, quantity] of [...quantities].sort(([a], [b]) => a.localeCompare(b))) {
     const product = await Product.findById(productId).session(session);
     const minimum = product ? effectiveMinimum(product, storeType) : 1;
-    if (!product || product.status !== "ACTIVE") throw Object.assign(new Error("A product is no longer available. Refresh the catalogue."), { status: 400, expose: true });
+    if (!isOrderableProduct(product)) throw Object.assign(new Error("A product is no longer available. Refresh the catalogue."), { status: 400, expose: true });
     if (blockedForStore(product, storeType)) throw Object.assign(new Error(`${product.name} is not available for ${storeType} stores.`), { status: 400, expose: true });
-    if (team) {
+    if (team || product.variantGroupId) {
       const { price } = effectivePrice(product, storeType, current.get(productId));
       if (price === null || fields.products.some(line => String(line.productId) === productId && Math.abs(line.unitPrice - price) > 0.005)) {
         throw Object.assign(new Error("Product prices changed. Refresh the cart and review the current rates."), { status: 409, expose: true });
       }
+    }
+    if (product.variantGroupId && fields.products.some(line => String(line.productId) === productId &&
+        (line.sku !== product.sku || line.name !== productPackName(product)))) {
+      throw Object.assign(new Error("A pack size was updated. Refresh the catalogue and review the cart."), { status: 409, expose: true });
     }
     if (product.uom === "chain" && fields.products.some(line => String(line.productId) === productId && line.packetsPerChain !== product.packetsPerChain)) {
       throw Object.assign(new Error(`${product.name}: the chain size changed. Refresh the catalogue and review your order.`), { status: 409, expose: true });
@@ -53,12 +57,12 @@ export const createInitialOrderRecords = ({ fields, territory, stockLines, store
       throw Object.assign(new Error(`${product.name}: the selling unit changed. Refresh the catalogue and review your order.`), { status: 409, expose: true });
     }
     if (quantity < minimum) throw Object.assign(new Error(`${product.name}: minimum order is ${minimum} ${product.uom} for this store category.`), { status: 400, expose: true });
-    trustedLines.push({ productId, name: product.name, uom: product.uom, packetsPerChain: product.packetsPerChain, quantity });
+    trustedLines.push({ productId, name: productPackName(product), uom: product.uom, packetsPerChain: product.packetsPerChain, quantity });
   }
   assertAggregateMinimum(minimumPackets, trustedLines);
   for (const { productId, quantity, name } of trustedLines) {
     // Write the product as well so a block or unit change cannot race a team reservation.
-    const taken = await Product.updateOne({ _id: productId, status: "ACTIVE", blockedStoreTypes: { $ne: storeType },
+    const taken = await Product.updateOne({ _id: productId, ...orderableProducts, blockedStoreTypes: { $ne: storeType },
       ...(!team && { stock: { $gte: quantity } }) }, { $inc: team ? { warehouseStockActivityVersion: 1 } : { stock: -quantity } }, { session });
     const stocked = taken.matchedCount && (!team || (await WarehouseStock.updateOne({ warehouseId, product: productId, available: { $gte: quantity } },
       { $inc: { available: -quantity } }, { session })).matchedCount);

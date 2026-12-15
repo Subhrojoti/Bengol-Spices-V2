@@ -56,11 +56,11 @@ export function dashboardActivityRange({ chartRange = defaultChartRange, from, t
   return { chartRange, start, end, unit, today };
 }
 
-export async function getDashboardActivity({ chartRange = defaultChartRange, from, to } = {}, warehouseId = null, now = new Date()) {
+export async function getDashboardActivity({ chartRange = defaultChartRange, from, to } = {}, warehouseId = null, now = new Date(), agentId = null) {
   const range = dashboardActivityRange({ chartRange, from, to }, now);
   const { start, end, unit, today } = range;
   const records = await Order.aggregate([
-    { $match: { ...warehouseFilter(warehouseId), status: { $ne: "CANCELLED" }, createdAt: { $gte: start, $lt: end } } },
+    { $match: { ...warehouseFilter(warehouseId), ...(agentId && { agentId }), status: { $ne: "CANCELLED" }, createdAt: { $gte: start, $lt: end } } },
     { $group: { _id: { $dateTrunc: { date: "$createdAt", unit, timezone: "Asia/Kolkata",
       ...(unit === "week" && { startOfWeek: "monday" }) } }, ...orderValueSums, orders: { $sum: 1 } } },
   ]);

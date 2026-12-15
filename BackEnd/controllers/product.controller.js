@@ -14,10 +14,12 @@ import { sanitizeDescription } from "../utils/sanitizeHtml.js";
 import { publicMessage } from "../utils/publicError.js";
 import { CATEGORY_MINIMUM_FIELDS, parseCategoryMinimums } from "../utils/orderMinimums.js";
 import { CHAIN_PRICE_FIELDS, readChainProduct } from "../utils/chainPricing.js";
-import { blockedForStore, productRestrictions } from "../utils/productAvailability.js";
+import { blockedForStore, orderableProducts, productPackName, productRestrictions } from "../utils/productAvailability.js";
 import { effectiveMinimum } from "../utils/orderMinimums.js";
 import { effectivePrice, STORE_TYPES, TIER_FIELDS } from "../utils/pricing.js";
 import { hasStockForMinimum, readAvailableProducts } from "../services/storeCatalogue.service.js";
+import { assertUniqueVariants, readNewVariants, readPackSize, readVariant, variantFields, variantWriteMessage } from "../utils/productVariants.js";
+import { actorOf, refuse, runAdminOperation } from "../services/adminManagement.service.js";
 
 /* What the catalogue shows.
 
@@ -28,7 +30,7 @@ import { hasStockForMinimum, readAvailableProducts } from "../services/storeCata
    request, so they receive everything exactly as before; a caller with no
    login gets the range and the listed prices, without the trade tiers. */
 const PUBLIC_FIELDS =
-  "name title packSize description category uom packetsPerChain pricingUnit price discountPrice images gstPercentage minOrderQty";
+  "name title packSize variantGroupId description category uom packetsPerChain pricingUnit price discountPrice images gstPercentage minOrderQty";
 const TRADE_FIELDS = "retailerPrice wholesalerPrice distributorPrice horecaPrice";
 
 function previewPricing(product, storeType) {
@@ -50,18 +52,19 @@ export const getCataloguePreview = async (req, res) => {
     return res.status(400).json({ success: false, message: "Select a valid store type." });
   }
   try {
-    const details = "name title packSize sku category images.front.url uom packetsPerChain pricingUnit";
+    const details = "name title packSize variantGroupId sku category images.front.url uom packetsPerChain pricingUnit";
     const fields = `${details} price discountPrice`;
     const sort = { name: 1, _id: 1 };
     const products = storeType
       ? await readAvailableProducts(storeType, `${fields} ${TIER_FIELDS[storeType]}`, sort)
-      : await Product.find({ status: "ACTIVE", stock: { $gt: 0 } })
+      : await Product.find({ ...orderableProducts, stock: { $gt: 0 } })
         .select(`${fields} ${TRADE_FIELDS} blockedStoreTypes stock minOrderQty ${Object.values(CATEGORY_MINIMUM_FIELDS).join(" ")}`)
         .sort(sort).lean();
     const rows = [];
     for (const product of products) {
       const row = {
         _id: product._id, name: product.name, title: product.title, sku: product.sku, packSize: product.packSize,
+        ...(product.variantGroupId && { variantGroupId: product.variantGroupId }),
         category: product.category?.trim() || "", imageUrl: product.images?.front?.url,
         uom: product.uom, packetsPerChain: product.packetsPerChain, pricingUnit: product.pricingUnit,
       };
@@ -93,7 +96,7 @@ const catalogueFields = (req) =>
 export const getAgentCatalogue = async (req, res) => {
   res.setHeader("Cache-Control", "no-store");
   try {
-    const rowsOfProducts = await Product.find({ status: "ACTIVE" })
+    const rowsOfProducts = await Product.find(orderableProducts)
       .select(`${PUBLIC_FIELDS} ${TRADE_FIELDS} sku stock blockedStoreTypes ${Object.values(CATEGORY_MINIMUM_FIELDS).join(" ")}`)
       .sort({ name: 1, _id: 1 }).lean();
     const [products, teamPrices] = await Promise.all([
@@ -154,6 +157,18 @@ const destroyImage = async (publicId) => {
   await cloudinary.uploader
     .destroy(publicId)
     .catch((error) => console.error("PRODUCT IMAGE CLEANUP FAILED:", error));
+};
+
+const destroyUnsharedImages = async (...publicIds) => {
+  for (const publicId of new Set(publicIds.filter(Boolean))) {
+    try {
+      if (!await Product.exists({ $or: [{ "images.front.publicId": publicId }, { "images.back.publicId": publicId }] })) {
+        await destroyImage(publicId);
+      }
+    } catch (error) {
+      console.error("PRODUCT IMAGE REFERENCE CHECK FAILED:", error);
+    }
+  }
 };
 
 /* Fields an edit may change. Everything else (images, createdBy, _id…) used
@@ -228,7 +243,7 @@ export const createProduct = async (req, res) => {
       throw new Error("Product with this SKU already exists");
     }
 
-    const product = await Product.create({
+    const input = {
       ...productRestrictions(req),
       ...categoryMinimums(req),
       name,
@@ -269,12 +284,29 @@ export const createProduct = async (req, res) => {
         },
       },
       createdBy: req.user.role,
-    });
+    };
+    let products;
+    if (req.body.variants !== undefined) {
+      const first = readVariant(Object.fromEntries(variantFields.filter(key => req.body[key] !== undefined)
+        .map(key => [key, req.body[key]])), req.user);
+      const variants = [first, ...readNewVariants(req.body.variants, req.user)];
+      assertUniqueVariants(variants);
+      const variantGroupId = new mongoose.Types.ObjectId();
+      const { name, title, description, category, certificates, images, createdBy } = input;
+      const shared = { name, title, description, category, certificates, images, createdBy, variantGroupId };
+      await Product.init();
+      products = await mongoose.connection.transaction(session => Product.create(variants.map(variant => ({
+        ...shared, ...variant, gstPercentage: variant.gstPercentage ?? first.gstPercentage,
+      })), { session, ordered: true }));
+    } else {
+      products = [await Product.create(input)];
+    }
 
     return res.status(201).json({
       success: true,
       message: "Product created successfully",
-      productId: product._id,
+      productId: products[0]._id,
+      ...(products.length > 1 && { productIds: products.map(product => product._id) }),
     });
   } catch (error) {
     // 🔥 CLEANUP CLOUDINARY FILES (a failed clean-up must not hide the reason)
@@ -283,7 +315,7 @@ export const createProduct = async (req, res) => {
 
     return res.status(400).json({
       success: false,
-      message: error.code === 11000 ? "Product with this SKU already exists" : publicMessage(error, "The product could not be created. Check the details and try again."),
+      message: variantWriteMessage(error) ?? publicMessage(error, "The product could not be created. Check the details and try again."),
     });
   }
 };
@@ -326,12 +358,65 @@ export const getProductById = async (req, res) => {
     return res.json({
       success: true,
       product,
+      ...(product.variantGroupId && { variants: await Product.find({ variantGroupId: product.variantGroupId })
+        .select("packSize sku status variantBlocked").sort({ createdAt: 1, _id: 1 }).lean() }),
     });
   } catch (error) {
     return res.status(500).json({
       success: false,
       message: "Failed to fetch product",
     });
+  }
+};
+
+export const addProductVariants = async (req, res) => {
+  const { productId } = req.params;
+  try {
+    if (!mongoose.isObjectIdOrHexString(productId)) refuse("Product not found.", 404);
+    const additions = readNewVariants(req.body?.variants, req.user);
+    assertUniqueVariants(additions);
+    await Product.init();
+    const result = await mongoose.connection.transaction(async session => {
+      // Serialize with the source SKU's edit/delete before using its images and classification.
+      const product = await Product.findOneAndUpdate({ _id: productId }, { $inc: { catalogueWriteVersion: 1 } },
+        { session, timestamps: false, returnDocument: "after" }).lean();
+      if (!product) refuse("Product not found.", 404);
+      const variantGroupId = product.variantGroupId ?? product._id;
+      if (!product.variantGroupId) {
+        const current = readPackSize(product.packSize || req.body.currentPackSize);
+        assertUniqueVariants([{ ...current, sku: product.sku }, ...additions]);
+        await Product.updateOne({ _id: product._id }, { $set: { ...current, variantGroupId } }, { session });
+      }
+      const { name, title, description, category, brand, certificates, images, gstPercentage } = product;
+      const created = await Product.create(additions.map(variant => ({ name, title, description, category, brand,
+        certificates, images, variantGroupId, createdBy: req.user.role, ...variant,
+        gstPercentage: variant.gstPercentage ?? gstPercentage })), { session, ordered: true });
+      return { success: true, productIds: created.map(row => row._id) };
+    });
+    return res.status(201).json(result);
+  } catch (error) {
+    return res.status(error.status || (error.code === 11000 ? 409 : 400)).json({ success: false,
+      message: variantWriteMessage(error) ?? publicMessage(error, "Could not add the variants. Refresh and try again.") });
+  }
+};
+
+export const setProductVariantAvailability = async (req, res) => {
+  const { productId } = req.params;
+  const { blocked, requestId } = req.body || {};
+  try {
+    if (!mongoose.isObjectIdOrHexString(productId)) refuse("Product not found.", 404);
+    if (typeof blocked !== "boolean") refuse("Choose whether to block or unblock this variant.");
+    const result = await runAdminOperation({ requestId, action: "SET_PRODUCT_VARIANT_AVAILABILITY", actor: actorOf(req.user),
+      input: { productId, blocked }, work: async session => {
+        const before = await Product.findOneAndUpdate({ _id: productId }, { $set: { variantBlocked: blocked } },
+          { session, returnDocument: "before" }).select("sku packSize variantBlocked").lean();
+        if (!before) refuse("Product not found.", 404);
+        return { result: { success: true, blocked }, details: { productId, sku: before.sku, packSize: before.packSize,
+          previousBlocked: before.variantBlocked === true, blocked } };
+      } });
+    return res.json(result);
+  } catch (error) {
+    return res.status(error.status || 500).json({ success: false, message: error.status ? error.message : "Could not change availability." });
   }
 };
 
@@ -364,7 +449,7 @@ export const updateProduct = async (req, res) => {
         throw new Error("The product unit changed or needs confirmation. Refresh the product before editing quantities or prices.");
       }
       // Guard ordinary writes racing a conversion even when they loaded Packet first.
-      product.$where = { uom: savedUnit };
+      product.$where = { uom: savedUnit, variantGroupId: product.variantGroupId ?? null };
 
       const chainFields = readChainProduct(req.body, product);
       const changesUnit = req.body.uom !== undefined && normalizeUnit(req.body.uom) !== normalizeUnit(savedUnit);
@@ -473,9 +558,19 @@ export const updateProduct = async (req, res) => {
       }
 
       Object.assign(product, chainFields, categoryMinimums(req, product), productRestrictions(req));
+      if (product.variantGroupId) {
+        if (req.body.packSize !== undefined) Object.assign(product, readPackSize(req.body.packSize));
+        if (req.body.price !== undefined && !(product.price > 0)) throw new Error("Enter a positive base price for the variant.");
+        if (req.body.stock !== undefined && product.uom === "packet" && !Number.isSafeInteger(Number(req.body.stock))) {
+          throw new Error("Packet stock must be a whole number.");
+        }
+      }
+      const shared = product.variantGroupId && Object.fromEntries(["name", "category"].filter(key => product.isModified(key))
+        .map(key => [key, product[key]]));
       const ratesChanged = CHAIN_PRICE_FIELDS.some(key => product.isModified(key));
       await product.save({ session });
-      if (ratesChanged) await notifyAgentRates(product.name + ": prices have changed. Open your catalogue for the current rates.", session);
+      if (shared && Object.keys(shared).length) await Product.updateMany({ variantGroupId: product.variantGroupId, _id: { $ne: product._id } }, { $set: shared }, { session });
+      if (ratesChanged) await notifyAgentRates(productPackName(product) + ": prices have changed. Open your catalogue for the current rates.", session);
       if (!session) imagesCommitted = true;
 
       if (stockAdjustment) {
@@ -494,7 +589,7 @@ export const updateProduct = async (req, res) => {
       }
 
     };
-    if (CHAIN_PRICE_FIELDS.some(key => req.body[key] !== undefined) || req.body.packetsPerChain !== undefined || req.body.uom !== undefined || req.body.pricingUnit !== undefined) {
+    if ([...CHAIN_PRICE_FIELDS, "packetsPerChain", "uom", "pricingUnit", "name", "category", "packSize"].some(key => req.body[key] !== undefined)) {
       await mongoose.connection.transaction(persist);
     } else {
       await persist();
@@ -502,8 +597,7 @@ export const updateProduct = async (req, res) => {
     imagesCommitted = true;
 
     // Only clean up old images after the database work commits.
-    await destroyImage(oldFrontId);
-    await destroyImage(oldBackId);
+    await destroyUnsharedImages(oldFrontId, oldBackId);
 
     return res.json({
       success: true,
@@ -521,10 +615,7 @@ export const updateProduct = async (req, res) => {
       success: false,
       // Changing the SKU to one already in use answered with the raw
       // "E11000 duplicate key" database error
-      message:
-        error.code === 11000
-          ? "Product with this SKU already exists"
-          : publicMessage(error, "The product could not be updated. Refresh and try again."),
+      message: variantWriteMessage(error) ?? publicMessage(error, "The product could not be updated. Refresh and try again."),
     });
   }
 };
@@ -543,6 +634,10 @@ export const deleteProduct = async (req, res) => {
         message: "Product not found",
       });
     }
+    const remove = async session => {
+      const deleted = await Product.deleteOne({ _id: product._id, variantGroupId: null }, { session });
+      if (!deleted.deletedCount) refuse("Use Block variant to remove this size from ordering and retain its stock and history.", 409);
+    };
 
     // 🔥 FIX: delete the DB record FIRST, then clean up Cloudinary images.
     // Previously the images were destroyed before deleteOne() ran — if
@@ -554,16 +649,15 @@ export const deleteProduct = async (req, res) => {
     if (process.env.WAREHOUSE_INVENTORY_ENABLED === "true") {
       await mongoose.connection.transaction(async session => {
         if (await WarehouseStock.exists(stockedWarehouse).session(session)) throw Object.assign(new Error("Reconcile warehouse stock before deleting this product."), { status: 409 });
-        await product.deleteOne({ session });
+        await remove(session);
       });
     } else {
       if (await WarehouseStock.exists(stockedWarehouse)) return res.status(409).json({ success: false, message: "Reconcile warehouse stock before deleting this product." });
-      await product.deleteOne();
+      await remove();
     }
 
     // The product is already gone; a failed image clean-up is only logged
-    await destroyImage(product.images?.front?.publicId);
-    await destroyImage(product.images?.back?.publicId);
+    await destroyUnsharedImages(product.images?.front?.publicId, product.images?.back?.publicId);
 
     return res.json({
       success: true,
@@ -584,7 +678,7 @@ export const getAllPublicProducts = async (req, res) => {
     // Keep the public showcase unchanged; an authenticated agent's ordering
     // catalogue must not offer products with no available inventory.
     if (req.user?.role === "AGENT") res.setHeader("Cache-Control", "no-store");
-    const products = await Product.find({ status: "ACTIVE", ...(req.user?.role === "AGENT" && { stock: { $gt: 0 } }) })
+    const products = await Product.find({ ...orderableProducts, ...(req.user?.role === "AGENT" && { stock: { $gt: 0 } }) })
       .select(catalogueFields(req))
       .sort({ createdAt: -1 });
 
@@ -610,7 +704,7 @@ export const getSinglePublicProduct = async (req, res) => {
     const product = mongoose.isValidObjectId(productId)
       ? await Product.findOne({
           _id: productId,
-          status: "ACTIVE",
+          ...orderableProducts,
         }).select(catalogueFields(req))
       : null;
 

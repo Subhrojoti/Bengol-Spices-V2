@@ -25,7 +25,10 @@ test("global search, agent/store lookup and clear filters combine without replac
   await page.getByLabel("Search all orders", { exact: true }).fill("Test Store 950");
   await expect(page.getByText("2 matching orders", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Agent filter", exact: true }).click(); await page.getByLabel("Search agents", { exact: true }).fill("Test Agent 110");
+  await expect(page.getByRole("combobox", { name: "Agent Status", exact: true })).toHaveValue("ACTIVE");
   await page.getByRole("option", { name: "Test Agent 110 · BS2026-110", exact: true }).click();
+  expect(network.requests.some(entry => entry.path === "/admin/order-workspace/options" &&
+    new URLSearchParams(entry.query).get("agentStatus") === "ACTIVE")).toBe(true);
   await expect(page.getByText("2 matching orders", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Store filter", exact: true }).click(); await page.getByLabel("Search stores", { exact: true }).fill("Test Store 950");
   await page.getByRole("option", { name: "Test Store 950 · CS2026-0950", exact: true }).click();

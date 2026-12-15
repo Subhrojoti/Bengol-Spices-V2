@@ -4,7 +4,7 @@ import Order from "../models/Order.js";
 import Product from "../models/Product.js";
 import Agent from "../models/Agent.js";
 import WarehouseStock from "../models/WarehouseStock.js";
-import { blockedForStore } from "../utils/productAvailability.js";
+import { blockedForStore, isOrderableProduct, orderableProducts, productPackName } from "../utils/productAvailability.js";
 import Payment from "../models/Payment.js";
 import Invoice from "../models/Invoice.js";
 import OrderModification from "../models/OrderModification.js";
@@ -23,7 +23,9 @@ const handle = work => async (req, res) => {
   try { await work(req, res); }
   catch (error) { if (error.code === 11000) return res.status(409).json({ success: false, message: "This edit request was already used. Refresh and review the order." }); if (!error.status) console.error("ORDER EDIT ERROR:", error); res.status(error.status || 500).json({ success: false, message: error.status ? error.message : "Could not update the order. Retry the saved request." }); }
 };
-const snapshot = order => ({ products: order.products.map(item => ({ productId: item.productId, name: item.name, quantity: item.quantity, unitPrice: item.unitPrice, uom: item.uom, totalPrice: item.totalPrice, gstPercentage: item.gstPercentage, image: item.image })), totalAmount: order.totalAmount, paidAmount: order.paidAmount, dueAmount: order.dueAmount });
+const snapshot = order => ({ products: order.products.map(item => ({ _id: item._id, productId: item.productId, name: item.name,
+  quantity: item.quantity, unitPrice: item.unitPrice, uom: item.uom, packetsPerChain: item.packetsPerChain,
+  totalPrice: item.totalPrice, gstPercentage: item.gstPercentage, image: item.image })), totalAmount: order.totalAmount, paidAmount: order.paidAmount, dueAmount: order.dueAmount });
 const editable = async (order, session = null) => {
   if (order.status !== "PLACED") refuse("This order is locked because it is no longer PLACED.");
   if (order.invoicePolicy !== "ON_CONFIRMATION" || await Invoice.exists({ orderId: order.orderId }).session(session)) refuse("This order already has an issued invoice and cannot be edited. Ask the office for assistance.");
@@ -42,13 +44,16 @@ export const getOrderEditDetails = handle(async (req, res) => {
     if (line.productId) reserved.set(String(line.productId), (reserved.get(String(line.productId)) || 0) + line.quantity);
   }
   const candidates = await teamStock(order.warehouseId, await Product.find({ $or: [
-    { status: "ACTIVE", blockedStoreTypes: { $ne: store.storeType } },
-    { _id: { $in: [...reserved.keys()] }, blockedStoreTypes: store.storeType },
+    { ...orderableProducts, blockedStoreTypes: { $ne: store.storeType } },
+    { _id: { $in: [...reserved.keys()] } },
   ] }).sort({ name: 1 }).lean());
-  const restrictedProducts = candidates.filter(product => blockedForStore(product, store.storeType))
-    .map(product => ({ productId: String(product._id), name: product.name }));
-  const products = candidates.filter(product => !blockedForStore(product, store.storeType)).map(product => ({
-    productId: String(product._id), name: product.packSize ? product.name + " - " + product.packSize : product.name, packSize: product.packSize, title: product.title, sku: product.sku, category: product.category, uom: product.uom,
+  const available = product => isOrderableProduct(product) && !blockedForStore(product, store.storeType);
+  const restrictedProducts = candidates.filter(product => !available(product))
+    .map(product => ({ productId: String(product._id), name: productPackName(product) }));
+  const products = candidates.filter(available).map(product => ({
+    productId: String(product._id), name: product.packSize ? product.name + " - " + product.packSize : product.name,
+    packSize: product.packSize, variantGroupId: product.variantGroupId,
+    title: product.title, sku: product.sku, category: product.category, uom: product.uom,
     packetsPerChain: product.packetsPerChain, pricingUnit: product.pricingUnit,
     unitPrice: effectivePrice(product, store.storeType, overrides.get(String(product._id))).price,
     minOrderQty: effectiveMinimum(product, store.storeType), availableStock: product.stock + (reserved.get(String(product._id)) || 0),
@@ -110,14 +115,14 @@ export const editPlacedOrder = handle(async (req, res) => {
     const revised = [];
     for (const [id, quantity] of lines) {
       const product = await Product.findById(id).session(session);
-      if (!product || product.status !== "ACTIVE") refuse("A product is no longer available. Refresh the catalogue.");
+      if (!isOrderableProduct(product)) refuse(`${product ? productPackName(product) : "A product"} is no longer available. Remove it before saving your changes.`, 400);
       if (blockedForStore(product, store.storeType)) refuse(`${product.name} is blocked for this store type. Remove it before saving your changes.`, 400);
       const minimum = effectiveMinimum(product, store.storeType);
       if (product.uom === "chain" && !Number.isSafeInteger(quantity)) refuse(`${product.name}: order a whole number of chains.`, 400);
       if (quantity < minimum) refuse(`${product.name}: minimum order is ${minimum} ${product.uom}.`, 400);
       const { price } = effectivePrice(product, store.storeType, overrides.get(id));
       if (price === null || !Number.isFinite(price)) refuse(`${product.name} has no available price. Ask the office.`);
-      revised.push({ productId: product._id, sku: product.sku, packetsPerChain: product.packetsPerChain, name: product.packSize ? product.name + " · " + product.packSize : product.name, quantity, unitPrice: price, uom: product.uom, totalPrice: round(price * quantity), gstPercentage: product.gstPercentage || 0, image: product.images?.front?.url });
+      revised.push({ productId: product._id, sku: product.sku, packetsPerChain: product.packetsPerChain, name: productPackName(product), quantity, unitPrice: price, uom: product.uom, totalPrice: round(price * quantity), gstPercentage: product.gstPercentage || 0, image: product.images?.front?.url });
     }
     assertAggregateMinimum(await requiredOrderPackets(store.storeType, session), revised);
     const total = round(revised.reduce((sum, line) => sum + line.totalPrice, 0));
@@ -125,13 +130,13 @@ export const editPlacedOrder = handle(async (req, res) => {
     if (total < collected || total < 1) refuse(`The revised total cannot be below the recorded collection of ₹${collected}. Payments will not be refunded or changed.`, 400);
     for (const id of [...new Set([...old.keys(), ...quantities.keys()])].sort()) {
       const delta = (quantities.get(id) || 0) - (old.get(id) || 0);
-      if (!delta) continue;
       const team = isTeam(current.warehouseId);
-      const changed = await Product.updateOne({ _id: id, ...(delta > 0 && { status: "ACTIVE", blockedStoreTypes: { $ne: store.storeType },
-        ...(!team && { stock: { $gte: delta } }) }) },
-      { $inc: team ? { warehouseStockActivityVersion: 1 } : { stock: -delta } }, { session });
+      // Retained lines must also conflict with a block committed during this edit.
+      const changed = await Product.updateOne({ _id: id, ...(quantities.has(id) && { ...orderableProducts, blockedStoreTypes: { $ne: store.storeType },
+        ...(!team && delta > 0 && { stock: { $gte: delta } }) }) },
+      { $inc: !delta ? { catalogueWriteVersion: 1 } : team ? { warehouseStockActivityVersion: 1 } : { stock: -delta } }, { session });
       if (!changed.matchedCount) refuse("Stock changed or a previous product is unavailable. Refresh or ask the office.");
-      if (team) {
+      if (team && delta) {
         const balance = await WarehouseStock.updateOne({ ...warehouseFilter(current.warehouseId), product: id,
           ...(delta > 0 && { available: { $gte: delta } }) }, { $inc: { available: -delta } }, { session });
         if (!balance.matchedCount) refuse("Team stock changed. Refresh or ask the office.");

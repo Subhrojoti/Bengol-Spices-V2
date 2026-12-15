@@ -5,6 +5,7 @@ const schema = new mongoose.Schema({
   name: { type: String, required: true },
   teamLeader: { type: mongoose.Schema.Types.ObjectId, ref: "Employee" },
   teamCashVerification: { type: Boolean, default: false },
+  teamGrants: { type: Map, of: Boolean },
   teamWriteVersion: { type: Number, select: false },
   address: { street: String, state: String, city: String, pincode: String },
   location: { latitude: Number, longitude: Number },

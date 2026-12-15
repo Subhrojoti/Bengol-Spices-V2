@@ -7,6 +7,7 @@ import { distanceInMetres, toPoint } from "../utils/geo.js";
 import { dateKeyOf, dayRange } from "../utils/salesTarget.js";
 import { warehouseFilter, warehousePermission } from "../services/warehouseAccess.service.js";
 import { COUNTS_AS_COLLECTED } from "../utils/paymentVerification.js";
+import { teamPartnerRoster } from "../services/teamFilters.service.js";
 
 const DAY = 86_400_000;
 const MAX_ACCURACY = 75;
@@ -188,6 +189,40 @@ export const getAgentDutyHistory = handle(async req => {
 
 const namesInScope = (req, filter = {}) => Agent.find({ ...filter, ...warehouseFilter(req.warehouseScope?.warehouseId) })
   .select("agentId name status accessStatus").lean();
+
+export const getTeamMemberLocations = handle(async req => {
+  const { warehouseId } = req.warehouseScope;
+  const now = new Date();
+  const [agents, partners] = await Promise.all([namesInScope(req, { agentId: { $type: "string", $ne: "" } }), teamPartnerRoster(warehouseId)]);
+  const visible = agents.filter(agentMaySignIn).map(agent => agent.agentId);
+  const latest = await AgentDuty.aggregate([
+    { $match: { warehouseId, agentId: { $in: visible } } },
+    { $sort: { open: -1, startedAt: -1, _id: -1 } },
+    { $group: { _id: "$agentId", shift: { $first: "$_id" }, open: { $first: "$open" } } },
+    { $lookup: { from: AgentDutyPosition.collection.name, localField: "shift", foreignField: "shiftId", as: "points",
+      pipeline: [
+        { $match: { capturedAt: { $gte: retentionStart() }, expiresAt: { $gt: now } } },
+        { $sort: { capturedAt: -1 } }, { $limit: 1 },
+        { $project: { latitude: 1, longitude: 1, accuracy: 1, capturedAt: 1 } },
+      ],
+    } },
+  ]);
+  const shifts = new Map(latest.map(shift => [shift._id, shift]));
+  const liveAfter = +now - Math.max(300, sampleSeconds() * 3) * 1000;
+  const members = agents.map(agent => {
+    const shift = shifts.get(agent.agentId);
+    const lastLocation = position(shift?.points[0]) || null;
+    return { id: agent.agentId, name: agent.name, role: "AGENT",
+      availability: !agentMaySignIn(agent) ? "INACTIVE" : shift?.open ? "ON_DUTY" : "OFF_DUTY",
+      locationState: lastLocation ? (shift.open && +lastLocation.capturedAt >= liveAfter ? "LIVE" : "LAST_KNOWN") : "UNAVAILABLE",
+      lastLocation };
+  });
+  for (const partner of partners) {
+    members.push({ id: String(partner._id), name: partner.name, role: "DELIVERY_PARTNER", lastLocation: null,
+      availability: partner.status === "ACTIVE" ? "ACTIVE_ACCOUNT" : "INACTIVE", locationState: "NOT_TRACKED" });
+  }
+  return { members: members.sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id)), observedAt: now };
+});
 const canTrack = req => req.warehouseScope
   ? warehousePermission(req.warehouseScope, "canTrackAgentLocations")
   : req.user.role === "ADMIN" || req.user.permissions?.canTrackAgentLocations === true;

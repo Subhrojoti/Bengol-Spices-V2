@@ -45,6 +45,10 @@ const PanelLayout = ({
   profile,
   profilePath,
   bell,
+  persistentNavigation = false,
+  navigationLabel,
+  outletContext,
+  children,
 }) => {
   const theme = useTheme();
   const isDesktop = useMediaQuery(theme.breakpoints.up("md"));
@@ -83,13 +87,13 @@ const PanelLayout = ({
     });
   }, [storageKey]);
 
-  const expanded = pinned || hovered;
+  const expanded = persistentNavigation || pinned || hovered;
   const railWidth = expanded ? EXPANDED_WIDTH : COLLAPSED_WIDTH;
-  const contentOffset = pinned ? EXPANDED_WIDTH : COLLAPSED_WIDTH;
+  const contentOffset = persistentNavigation || pinned ? EXPANDED_WIDTH : COLLAPSED_WIDTH;
 
   /* Label of the section currently open, for the breadcrumb */
   const activeItem = items.find((item) =>
-    matchPath({ path: `${basePath}/${item.path}`, end: false }, location.pathname),
+    !item.teamLink && matchPath({ path: `${basePath}/${item.path}`, end: false }, location.pathname),
   );
 
   const sectionLabel =
@@ -105,7 +109,8 @@ const PanelLayout = ({
       brandTitle={brandTitle}
       accent={accent}
       expanded={variant === "mobile" ? true : expanded}
-      showGroupHeadings={variant === "mobile" || pinned}
+      showGroupHeadings={variant === "mobile" || pinned || persistentNavigation}
+      linkNavigation={persistentNavigation}
       profile={profile}
       profilePath={profilePath}
       onLogout={onLogout}
@@ -125,6 +130,7 @@ const PanelLayout = ({
       {isDesktop && (
         <Box
           component="nav"
+          aria-label={navigationLabel}
           onMouseEnter={() => setHovered(true)}
           onMouseLeave={() => setHovered(false)}
           sx={{
@@ -160,7 +166,7 @@ const PanelLayout = ({
           sx={{
             "& .MuiDrawer-paper": { width: EXPANDED_WIDTH, boxSizing: "border-box" },
           }}>
-          {nav("mobile")}
+          {navigationLabel ? <Box component="nav" aria-label={navigationLabel} sx={{ height: "100%" }}>{nav("mobile")}</Box> : nav("mobile")}
         </Drawer>
       )}
 
@@ -180,6 +186,7 @@ const PanelLayout = ({
           sectionLabel={sectionLabel}
           isDesktop={isDesktop}
           pinned={pinned}
+          persistentNavigation={persistentNavigation}
           onTogglePin={togglePinned}
           onOpenMobileNav={() => setMobileOpen(true)}
           onOpenPalette={() => setPaletteOpen(true)}
@@ -206,7 +213,7 @@ const PanelLayout = ({
                the shell's scroll area and would add a dead scroll strip. */
             "& .min-h-screen": { minHeight: "100% !important" },
           }}>
-          <Outlet />
+          {children ?? <Outlet context={outletContext} />}
         </Box>
       </Box>
 

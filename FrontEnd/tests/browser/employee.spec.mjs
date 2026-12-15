@@ -24,6 +24,96 @@ test("Employee login renders the header and its Profile menu without the full-pa
   expect(network.unknown).toEqual([]);
 });
 
+test("Team Leader sign-in opens the assigned team dashboard directly", async ({ context, page }) => {
+  const warehouse = { warehouseId: "TM-00000000000000F1", name: "Ledger team", status: "ACTIVE" };
+  const prefix = `/api/warehouses/${warehouse.warehouseId}`;
+  const network = await setup(context, { authenticated: false, overrides: {
+    "/auth/employee/login": route => route.fulfill({ json: { success: true, token: tokenFor("EMPLOYEE"), teamWorkspaceId: warehouse.warehouseId } }),
+    "/employee/profile": route => route.fulfill({ json: { employee: { ...employee, permissions: {} }, teamWorkspaceId: warehouse.warehouseId } }),
+    "/api/warehouses/teams": route => route.fulfill({ json: { admin: false, warehouses: [warehouse] } }),
+    [prefix]: route => route.fulfill({ json: { warehouse, team: true, admin: false, permissions: { canViewDashboardSummary: true } } }),
+    [`${prefix}/dashboard`]: route => route.fulfill({ json: { staff: { agents: 2, deliveryPartners: 1, employees: 0 },
+      stores: 3, orders: [], sales: { orderValue: 42, collected: 0, outstanding: 42, awaitingVerification: 0 }, returns: 0, lowStock: 1 } }),
+  } });
+  const locations = [];
+  page.on("framenavigated", frame => { if (frame === page.mainFrame()) locations.push(new URL(frame.url()).pathname); });
+  await page.goto("/employee/login");
+  await page.getByLabel("Employee ID").fill(employee.employeeId);
+  await page.getByLabel("Password", { exact: true }).fill("SyntheticEmployeePassword1");
+  await page.getByRole("button", { name: "Sign in", exact: true }).click();
+  await expect(page).toHaveURL(`/employee/teams/${warehouse.warehouseId}/dashboard`);
+  await expect(page.getByText("Sales value", { exact: true })).toBeVisible();
+  expect(locations).not.toContain("/employee/dashboard");
+  expect(network.requests.some(request => request.path === "/admin/dashboard-summary")).toBe(false);
+});
+
+test("Team Leader reload retains the deep link and sends a revoked session to Employee sign-in", async ({ context, page }) => {
+  const warehouse = { warehouseId: "TM-00000000000000F2", name: "Order team", status: "ACTIVE" };
+  const prefix = `/api/warehouses/${warehouse.warehouseId}`;
+  const teamUrl = `/employee/teams/${warehouse.warehouseId}/orders?review=latest`;
+  let revoked = false;
+  const network = await setup(context, { overrides: {
+    "/employee/profile": route => revoked ? route.fulfill({ status: 401, json: { message: "Session expired. Please log in again." } })
+      : route.fulfill({ json: { employee: { ...employee, permissions: {} }, teamWorkspaceId: warehouse.warehouseId } }),
+    "/api/warehouses/teams": route => route.fulfill({ json: { admin: false, warehouses: [warehouse] } }),
+    [prefix]: route => route.fulfill({ json: { warehouse, team: true, admin: false, permissions: { canGetAllOrders: true } } }),
+    [`${prefix}/orders`]: route => route.fulfill({ json: { orders: [
+      { orderId: "REFRESH-ORDER", storeName: "Test store", status: "CONFIRMED" },
+    ], pages: 1 } }),
+  } });
+  const order = page.getByRole("heading", { name: /REFRESH-ORDER/ });
+  await page.goto(teamUrl);
+  await expect(order).toBeVisible();
+  await page.reload();
+  await expect(page).toHaveURL(teamUrl);
+  await expect(order).toBeVisible();
+  expect(network.requests.filter(request => request.path === "/employee/profile").every(request => request.authorization?.startsWith("Bearer "))).toBe(true);
+  revoked = true;
+  await page.reload();
+  await expect(page).toHaveURL("/employee/login");
+  await expect(page.getByRole("button", { name: "Sign in", exact: true })).toBeVisible();
+  expect(await page.evaluate(() => localStorage.getItem("employeeToken"))).toBeNull();
+});
+
+test("an in-app Employee link opens the dedicated portal before a session is stored", async ({ context, page, baseURL }) => {
+  await setup(context, { authenticated: false });
+  // Serve the local bundle on both hostnames. Neither host contacts production.
+  await context.route(/^https:\/\/(www|employee)\.bengolspices\.com\//, async route => {
+    const { pathname, search } = new URL(route.request().url());
+    await route.fulfill({ response: await route.fetch({ url: baseURL + pathname + search }) });
+  });
+  const mainTab = await context.newPage();
+  await mainTab.goto("https://www.bengolspices.com/admin/login");
+  await page.goto("https://www.bengolspices.com/admin/login");
+  await page.getByRole("link", { name: "Employee sign in" }).click();
+  await expect(page).toHaveURL("https://employee.bengolspices.com/employee/login");
+  await page.getByLabel("Employee ID").fill(employee.employeeId);
+  await page.getByLabel("Password", { exact: true }).fill("SyntheticEmployeePassword1");
+  await page.getByRole("button", { name: "Sign in", exact: true }).click();
+  await expect(page).toHaveURL("https://employee.bengolspices.com/employee/dashboard");
+  expect(await mainTab.evaluate(() => localStorage.getItem("employeeToken"))).toBeNull();
+  await page.reload();
+  await expect(page.getByText("Verified Collections", { exact: true })).toBeVisible();
+  await expect(page).toHaveURL("https://employee.bengolspices.com/employee/dashboard");
+});
+
+for (const [label, credential] of [["expired", tokenFor("EMPLOYEE", { exp: 1 })], ["wrong-role", tokenFor("AGENT")]]) {
+  test(`Employee routes reject an invalid credential (${label})`, async ({ context, page }) => {
+    const network = await setup(context, { authenticated: false });
+    await context.addInitScript(token => {
+      if (sessionStorage.getItem("credentialInjected")) return;
+      sessionStorage.setItem("credentialInjected", "yes");
+      localStorage.setItem("employeeToken", token);
+      localStorage.setItem("agentToken", "separate-agent");
+    }, credential);
+    await page.goto("/employee/teams/TM-00000000000000F1/orders");
+    await expect(page).toHaveURL("/employee/login");
+    await expect(page.getByRole("button", { name: "Sign in", exact: true })).toBeVisible();
+    expect(network.requests.some(r => r.path === "/employee/profile")).toBe(false);
+    expect(await page.evaluate(() => localStorage.getItem("agentToken"))).toBe("separate-agent");
+  });
+}
+
 test("bare Employee landing and reload render the account with its permitted navigation", async ({ context, page }) => {
   const network = await setup(context);
   await page.goto("/employee");

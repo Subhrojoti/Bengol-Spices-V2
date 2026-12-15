@@ -219,6 +219,75 @@ test("product sales agent checkboxes combine the selection and preserve it throu
   await expect(page.getByText("Agents · 2 selected", { exact: true })).toBeVisible();
 });
 
+test("Product Sales agent status changes choices without changing the report until an agent is selected", async ({ context, page }) => {
+  const statuses = ["ACTIVE", "BLOCKED", "RESTRICTED", "DEACTIVATED"];
+  const options = agents.slice(0, statuses.length).map((agent, index) => ({ ...agent, agentStatus: statuses[index] }));
+  const network = await installFixtures(context, { overrides: { "/admin/analytics/product-sales": (route, entry) => {
+    const body = fixtureResponse("/admin/analytics/product-sales");
+    body.agentId = new URLSearchParams(entry.query).get("agentId");
+    body.agentOptions = options;
+    return route.fulfill({ json: body });
+  } } });
+  const reports = () => network.requests.filter(request => request.path === "/admin/analytics/product-sales");
+  await page.goto("/admin/product-sales");
+  await page.getByText("Agents · All agents", { exact: true }).click();
+  const choice = agent => page.getByRole("checkbox", { name: new RegExp(agent.agentId) });
+  const status = page.getByRole("combobox", { name: "Agent Status", exact: true });
+  await expect(status).toHaveValue("ACTIVE");
+  await expect(choice(options[0])).toBeVisible();
+  for (const agent of options.slice(1)) {
+    await expect(choice(agent)).toHaveCount(0);
+  }
+  const before = reports().length;
+  for (const agent of options.slice(1)) {
+    await status.selectOption(agent.agentStatus);
+    await expect(choice(agent)).toBeVisible();
+    await expect(choice(options[0])).toHaveCount(0);
+  }
+  await status.selectOption("ALL");
+  for (const agent of options) await expect(choice(agent)).toBeVisible();
+  expect(reports()).toHaveLength(before);
+  await status.selectOption("BLOCKED");
+  await choice(options[1]).click();
+  await expect(choice(options[1])).toBeChecked();
+  await expect.poll(() => reports().some(request => new URLSearchParams(request.query).get("agentId") === options[1].agentId)).toBe(true);
+  expect(reports().every(request => !new URLSearchParams(request.query).has("agentStatus"))).toBe(true);
+});
+
+test("product sales displays the reconciled order cohort with earlier dues and advances separated", async ({ context, page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const fixture = fixtureResponse("/admin/analytics/product-sales");
+  const reconciliation = {
+    version: 2, cutoff: "2026-10-19T18:30:00Z", orderValue: 50000, netOrderValue: 50000, delivered: 45000, undelivered: 5000,
+    collected: 10000, earlierDues: 4000, totalVerifiedCollected: 14000, pendingVerification: 2000, deliveredBalance: 33000, pendingBalance: 5000,
+    pendingAdvances: 0, quantitiesByUnit: [{ uom: "packet", soldQuantity: 900, deliveredQuantity: 700, returnedQuantity: 15, netDeliveredQuantity: 685 }],
+    pendingUnits: [{ uom: "packet", soldQuantity: 200 }],
+  };
+  let refreshed = false;
+  await installFixtures(context, { overrides: { "/admin/analytics/product-sales": (route, entry) => {
+    const query = new URLSearchParams(entry.query);
+    const result = refreshed ? { ...reconciliation, pendingAdvances: 1000, pendingBalance: 4000, deliveredBalance: 34000 } : reconciliation;
+    return route.fulfill({ json: { ...fixture, from: query.get("from"), to: query.get("to"), productId: query.get("productId"),
+      data: { ...fixture.data, totals: { ...fixture.data.totals, reconciliation: result } } } });
+  } } });
+  await page.goto("/admin/product-sales");
+  await expect(page.getByText("₹50,000", { exact: true }).first()).toBeVisible();
+  await expect(page.getByText("₹45,000 delivered · ₹5,000 pending delivery")).toBeVisible();
+  await expect(page.getByText("₹10,000", { exact: true })).toBeVisible();
+  await expect(page.getByText("+₹4,000 earlier dues collected")).toBeVisible();
+  await expect(page.getByText("Total verified collected ₹14,000")).toBeVisible();
+  await expect(page.getByText("₹2,000 awaiting cash or offline payment verification on selected orders")).toBeVisible();
+  await expect(page.getByText("₹33,000", { exact: true })).toBeVisible();
+  await expect(page.getByText(/Delivered balance as of.*Oct 2026/)).toBeVisible();
+  await expect(page.getByText(/Net order value = verified collected on selected orders/)).toBeVisible();
+  await expect(page.getByText(/200 packets \(₹5,000\).*₹5,000 unpaid/)).toBeVisible();
+  await expect(page.getByText("15 packets", { exact: true })).toBeVisible();
+  refreshed = true;
+  await page.getByRole("button", { name: "Refresh", exact: true }).click();
+  await expect(page.getByText(/200 packets \(₹5,000\).*₹4,000 unpaid/)).toBeVisible();
+  await expect(page.getByText("₹1,000 in advances applied to pending deliveries")).toBeVisible();
+});
+
 test("product sales separates delivered, returned and net quantities in the report and filtered CSV", async ({ context, page }) => {
   const fixture = fixtureResponse("/admin/analytics/product-sales");
   const portion = [

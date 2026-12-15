@@ -1,6 +1,7 @@
 import { dayRange, isDateKey } from "./salesTarget.js";
 
 export const orderDateOf = (order, basis = "PLACED") => basis === "PLACED" ? order.createdAt
+  : basis === "ASSIGNED" ? order.delivery?.assignedAt || null
   : basis === "DELIVERED" ? order.delivery?.deliveredAt || order.statusHistory?.find(step => step.status === "DELIVERED")?.changedAt || null
     : order.statusHistory?.find(step => step.status === "CONFIRMED")?.changedAt || null;
 

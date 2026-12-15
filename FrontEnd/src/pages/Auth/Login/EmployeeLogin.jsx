@@ -5,6 +5,8 @@ import { Eye, EyeOff, IdCard, KeyRound, Loader2, UserRound } from "lucide-react"
 import AuthShell, { AuthField } from "./AuthShell";
 import { employeeLogin } from "../../../api/services";
 import useSignedOutNotice from "../../../hooks/useSignedOutNotice";
+import { employeeHomePath, storeEmployeeSession } from "../../../utils/employeeSession";
+import { EMPLOYEE_HOST } from "../../../utils/employeePortal";
 
 const THEME = {
   panel: "bg-[#1b1035]",
@@ -34,12 +36,13 @@ export default function EmployeeLogin() {
   };
 
   const invalid = Boolean(errors.employeeId || errors.password);
+  const onEmployeeHost = window.location.hostname === EMPLOYEE_HOST;
 
   const handleSubmit = async (e) => {
     e.preventDefault();
     setTouched(true);
 
-    if (invalid) return;
+    if (invalid || loading) return;
 
     try {
       setLoading(true);
@@ -50,10 +53,8 @@ export default function EmployeeLogin() {
         return;
       }
 
-      localStorage.setItem("employeeToken", data.token);
-      window.dispatchEvent(new Event("employee:session-changed"));
-      localStorage.setItem("role", "EMPLOYEE");
-      navigate("/employee/dashboard", { replace: true });
+      storeEmployeeSession(data.token);
+      navigate(employeeHomePath(data.teamWorkspaceId), { replace: true });
     } catch (error) {
       /* The API distinguishes a deactivated account from a wrong password.
          The old page replaced both with one generic line. */
@@ -72,9 +73,9 @@ export default function EmployeeLogin() {
       headline="Everything you need for the day, and nothing you don't."
       statements={STATEMENTS}
       altLinks={[
-        { to: "/admin/login", label: "Admin sign in" },
-        { to: "/agent/login", label: "Agent sign in" },
-        { to: "/delivery/login", label: "Delivery partner sign in" },
+        { to: onEmployeeHost ? "https://admin.bengolspices.com/admin/login" : "/admin/login", label: "Admin sign in" },
+        { to: onEmployeeHost ? "https://www.bengolspices.com/agent/login" : "/agent/login", label: "Agent sign in" },
+        { to: onEmployeeHost ? "https://www.bengolspices.com/delivery/login" : "/delivery/login", label: "Delivery partner sign in" },
       ]}>
       <div className="mb-8">
         <span className="inline-flex items-center gap-1.5 rounded-full bg-violet-50 px-3 py-1 text-[12px] font-semibold text-violet-700 ring-1 ring-inset ring-violet-600/20">

@@ -3,11 +3,12 @@ import writeExcelFile from "write-excel-file/node";
 import { fileURLToPath } from "node:url";
 
 const columns = [
-  ["No.", 7, 27], ["Order number", 23, 94], ["Store", 28, 97], ["Store phone", 18, 72],
-  ["Address / locality", 54, 150], ["Sales agent", 30, 86], ["Delivery partner", 27, 88],
-  ["Order status", 23, 92], ["Delivery code", 19, 75],
+  ["No.", 7, 27], ["Order number", 23, 88], ["Store", 28, 91], ["Store phone", 18, 68],
+  ["Address / locality", 54, 132], ["Sales agent", 30, 81], ["Delivery partner", 27, 82],
+  ["Order status", 23, 74], ["Delivery code", 19, 73], ["Placed date (IST)", 19, 75],
 ];
 const labels = { PLACED: "Awaiting confirmation", CONFIRMED: "Confirmed", ASSIGNED: "Assigned", SHIPPED: "Shipped", OUT_FOR_DELIVERY: "Out for delivery" };
+const placedDate = new Intl.DateTimeFormat("en-IN", { timeZone: "Asia/Kolkata", day: "2-digit", month: "short", year: "numeric" });
 const clean = value => String(value ?? "").replace(/[\x00-\x1f\x7f]/g, " ");
 const bengaliFont = fileURLToPath(new URL("../assets/fonts/NotoSansBengali.ttf", import.meta.url));
 const bodyTypeface = value => /[\u0980-\u09FF]/.test(value) ? "NotoBengali" : "Helvetica";
@@ -16,6 +17,7 @@ function tableRows(rows, unmasked) {
   return rows.map((row, index) => [
     index + 1, row.orderId, row.storeName, row.phone, row.address, row.agentName, row.partnerName || "Unassigned",
     labels[row.status] || row.status, unmasked ? row.deliveryCode : "Masked",
+    row.createdAt instanceof Date && Number.isFinite(row.createdAt.getTime()) ? placedDate.format(row.createdAt) : "",
   ]);
 }
 

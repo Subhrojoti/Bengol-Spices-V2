@@ -119,19 +119,19 @@ export const routes = [
      is not signed in is sent to the login page without the panel being
      downloaded at all. The panel's own routes are in areas/AdminArea. */
   {
-    element: <ProtectedRoute redirectTo="/admin/login" />,
+    element: <ProtectedRoute role="admin" redirectTo="/admin/login" />,
     children: [{ path: "/admin/*", element: <AdminArea /> }],
   },
 
   /* ===================== EMPLOYEE PROTECTED ===================== */
   {
-    element: <ProtectedRoute redirectTo="/employee/login" />,
+    element: <ProtectedRoute role="employee" redirectTo="/employee/login" />,
     children: [{ path: "/employee/*", element: <EmployeeArea /> }],
   },
 
   /* ===================== AGENT / APP PROTECTED ===================== */
   {
-    element: <ProtectedRoute redirectTo="/agent/login" />,
+    element: <ProtectedRoute role="agent" redirectTo="/agent/login" />,
     children: [
       // profile
       {
@@ -166,7 +166,7 @@ export const routes = [
 
   /* ===================== DELIVERY PROTECTED ===================== */
   {
-    element: <ProtectedRoute redirectTo="/delivery/login" />,
+    element: <ProtectedRoute role="delivery" redirectTo="/delivery/login" />,
     children: [{ path: "/delivery/*", element: <DeliveryArea /> }],
   },
 

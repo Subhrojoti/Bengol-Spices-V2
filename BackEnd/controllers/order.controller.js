@@ -18,7 +18,7 @@ import Admin from "../models/Admin.js";
 import Order from "../models/Order.js";
 import Store from "../models/store.js";
 import Product from "../models/Product.js";
-import { blockedForStore } from "../utils/productAvailability.js";
+import { blockedForStore, isOrderableProduct, productPackName } from "../utils/productAvailability.js";
 import Invoice from "../models/Invoice.js";
 import { createShiprocketOrder } from "../services/shiprocket.service.js";
 import Payment from "../models/Payment.js";
@@ -482,7 +482,7 @@ export const placeOrder = async (req, res) => {
       /* 🔒 FIX: a line that matched no product used to be accepted anyway,
          with whatever name and price the request carried and no stock
          taken. Every line must now be a real, active catalogue product. */
-      if (!productDoc || productDoc.status !== "ACTIVE") {
+      if (!isOrderableProduct(productDoc)) {
         return res.status(400).json({
           success: false,
           message: `${item.name} is no longer available. Please remove it from the cart.`,
@@ -510,7 +510,7 @@ export const placeOrder = async (req, res) => {
         item.productId = productDoc._id;
         item.sku = productDoc.sku;
         item.packetsPerChain = productDoc.packetsPerChain;
-        item.name = productDoc.packSize ? productDoc.name + " · " + productDoc.packSize : productDoc.name;
+        item.name = productPackName(productDoc);
         /* The unit the product is sold by now, not whatever the app had
            when it last loaded the catalogue: a product the office has just
            changed from "gm" to "packet" is recorded as packets straight
@@ -524,7 +524,7 @@ export const placeOrder = async (req, res) => {
         // If tiered price exists for this storeType → use it
         // If not → keep item.unitPrice as sent by agent (backward safe)
         const override = locationPrices.get(String(productDoc._id));
-        if (isTeam(req.user.warehouseId)) {
+        if (isTeam(req.user.warehouseId) || productDoc.variantGroupId) {
           const { price } = effectivePrice(productDoc, storeType, override);
           if (price === null || Math.abs(price - Number(item.unitPrice)) > 0.005) {
             return res.status(409).json({ success: false, message: "Product prices changed. Refresh the cart and review the current rates." });
@@ -1150,7 +1150,7 @@ export const cancelOrder = async (req, res) => {
        second request changes nothing and gets null back. Stock is released
        only by the request that actually performed the transition. */
     const cancelled = await mongoose.connection.transaction(async session => {
-      await guardTeam(warehouseId, req.user, session);
+      await guardTeam(warehouseId, req.user, session, ["canGetAllOrders", "canCancelOrders"]);
       const updated = await Order.findOneAndUpdate(
         { _id: order._id, status: { $nin: ["CANCELLED", "DELIVERED"] } },
         {
@@ -1299,7 +1299,7 @@ export const assignDeliveryPartner = async (req, res) => {
     const assigningActor = await actorOf(req.user);
 
     const assigned = await mongoose.connection.transaction(async session => {
-      await guardTeam(warehouseId, req.user, session);
+      await guardTeam(warehouseId, req.user, session, ["canGetAllOrders", "canAssignDelivery"]);
       await guardPartnerAssignment(partner._id, session, warehouseId);
       return Order.findOneAndUpdate(
       afterFailedAttempt

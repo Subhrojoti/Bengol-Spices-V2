@@ -2,7 +2,7 @@ import Target from "../models/Target.js";
 import AgentTargetProgress from "../models/AgentTargetProgress.js";
 import { sendBulkNotification } from "../services/notification.service.js";
 import { settleTarget } from "../services/target.service.js";
-import { teamSalesProgress } from "../services/teamTargets.service.js";
+import { targetAchievement, teamSalesProgress } from "../services/teamTargets.service.js";
 import Agent from "../models/Agent.js";
 import Product from "../models/Product.js";
 import mongoose from "mongoose";
@@ -656,14 +656,21 @@ export const getTodayTarget = async (req, res) => {
     // "today's date" could miss progress made earlier in the same still-
     // active target.
     const [progress, salesProgress] = await Promise.all([
-      AgentTargetProgress.find({ agentId: req.user.agentId, targetId: { $in: targets.filter(t => t.type !== "SALES").map(t => t._id) } }),
+      AgentTargetProgress.find({ agentId: req.user.agentId, targetId: { $in: targets.filter(t => t.type !== "SALES").map(t => t._id) } }).lean(),
       teamSalesProgress(found, { warehouseId: req.user.warehouseId, now, agentId: req.user.agentId }),
     ]);
 
+    const editableTeamGoals = new Map(found.filter(target => target.teamWorkspaceId && target.rewardAmount === 0)
+      .map(target => [String(target._id), target.targetValue]));
+    const currentProgress = progress.map(row => {
+      const goal = editableTeamGoals.get(String(row.targetId));
+      // Completion recorded in the ledger is historical. Report against the current team goal.
+      return goal === undefined ? row : { ...row, ...targetAchievement(row.achievedValue, goal) };
+    });
     return res.json({
       success: true,
       targets,
-      progress: [...progress, ...salesProgress],
+      progress: [...currentProgress, ...salesProgress],
       // So an app can count down to a target's close by the server's clock
       serverTime: now,
     });

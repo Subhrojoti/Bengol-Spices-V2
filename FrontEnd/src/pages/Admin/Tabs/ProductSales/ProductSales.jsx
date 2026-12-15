@@ -30,6 +30,7 @@ import { useChartChrome } from "../../../../theme/useChartChrome";
 import { downloadCsv, fileDate } from "../../../../utils/csv";
 import { quantityWithUnit } from "../../../../utils/uom";
 import { SALES_QUANTITY_FIELDS, salesQuantityLabels } from "../../../../utils/salesQuantities";
+import AgentStatusSelect from "../Orders/AgentStatusSelect";
 
 /* Single-series bar: validated categorical slot 1. One series at a time
    needs no legend — the switch above the chart names what is drawn. */
@@ -37,6 +38,18 @@ const BAR = "#2a78d6";
 
 const n = (v) => Number(v || 0);
 const inr = (v) => `₹${n(v).toLocaleString("en-IN")}`;
+const indiaDate = new Intl.DateTimeFormat("en-IN", { timeZone: "Asia/Kolkata", dateStyle: "medium" });
+
+function reconciliationFormula(report) {
+  const components = ["verified collected on selected orders", "awaiting verification", "outstanding on delivered orders", "unpaid pending delivery"];
+  if (report?.prePeriodCollections) components.push("pre-period receipts");
+  if (report?.returnReviewBalance) components.push("returns awaiting financial review");
+  if (report?.unfundedRefunds) components.push("refunds without matching receipts");
+  let formula = components.join(" + ");
+  if (report?.refundsPaid) formula += " − refunds paid";
+  if (report?.excessCollections) formula += " − excess collections";
+  return `Net order value = ${formula}.`;
+}
 const inrCompact = (v) => {
   const val = n(v);
   const abs = Math.abs(val);
@@ -47,7 +60,12 @@ const inrCompact = (v) => {
 };
 
 const pad = (x) => String(x).padStart(2, "0");
-const iso = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+const iso = (d) => d.toISOString().slice(0, 10);
+const indiaDay = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata", year: "numeric", month: "2-digit", day: "2-digit" });
+const indiaToday = () => {
+  const parts = Object.fromEntries(indiaDay.formatToParts(new Date()).map(({ type, value }) => [type, Number(value)]));
+  return new Date(Date.UTC(parts.year, parts.month - 1, parts.day));
+};
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
@@ -64,7 +82,7 @@ const PRESETS = [
     key: "today",
     label: "Today",
     range: () => {
-      const t = new Date();
+      const t = indiaToday();
       return { from: iso(t), to: iso(t), groupBy: "day" };
     },
   },
@@ -72,9 +90,9 @@ const PRESETS = [
     key: "week",
     label: "This week",
     range: () => {
-      const t = new Date();
+      const t = indiaToday();
       const monday = new Date(t);
-      monday.setDate(t.getDate() - ((t.getDay() + 6) % 7));
+      monday.setUTCDate(t.getUTCDate() - ((t.getUTCDay() + 6) % 7));
       return { from: iso(monday), to: iso(t), groupBy: "day" };
     },
   },
@@ -82,9 +100,9 @@ const PRESETS = [
     key: "month",
     label: "This month",
     range: () => {
-      const t = new Date();
+      const t = indiaToday();
       return {
-        from: iso(new Date(t.getFullYear(), t.getMonth(), 1)),
+        from: iso(new Date(Date.UTC(t.getUTCFullYear(), t.getUTCMonth(), 1))),
         to: iso(t),
         groupBy: "day",
       };
@@ -94,10 +112,10 @@ const PRESETS = [
     key: "lastMonth",
     label: "Last month",
     range: () => {
-      const t = new Date();
+      const t = indiaToday();
       return {
-        from: iso(new Date(t.getFullYear(), t.getMonth() - 1, 1)),
-        to: iso(new Date(t.getFullYear(), t.getMonth(), 0)),
+        from: iso(new Date(Date.UTC(t.getUTCFullYear(), t.getUTCMonth() - 1, 1))),
+        to: iso(new Date(Date.UTC(t.getUTCFullYear(), t.getUTCMonth(), 0))),
         groupBy: "day",
       };
     },
@@ -106,9 +124,9 @@ const PRESETS = [
     key: "year",
     label: "Last 12 months",
     range: () => {
-      const t = new Date();
+      const t = indiaToday();
       return {
-        from: iso(new Date(t.getFullYear(), t.getMonth() - 11, 1)),
+        from: iso(new Date(Date.UTC(t.getUTCFullYear(), t.getUTCMonth() - 11, 1))),
         to: iso(t),
         groupBy: "month",
       };
@@ -127,16 +145,13 @@ const fillTrend = (trend, from, to, groupBy) => {
   const [fy, fm, fd] = from.split("-").map(Number);
   const [ty, tm, td] = to.split("-").map(Number);
   const end = Date.UTC(ty, tm - 1, td);
-  const key = (date) =>
-    `${date.getUTCFullYear()}-${pad(date.getUTCMonth() + 1)}-${pad(date.getUTCDate())}`;
-
   const steps = [];
   const cursor = new Date(Date.UTC(fy, fm - 1, fd));
 
   if (groupBy === "month") {
     cursor.setUTCDate(1);
     while (cursor.getTime() <= end) {
-      steps.push(key(cursor).slice(0, 7));
+      steps.push(iso(cursor).slice(0, 7));
       cursor.setUTCMonth(cursor.getUTCMonth() + 1);
     }
   } else {
@@ -146,7 +161,7 @@ const fillTrend = (trend, from, to, groupBy) => {
     }
     const stride = groupBy === "week" ? 7 : 1;
     while (cursor.getTime() <= end) {
-      steps.push(key(cursor));
+      steps.push(iso(cursor));
       cursor.setUTCDate(cursor.getUTCDate() + stride);
     }
   }
@@ -273,12 +288,15 @@ function QuantityCells({ row, aggregate = false }) {
 
 function SalesAgentFilter({ options, selected, onChange }) {
   const [search, setSearch] = useState("");
+  const [agentStatus, setAgentStatus] = useState("ACTIVE");
   const query = search.trim().toLowerCase();
-  const matches = options.filter(agent => `${agent.name} ${agent.agentId}`.toLowerCase().includes(query));
+  const matches = options.filter(agent => (agentStatus === "ALL" || (agent.agentStatus ?? "ACTIVE") === agentStatus) &&
+    `${agent.name} ${agent.agentId}`.toLowerCase().includes(query));
   const checked = new Set(selected);
   return <details className="relative w-full sm:w-auto">
     <summary className={`${selectClass} cursor-pointer`}>Agents · {selected.length ? `${selected.length} selected` : "All agents"}</summary>
     <div className="absolute z-20 mt-2 w-full space-y-2 rounded-xl border border-slate-200 bg-white p-3 shadow-lg sm:w-72">
+      <AgentStatusSelect value={agentStatus} onChange={setAgentStatus} className={`${selectClass} mt-1 w-full`} />
       <input type="search" aria-label="Find agents" placeholder="Search name or ID" value={search} onChange={event => setSearch(event.target.value)} className={`${selectClass} w-full`} />
       <button type="button" disabled={!selected.length} onClick={() => onChange([])} className="text-sm font-medium text-blue-700 disabled:opacity-50">Clear selection</button>
       <fieldset className="max-h-56 overflow-y-auto text-sm text-slate-700">
@@ -295,7 +313,7 @@ function SalesAgentFilter({ options, selected, onChange }) {
   </details>;
 }
 
-export default function ProductSales({ warehouseId, warehouseName }) {
+export default function ProductSales({ warehouseId, warehouseName, canViewMemberHistory = false, teamFiltersOnly = false }) {
   const beginRequest = useLatestRequest();
   const chrome = useChartChrome();
 
@@ -306,6 +324,8 @@ export default function ProductSales({ warehouseId, warehouseName }) {
   const [groupBy, setGroupBy] = useState(initial.groupBy);
   const [measure, setMeasure] = useState("collected");
   const [productId, setProductId] = useState("");
+  const [view, setView] = useState("WORKSPACE");
+  const memberHistory = canViewMemberHistory && view === "MEMBER_HISTORY";
 
   /* The agent being looked at lives in the address (?agent=BS2026-001).
      Opening one from the "By agent" table adds a step to the browser's
@@ -371,7 +391,7 @@ export default function ProductSales({ warehouseId, warehouseName }) {
   const [refreshing, setRefreshing] = useState(false);
   const [loadedQuery, setLoadedQuery] = useState(null);
   const agentFilterKey = JSON.stringify(selectedAgents);
-  const reportQuery = JSON.stringify([warehouseId, from, to, groupBy, selectedAgents, productId]);
+  const reportQuery = JSON.stringify([warehouseId, memberHistory, from, to, groupBy, selectedAgents, productId]);
   const staleReport = loadedQuery?.key !== reportQuery;
 
   const load = useCallback(
@@ -390,21 +410,32 @@ export default function ProductSales({ warehouseId, warehouseName }) {
           ...(agentId ? { agentId } : {}),
           ...(selectedAgents.length > 1 ? { agentIds: selectedAgents.join(",") } : {}),
           ...(productId ? { productId } : {}),
+          ...(memberHistory ? { view: "MEMBER_HISTORY" } : {}),
         }, { signal: request.signal }, warehouseId);
         if (!request.current()) return;
         setReport(res);
-        setLoadedQuery({ key: reportQuery, agentFilterKey });
+        setLoadedQuery({ key: reportQuery, agentFilterKey, memberHistory });
         setStatus("ready");
       } catch (error) {
         if (!request.current()) return;
-        const message = error?.response?.data?.message;
+        const response = error?.response?.data;
+        const message = response?.message;
+        if (response?.code === "TEAM_AGENT_FILTER" && Array.isArray(response.agentOptions)) {
+          const allowed = new Set(response.agentOptions.map(agent => agent.agentId));
+          const selection = selectedAgents.filter(id => allowed.has(id));
+          if (selection.length !== selectedAgents.length) {
+            setSelectedAgents(selection);
+            toast.error(message);
+            return;
+          }
+        }
         if (message && error.response.status === 400) toast.error(message);
         setStatus("error");
       } finally {
         if (request.current()) setRefreshing(false);
       }
     },
-    [from, to, groupBy, agentId, selectedAgents, productId, warehouseId, reportQuery, agentFilterKey, beginRequest],
+    [from, to, groupBy, agentId, selectedAgents, productId, warehouseId, memberHistory, reportQuery, agentFilterKey, beginRequest, setSelectedAgents],
   );
 
   useEffect(() => {
@@ -419,7 +450,8 @@ export default function ProductSales({ warehouseId, warehouseName }) {
     setGroupBy(range.groupBy);
   };
 
-  const data = report?.data;
+  const switchingSalesView = loadedQuery && loadedQuery.memberHistory !== memberHistory;
+  const data = switchingSalesView ? null : report?.data;
   const products = useMemo(() => data?.products || [], [data]);
 
   // Drawn from the report's own dates and step, so the chart never shows
@@ -430,35 +462,15 @@ export default function ProductSales({ warehouseId, warehouseName }) {
     [data, report],
   );
 
-  /* Every agent that can be chosen: the approved agents where this person
-     may list them, plus anyone the report itself has shown. Staff who can
-     read this report but not the agent list still get names to pick from,
-     and the box always names the agent it is filtered to. */
-  const [seen, setSeen] = useState({});
-  useEffect(() => {
-    const rows = report?.data?.agents || [];
-    if (rows.length === 0) return;
-    setSeen((prev) => ({
-      ...prev,
-      ...Object.fromEntries(rows.map((a) => [a.agentId, a.name || a.agentId])),
-    }));
-  }, [report]);
-
-  const agentOptions = useMemo(() => {
-    const names = { ...seen };
-    (report?.agentOptions || []).forEach((a) => {
-      names[a.agentId] = a.name || a.agentId;
-    });
-    selectedAgents.forEach(id => { if (!names[id]) names[id] = id; });
-
-    return Object.entries(names)
-      .map(([id, name]) => ({ agentId: id, name }))
-      .sort((a, b) => String(a.name).localeCompare(String(b.name)));
-  }, [report?.agentOptions, seen, selectedAgents]);
+  const rosterOnly = teamFiltersOnly || memberHistory;
+  const agentOptions = report?.agentOptions;
+  const selectableAgentIds = useMemo(() => new Set(agentOptions?.map(agent => agent.agentId)), [agentOptions]);
+  const canOpenAgent = id => !rosterOnly || selectableAgentIds.has(id);
 
   const ordered = useMemo(() => products.filter((p) => p.quantity > 0), [products]);
   // Nothing ordered and nothing collected in the period
-  const reconciliation = data?.totals?.reconciliation;
+  const reconciliation = data?.totals?.reconciliation?.version === 2 ? data.totals.reconciliation : null;
+  const cutoffDate = reconciliation?.cutoff ? indiaDate.format(new Date(Date.parse(reconciliation.cutoff) - 1)) : report?.to;
   const hasDelivered = p => p.quantitiesByUnit?.some(unit => unit.deliveredQuantity > 0);
   const idle = products.filter((p) => p.quantity === 0 && p.collected === 0 && !hasDelivered(p)).length;
   const best = ordered[0] || null;
@@ -484,13 +496,13 @@ export default function ProductSales({ warehouseId, warehouseName }) {
   }, [report]);
 
   const agentName =
-    agentOptions.find((a) => a.agentId === agentId)?.name || agentId;
+    agentOptions?.find((a) => a.agentId === agentId)?.name || agentId;
   const productName = products.find((p) => p.productId === productId)?.name;
 
   const exportCsv = () => {
     if (refreshing || staleReport) return;
     const count = downloadCsv(
-      `product-sales-${warehouseId ? `${warehouseId}-` : ""}${from}-to-${to}${agentId ? `-${agentId}` : selectedAgents.length > 1 ? `-${selectedAgents.length}-agents` : ""}.csv`,
+      `product-sales-${warehouseId ? `${warehouseId}-` : ""}${memberHistory ? "member-history-" : ""}${from}-to-${to}${agentId ? `-${agentId}` : selectedAgents.length > 1 ? `-${selectedAgents.length}-agents` : ""}.csv`,
       [
         { header: "Product", value: (p) => p.name },
         { header: "Unit", value: (p) => p.quantityByUnit ? "Mixed" : p.uom },
@@ -592,7 +604,14 @@ export default function ProductSales({ warehouseId, warehouseName }) {
         </div>
 
         <div className="mt-3 flex flex-wrap items-center gap-3">
-          <SalesAgentFilter options={agentOptions} selected={selectedAgents} onChange={setSelectedAgents} />
+          {canViewMemberHistory && <select aria-label="Sales view" className={selectClass} value={view} onChange={event => {
+            setView(event.target.value);
+            setSelectedAgents([]);
+          }}>
+            <option value="WORKSPACE">Team transactions</option>
+            <option value="MEMBER_HISTORY">Current members’ sales history</option>
+          </select>}
+          <SalesAgentFilter options={agentOptions || []} selected={selectedAgents} onChange={setSelectedAgents} />
 
           <select
             value={productId}
@@ -612,6 +631,8 @@ export default function ProductSales({ warehouseId, warehouseName }) {
           </select>
 
           <div className="ml-auto flex items-center gap-2">
+            {(teamFiltersOnly || canViewMemberHistory) && <button type="button" className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-sm text-slate-700"
+              onClick={() => { choosePreset("month"); setSelectedAgents([]); setProductId(""); setView("WORKSPACE"); }}>Reset filters</button>}
             <button
               onClick={exportCsv}
               disabled={products.length === 0 || refreshing || staleReport}
@@ -629,16 +650,21 @@ export default function ProductSales({ warehouseId, warehouseName }) {
           </div>
         </div>
 
+        {memberHistory && <p className="mt-3 text-[12.5px] text-slate-500">
+          Includes sales by current members from Main Operations and previous teams. Use Team transactions for the team’s own financial totals.
+        </p>}
         <p className="mt-3 flex items-start gap-2 text-[12.5px] leading-relaxed text-slate-500">
           <Info size={13} className="mt-0.5 shrink-0 text-slate-400" />
           <span>
             {warehouseName && <strong>{warehouseName} · </strong>}
-            Order value = verified collections on these orders + awaiting verification + delivered outstanding + unpaid pending delivery + later receipts + returns or other differences. Delivery and balances show current status for orders placed in the selected period. Earlier dues are shown separately.
+            {reconciliationFormula(reconciliation)} Cards use orders placed in the selected period and events recorded through its end date (India time). Earlier dues are shown separately. Pending delivery is reduced by advances already included in collections or awaiting verification.
           </span>
         </p>
       </Card>
 
-      {status === "error" || !data ? (
+      {switchingSalesView && status !== "error" ? (
+        <Card className="p-8 text-center text-sm text-slate-600"><p role="status">Loading sales for this view…</p></Card>
+      ) : status === "error" || !data ? (
         <Card className="p-12 text-center">
           <AlertCircle size={26} className="mx-auto text-slate-400" />
           <h3 className="mt-3 font-semibold text-slate-800">
@@ -651,7 +677,7 @@ export default function ProductSales({ warehouseId, warehouseName }) {
             Retry
           </button>
         </Card>
-      ) : loadedQuery?.agentFilterKey !== agentFilterKey && from && to ? (
+      ) : (loadedQuery?.agentFilterKey !== agentFilterKey || reconciliation && (report.from !== from || report.to !== to || (report.productId || "") !== productId)) && from && to ? (
         <Card className="p-8 text-center text-sm text-slate-600" role="status">Loading sales for the selected filters…</Card>
       ) : (
         <>
@@ -659,8 +685,12 @@ export default function ProductSales({ warehouseId, warehouseName }) {
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
             <Stat
               label="Order value"
-              value={inr(data.totals.orderValue)}
-              hint={reconciliation ? `${inr(reconciliation.delivered)} delivered · ${inr(reconciliation.undelivered)} pending delivery` : `${n(data.totals.orders).toLocaleString("en-IN")} order${data.totals.orders === 1 ? "" : "s"} placed`}
+              value={inr(reconciliation?.orderValue ?? data.totals.orderValue)}
+              hint={reconciliation ? <>
+                <span className="block">{inr(reconciliation.delivered)} delivered · {inr(reconciliation.undelivered)} pending delivery</span>
+                {reconciliation.handoverReturns > 0 && <span className="block">{inr(reconciliation.handoverReturns)} returned at delivery</span>}
+                {reconciliation.credits > 0 && <span className="block">−{inr(reconciliation.credits)} recorded return credits or adjustments · Net order value {inr(reconciliation.netOrderValue)}</span>}
+              </> : `${n(data.totals.orders).toLocaleString("en-IN")} order${data.totals.orders === 1 ? "" : "s"} placed`}
               icon={<Package size={17} />}
               tint="#f0edfd"
               ink="#5b4bc4"
@@ -668,10 +698,14 @@ export default function ProductSales({ warehouseId, warehouseName }) {
             <Stat
               label="Collected sales"
               value={inr(reconciliation?.collected ?? data.totals.collected)}
-              hint={reconciliation ? `+${inr(reconciliation.earlierDues)} earlier dues${reconciliation.otherReceipts ? ` + ${inr(reconciliation.otherReceipts)} other receipts` : ""} · Total collected: ${inr(data.totals.collected)} · ${inr(reconciliation.pendingVerification)} awaiting verification on these orders` :
+              hint={reconciliation ? <>
+                <span className="block">+{inr(reconciliation.earlierDues)} earlier dues collected</span>
+                <span className="block">Total verified collected {inr(reconciliation.totalVerifiedCollected)}</span>
+                <span className="block">{inr(reconciliation.pendingVerification)} awaiting cash or offline payment verification on selected orders</span>
+              </> :
                 [
                   // How it divides, when some of it was earlier months' dues
-                  n(data.totals.earlierDues) > 0
+                  !memberHistory && n(data.totals.earlierDues) > 0
                     ? `${inr(data.totals.towardTarget)} toward targets · ${inr(data.totals.earlierDues)} earlier months' dues`
                     : null,
                   n(data.totals.awaitingVerification) > 0
@@ -688,7 +722,7 @@ export default function ProductSales({ warehouseId, warehouseName }) {
             <Stat
               label="Outstanding"
               value={inr(reconciliation?.deliveredBalance ?? data.totals.outstanding)}
-              hint={reconciliation ? `Delivered orders · After period: ${inr(reconciliation.laterCollected)} verified, ${inr(reconciliation.laterPending)} awaiting verification` : "still owed on this period's orders"}
+              hint={reconciliation ? `Delivered balance as of ${cutoffDate} · excludes amounts awaiting verification` : "still owed on this period's orders"}
               icon={<Hourglass size={17} />}
               tint="#fdf3e0"
               ink="#a06c00"
@@ -788,13 +822,19 @@ export default function ProductSales({ warehouseId, warehouseName }) {
           <Card className="grid grid-cols-2 gap-3 p-4 lg:grid-cols-4">
             {SALES_QUANTITY_FIELDS.map(([metric, label]) => <div key={metric} className="min-w-0">
               <div className="text-xs font-semibold text-slate-500">{label}</div>
-              {salesQuantityLabels(data.totals, metric, true).map(value => <div key={value} className="mt-0.5 break-words text-sm font-semibold tabular-nums text-slate-900">{value}</div>)}
+              {salesQuantityLabels(reconciliation ?? data.totals, metric, true).map(value => <div key={value} className="mt-0.5 break-words text-sm font-semibold tabular-nums text-slate-900">{value}</div>)}
             </div>)}
           </Card>
 
-          {reconciliation && <Card className="p-4 text-sm">
-            Pending delivery · {salesQuantityLabels({ quantitiesByUnit: reconciliation.pendingUnits }, "soldQuantity", true).join(" + ")} ({inr(reconciliation.undelivered)}) · {inr(reconciliation.pendingBalance)} unpaid
-            {reconciliation.adjustments !== 0 && <p>Returns, adjustments or unmatched ledger amounts · {inr(reconciliation.adjustments)}</p>}
+          {reconciliation && <Card className="space-y-2 p-4 text-sm">
+            <p><strong>Pending delivery</strong> · {salesQuantityLabels({ quantitiesByUnit: reconciliation.pendingUnits }, "soldQuantity", true).join(" + ")} ({inr(reconciliation.undelivered)}) · {inr(reconciliation.pendingBalance)} unpaid</p>
+            {reconciliation.pendingAdvances > 0 && <p>{inr(reconciliation.pendingAdvances)} in advances applied to pending deliveries</p>}
+            {reconciliation.returnReviewBalance > 0 && <p>{inr(reconciliation.returnReviewBalance)} in returns awaiting financial review</p>}
+            {reconciliation.refundsPaid > 0 && <p>{inr(reconciliation.refundsPaid)} in refunds paid</p>}
+            {reconciliation.excessCollections > 0 && <p>{inr(reconciliation.excessCollections)} in excess collections or customer credit</p>}
+            {reconciliation.prePeriodCollections > 0 && <p>{inr(reconciliation.prePeriodCollections)} verified before the selected period</p>}
+            {reconciliation.unfundedRefunds > 0 && <p>{inr(reconciliation.unfundedRefunds)} in refunds without matching receipts</p>}
+            {reconciliation.legacyStatusOrders > 0 && <p className="text-slate-500">Some older orders lack a delivery or cancellation timestamp. The report uses the last recorded order update, or the placement time if it is the only date.</p>}
           </Card>}
 
           {/* ===== PRODUCTS ===== */}
@@ -807,6 +847,7 @@ export default function ProductSales({ warehouseId, warehouseName }) {
                 {who} · most ordered first · {ordered.length} of {products.length}{" "}
                 products ordered
               </p>
+              {reconciliation && <p className="mt-1 text-xs text-slate-500">The breakdown tables use current order balances and the existing sales reporting rules. Use the cards above for balances at the selected cutoff.</p>}
             </div>
 
             <div ref={pagerTop} className="scroll-mt-24 overflow-x-auto">
@@ -941,8 +982,8 @@ export default function ProductSales({ warehouseId, warehouseName }) {
                     {productName ? `${productName}, by agent` : "By agent"}
                   </h2>
                   <p className="mt-0.5 text-[13px] text-slate-500">
-                    Most collected first. Click an agent to see their
-                    product-wise figures.
+                    {rosterOnly ? "Most collected first. Select a current team member to see their product-wise figures."
+                      : "Most collected first. Click an agent to see their product-wise figures."}
                   </p>
                 </div>
               </div>
@@ -964,11 +1005,12 @@ export default function ProductSales({ warehouseId, warehouseName }) {
                     {agentPager.pageItems.map((a) => (
                       <tr
                         key={a.agentId}
-                        onClick={() => openAgent(a.agentId)}
-                        className="cursor-pointer border-b border-slate-100 transition last:border-0 hover:bg-slate-50/70">
+                        onClick={canOpenAgent(a.agentId) ? () => openAgent(a.agentId) : undefined}
+                        className={`border-b border-slate-100 transition last:border-0 ${canOpenAgent(a.agentId) ? "cursor-pointer hover:bg-slate-50/70" : ""}`}>
                         <td className="px-5 py-3">
                           <button
                             type="button"
+                            disabled={!canOpenAgent(a.agentId)}
                             onClick={(e) => {
                               e.stopPropagation();
                               openAgent(a.agentId);
@@ -989,7 +1031,7 @@ export default function ProductSales({ warehouseId, warehouseName }) {
                         <td className="px-3 py-3 text-right font-semibold tabular-nums text-slate-900">
                           {inr(a.collected)}
                           {/* Less than all of it when some was earlier months' dues */}
-                          {n(a.towardTarget) < n(a.collected) && (
+                          {!memberHistory && n(a.towardTarget) < n(a.collected) && (
                             <span className="block text-[11.5px] font-normal text-slate-400">
                               {inr(a.towardTarget)} toward target
                             </span>

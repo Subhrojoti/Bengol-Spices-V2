@@ -4,18 +4,18 @@ import { orderError, saveOrderBlob } from "../../../../utils/orderWorkspace";
 
 export default function useBillExport(warehouseId) {
   const active = useRef(null);
-  const [format, setFormat] = useState("");
+  const [pending, setPending] = useState(null);
   const [result, setResult] = useState(null);
   useEffect(() => () => active.current?.abort(), []);
 
-  const download = async (nextFormat, filters) => {
-    if (active.current) return;
+  const download = async (nextFormat, filters, invoiceIds) => {
+    if (active.current || invoiceIds?.length === 0) return;
     const controller = new AbortController();
     active.current = controller;
-    setFormat(nextFormat);
+    setPending({ format: nextFormat, selected: invoiceIds !== undefined });
     setResult(null);
     try {
-      const { data, headers } = await downloadBills({ ...filters, format: nextFormat }, { signal: controller.signal }, warehouseId);
+      const { data, headers } = await downloadBills({ ...filters, format: nextFormat }, { signal: controller.signal }, warehouseId, invoiceIds);
       if (controller.signal.aborted) return;
       if (!data?.size || headers["content-type"]?.split(";")[0] !== `application/${nextFormat}`) {
         throw new Error("Unexpected invoice download");
@@ -24,14 +24,14 @@ export default function useBillExport(warehouseId) {
       saveOrderBlob(data, filename || `bengol-invoices.${nextFormat}`);
       const included = Number(headers["x-invoices-included"]);
       const skipped = Number(headers["x-invoices-skipped"] || 0);
-      setResult({ format: nextFormat, included, skipped, filters });
+      setResult({ format: nextFormat, included, skipped, excluded: Number(headers["x-invoices-excluded"] || 0), filters });
     } catch (error) {
       const message = await orderError(error, "Could not download invoices. Please try again.");
       if (!controller.signal.aborted) setResult({ error: message, filters });
     } finally {
       active.current = null;
-      if (!controller.signal.aborted) setFormat("");
+      if (!controller.signal.aborted) setPending(null);
     }
   };
-  return { format, result, download };
+  return { format: pending?.format || "", selected: pending?.selected, result, download };
 }

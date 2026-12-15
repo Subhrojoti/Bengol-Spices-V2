@@ -16,8 +16,9 @@ import { agentMaySignIn } from "../utils/agentAccess.js";
 import { assignmentFilter } from "../services/storeAccess.service.js";
 import { readStoreDirectory } from "../services/storeDirectory.service.js";
 import { getSalesOverview } from "../services/dashboardSales.service.js";
-import { getDashboardActivity } from "../services/dashboardActivity.service.js";
-import { guardTeam, isTeam } from "../services/teamScope.service.js";
+import { dashboardActivityRange, getDashboardActivity } from "../services/dashboardActivity.service.js";
+import { guardTeam, isTeam, restrictTeamFilters, teamAgentRoster, validateTeamAgentFilters } from "../services/teamScope.service.js";
+import { teamAgentId, teamDateWindow } from "../services/teamFilters.service.js";
 
 export const warehouseHandler = action => async (req, res) => {
   res.setHeader("Cache-Control", "private, no-store");
@@ -55,6 +56,7 @@ const details = input => {
 };
 
 export const listWarehouses = warehouseHandler(async ({ user }) => {
+  if (user.teamWorkspaceId) refuse("Use your team workspace.", 403);
   const admin = user.role === "ADMIN";
   const ids = admin ? null : await WarehouseMembership.distinct("warehouseId", { employee: user.id, active: true });
   return { success: true, admin, warehouses: await Warehouse.find({ teamLeader: { $exists: false }, ...(ids && { warehouseId: { $in: ids } }) })
@@ -164,27 +166,37 @@ export const updateWarehouseStaff = warehouseHandler(req => {
   } });
 });
 
-export const warehouseDashboard = warehouseHandler(async ({ query, warehouseScope: { warehouseId } }) => {
+export const warehouseDashboard = warehouseHandler(async ({ query, warehouseScope: { warehouseId, team } }) => {
   const now = new Date();
+  const agentId = team ? await teamAgentId(warehouseId, query.agentId) : null;
   if (query.chartRange !== undefined) {
-    return { success: true, activity: await getDashboardActivity(query, warehouseId, now) };
+    return { success: true, activity: await getDashboardActivity(query, warehouseId, now, agentId) };
   }
-  const orderScope = warehouseFilter(warehouseId);
+  const chartQuery = team && (query.from !== undefined || query.to !== undefined)
+    ? { chartRange: "custom", from: query.from, to: query.to } : undefined;
+  const range = chartQuery ? dashboardActivityRange(chartQuery, now) : null;
+  const date = range ? { $gte: range.start, $lt: range.end } : null;
+  const orderScope = { ...warehouseFilter(warehouseId), ...(agentId && { agentId }), ...(date && { createdAt: date }) };
   const [agents, deliveryPartners, employees, orders, sales, returns, lowStock, activity] = await Promise.all([
-    Agent.find({ warehouseId }).select("agentId").lean(), DeliveryPartner.countDocuments({ warehouseId }),
+    Agent.find({ warehouseId, ...(agentId && { agentId }) }).select("agentId").lean(), DeliveryPartner.countDocuments({ warehouseId }),
     WarehouseMembership.countDocuments({ warehouseId, active: true }),
     Order.aggregate([{ $match: orderScope }, { $group: { _id: "$status", count: { $sum: 1 }, value: { $sum: "$totalAmount" }, due: { $sum: "$dueAmount" } } }]),
-    getSalesOverview(now, warehouseId),
+    getSalesOverview(now, warehouseId, { agentId, range }),
     Order.aggregate([{ $match: orderScope }, { $lookup: { from: "returns", localField: "orderId", foreignField: "orderId", pipeline: [{ $match: { status: { $ne: "CANCELLED" } } }], as: "returns" } },
       { $group: { _id: null, total: { $sum: { $size: "$returns" } } } }]),
     WarehouseStock.countDocuments({ warehouseId, available: { $lt: 10 } }),
-    getDashboardActivity(undefined, warehouseId, now),
+    getDashboardActivity(chartQuery, warehouseId, now, agentId),
   ]);
-  const stores = agents.length ? await Store.countDocuments({ status: "ACTIVE", ...assignmentFilter({ $in: agents.map(agent => agent.agentId) }) }) : 0;
+  const stores = agents.length ? await Store.countDocuments({ status: "ACTIVE", ...(date && { createdAt: date }),
+    ...assignmentFilter({ $in: agents.map(agent => agent.agentId) }) }) : 0;
   return { success: true, staff: { agents: agents.length, deliveryPartners, employees }, stores, orders, sales: sales.allTime, returns: returns[0]?.total || 0, lowStock, activity };
 });
 
-export const warehouseStores = warehouseHandler(async ({ query, warehouseScope: { warehouseId } }) => {
-  const agents = await Agent.distinct("agentId", { warehouseId });
-  return readStoreDirectory(query, true, assignmentFilter({ $in: agents }));
+export const warehouseStores = warehouseHandler(async ({ query, warehouseScope }) => {
+  const { warehouseId } = warehouseScope;
+  const roster = restrictTeamFilters(warehouseScope) ? await teamAgentRoster(warehouseId) : null;
+  validateTeamAgentFilters(roster, query.creator, query.manager ?? query.agentId);
+  const agents = roster ? roster.map(agent => agent.agentId) : await Agent.distinct("agentId", { warehouseId });
+  const dates = warehouseScope.team ? teamDateWindow(query) : null;
+  return readStoreDirectory(query, true, { ...assignmentFilter({ $in: agents }), ...(dates && { createdAt: dates }) });
 });

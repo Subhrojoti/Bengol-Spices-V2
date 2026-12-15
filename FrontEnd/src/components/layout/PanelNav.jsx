@@ -11,7 +11,7 @@ import {
 } from "@mui/material";
 import LogoutIcon from "@mui/icons-material/Logout";
 import PersonIcon from "@mui/icons-material/Person";
-import { matchPath, useLocation, useNavigate } from "react-router-dom";
+import { Link, matchPath, useLocation, useNavigate } from "react-router-dom";
 import brandLogo from "../../assets/logo/Logo_Final.webp";
 import { useThemeMode } from "../../theme/useThemeMode";
 import { DARK_SURFACE } from "../../theme";
@@ -41,6 +41,7 @@ const PanelNav = ({
   accent,
   expanded,
   showGroupHeadings = true,
+  linkNavigation = false,
   profile,
   profilePath,
   onLogout,
@@ -108,7 +109,8 @@ const PanelNav = ({
 
   const renderItem = (item) => {
     const Icon = item.icon;
-    const active = isActive(item.path);
+    const active = item.teamLink ? item.selected : isActive(item.path);
+    const to = `${basePath}/${item.path}`;
 
     return (
       <Tooltip
@@ -117,8 +119,9 @@ const PanelNav = ({
         placement="right"
         arrow>
         <ListItemButton
-          aria-label={isAdmin ? item.label : undefined}
-          onClick={() => go(`${basePath}/${item.path}`)}
+          aria-label={isAdmin || linkNavigation ? item.label : undefined}
+          aria-current={linkNavigation && active ? (item.teamLink ? "location" : "page") : undefined}
+          {...(linkNavigation ? { component: Link, to, onClick: onNavigate } : { onClick: () => go(to) })}
           sx={{
             position: "relative",
             minHeight: 44,
@@ -166,6 +169,7 @@ const PanelNav = ({
             primaryTypographyProps={{
               fontSize: 14,
               fontWeight: active ? 600 : 500,
+              noWrap: linkNavigation,
             }}
           />
         </ListItemButton>

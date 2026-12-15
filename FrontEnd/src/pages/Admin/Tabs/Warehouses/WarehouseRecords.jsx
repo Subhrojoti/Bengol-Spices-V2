@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import { button, field } from "../Stores/storeFields";
 import WarehouseReadState from "./WarehouseReadState";
 import useWarehouseData from "./useWarehouseData";
@@ -9,15 +10,22 @@ import useBulkOrderConfirmation from "../Orders/useBulkOrderConfirmation";
 import ConfirmDialog from "../../../../components/common/ConfirmDialog";
 import axiosInstance from "../../../../api/axiosInstance";
 import { toast } from "sonner";
-import { BillExportButtons, BillExportStatus } from "../Bills/BillExportControls";
+import { BillExportButtons, BillExportStatus, BillSelectionCheckbox, BillSelectionControls } from "../Bills/BillExportControls";
 import useBillExport from "../Bills/useBillExport";
+import useBillSelection from "../Bills/useBillSelection";
+import { saveOrderBlob } from "../../../../utils/orderWorkspace";
+import OrderFilterLookup from "../Orders/OrderFilterLookup";
 
 const money = new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", maximumFractionDigits: 2 });
-export default function WarehouseRecords({ id, section, warehouseName, canConfirm, team = false, canAssignDelivery = false }) {
+export default function WarehouseRecords({ id, section, warehouseName, canConfirm, team = false, canAssignDelivery = false, canCancel = false, canViewBills = false, filters }) {
   const orders = section === "orders";
+  const deliveries = section === "deliveries";
   const history = section === "order-history";
   const bills = section === "bills";
   const [query, setQuery] = useState("");
+  const [agentId, setAgentId] = useState("");
+  const [urlParams, setUrlParams] = useSearchParams();
+  const excludeDelivered = bills && urlParams.get("excludeDelivered") === "true";
   const [page, setPage] = useState(1);
   const [nearest, setNearest] = useState(false);
   const [download, setDownload] = useState("");
@@ -28,11 +36,20 @@ export default function WarehouseRecords({ id, section, warehouseName, canConfir
   const operation = useRef(null);
   useEffect(() => () => operation.current?.abort(), []);
   const billExport = useBillExport(id);
-  const billFilters = { q: query.trim() };
-  const request = useWarehouseData(id, section, { [orders || history || bills ? "q" : "search"]: query, page });
-  const rows = request.data?.[history ? "orders" : section];
+  const showAgentPicker = !team && (orders || bills);
+  const loadAgentOptions = useCallback(async (params, options) => (await axiosInstance.get(
+    `/api/warehouses/${encodeURIComponent(id)}/${section}/options`, { ...options, params },
+  )).data, [id, section]);
+  const billFilters = { ...filters, ...(showAgentPicker && agentId && { agentId }),
+    q: query.trim(), ...(bills && excludeDelivered && { excludeDelivered: "true" }) };
+  const billSelection = useBillSelection(billFilters, id);
+  const orderFilters = { ...billFilters, ...(deliveries && { view: "DELIVERIES" }) };
+  const request = useWarehouseData(id, deliveries ? "orders" : section, {
+    ...(section === "stores" ? { ...filters, search: query } : orderFilters), page,
+  });
+  const rows = request.data?.[history || deliveries ? "orders" : section];
   const refreshOrders = () => { request.refresh(); setRevision(value => value + 1); };
-  const bulk = useBulkOrderConfirmation({ enabled: orders && canConfirm, filters: { q: query },
+  const bulk = useBulkOrderConfirmation({ enabled: orders && canConfirm, filters: orderFilters,
     eligibleCount: request.data ? request.data.counts?.PLACED || 0 : undefined, warehouseId: id, onComplete: refreshOrders });
   const confirm = async () => {
     if (!confirmation || confirming) return;
@@ -53,31 +70,61 @@ export default function WarehouseRecords({ id, section, warehouseName, canConfir
     catch { if (!controller.signal.aborted) setError("Could not download this invoice. Try again."); }
     finally { if (!controller.signal.aborted) setDownload(""); }
   };
+  const exportOrders = async () => {
+    const controller = new AbortController();
+    operation.current = controller;
+    setDownload("csv"); setError("");
+    try {
+      const reply = await axiosInstance.get(`/api/warehouses/${encodeURIComponent(id)}/orders/export`,
+        { params: orderFilters, responseType: "blob", timeout: 120000, signal: controller.signal });
+      if (!controller.signal.aborted) saveOrderBlob(reply.data, `${section}-${id}.csv`);
+    } catch { if (!controller.signal.aborted) setError("Could not export these records. Try again."); }
+    finally { if (!controller.signal.aborted) setDownload(""); }
+  };
   return <section className="space-y-3">
     <div className="flex flex-wrap items-end justify-between gap-3">
       <label className="block w-full max-w-sm text-sm text-slate-700">Search {history ? "earlier orders" : section}<input className={field} type="search" value={query}
-        disabled={Boolean(billExport.format)} onChange={event => { setQuery(event.target.value); setPage(1); }} /></label>
-      {bills && <BillExportButtons total={request.data?.total} disabled={Boolean(download)} buttonClass={button}
-        billExport={billExport} filters={billFilters} />}
+        disabled={Boolean(billExport.format || download === "csv")} onChange={event => { setQuery(event.target.value); setPage(1); }} /></label>
+      {showAgentPicker && <div className="w-full max-w-60">
+        <OrderFilterLookup type="agent" filterAgentStatus value={agentId} loadOptions={loadAgentOptions}
+          onChange={value => { setAgentId(value); setPage(1); }} />
+      </div>}
+      {bills && <BillExportButtons total={request.data?.eligibleTotal ?? request.data?.total} disabled={Boolean(download) || !request.data} buttonClass={button}
+        billExport={billExport} filters={billFilters} selection={billSelection} />}
+      {team && (orders || deliveries) && <button type="button" className={button} disabled={Boolean(download) || !request.data?.total}
+        onClick={exportOrders}>{download === "csv" ? "Preparing export…" : "Export filtered CSV"}</button>}
     </div>
     {bills && <>
+      <label className="flex items-center gap-2 text-sm text-slate-700"><input type="checkbox" checked={excludeDelivered} disabled={Boolean(download || billExport.format)}
+        onChange={event => {
+          const next = new URLSearchParams(urlParams);
+          if (event.target.checked) next.set("excludeDelivered", "true");
+          else next.delete("excludeDelivered");
+          setUrlParams(next, { replace: true });
+          setPage(1);
+        }} />Exclude delivered orders</label>
+      <BillSelectionControls total={request.data?.eligibleTotal ?? request.data?.total} selection={billSelection}
+        disabled={Boolean(download || billExport.format)} buttonClass={button} />
       {request.data?.total > 0 && <p className="text-xs text-slate-500">{request.data.total} matching bills across all pages</p>}
+      <p className="text-xs text-slate-500">Bulk downloads exclude cancelled invoices.</p>
       <BillExportStatus billExport={billExport} filters={billFilters} />
     </>}
     {orders && !team && <DistanceSort nearest={nearest} onChange={setNearest} />}
     <BulkConfirmationControls bulk={bulk} />
     {error && <p role="alert" className="text-sm text-rose-700">{error}</p>}
-    {orders && nearest ? <NearestOrderStores bulk={bulk} filters={{ q: query }} warehouseId={id} warehouseName={warehouseName} revision={revision} /> : !rows ? <WarehouseReadState request={request} /> : <>
+    {orders && nearest ? <NearestOrderStores bulk={bulk} filters={orderFilters} warehouseId={id} warehouseName={warehouseName} revision={revision} /> : !rows ? <WarehouseReadState request={request} /> : <>
       {rows.length === 0 && <p className="text-sm text-slate-600">No matching {history ? "earlier orders" : section} in this {team ? "team" : "warehouse"}.</p>}
       {rows.map(row => <article key={row.id || row.orderId || row.consumerId} className="rounded-xl border border-slate-200 bg-white p-3 text-sm">
         <div className="flex items-center gap-2">{orders && <OrderSelection bulk={bulk} order={row} />}
+          {bills && <BillSelectionCheckbox bill={row} selection={billSelection} disabled={Boolean(download || billExport.format)} />}
           <h2 className="font-semibold text-slate-900">{row.storeName} · {row.invoiceNumber || row.orderId || row.consumerId}</h2></div>
-        <p className="text-slate-700">{orders || history || bills ? `${row.status} · ${money.format(row.billAmount ?? row.totalAmount)} · ${money.format(row.dueAmount)} due` :
+        <p className="text-slate-700">{orders || history || bills || deliveries ? `${row.status} · ${money.format(row.billAmount ?? row.totalAmount)} · ${money.format(row.dueAmount)} due` :
           `${row.ownerName} · ${row.phone} · ${row.storeType} · ${row.address?.city || ""} · ${row.currentAgentId}`}</p>
         {history && <p className="text-slate-600">{[row.agentName, row.createdAt && new Date(row.createdAt).toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata" })].filter(Boolean).join(" · ")}</p>}
+        {deliveries && <p className="text-sm text-slate-600">{row.partnerName || "Delivery partner unavailable"}{row.reportDate && ` · Assigned ${new Date(row.reportDate).toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata" })}`}</p>}
         {bills && <button className={`${button} mt-2`} disabled={Boolean(download || billExport.format)} onClick={() => invoice(row.orderId)}>{download === row.orderId ? "Downloading…" : "Download invoice"}</button>}
         {orders && canConfirm && row.status === "PLACED" && <button className={`${button} mt-2`} disabled={confirming || bulk.busy} onClick={() => setConfirmation(row)}>Confirm order</button>}
-        {orders && team && <TeamOrderActions id={id} row={row} canAssignDelivery={canAssignDelivery} refresh={refreshOrders} invoice={invoice} downloading={Boolean(download)} />}
+        {orders && team && <TeamOrderActions id={id} row={row} canAssignDelivery={canAssignDelivery} canCancel={canCancel} canViewBills={canViewBills} refresh={refreshOrders} invoice={invoice} downloading={Boolean(download)} />}
       </article>)}
       {request.data.pages > 1 && <div className="flex items-center gap-3">
         <button className={button} disabled={request.data.page <= 1} onClick={() => setPage(request.data.page - 1)}>Previous</button>
@@ -90,7 +137,7 @@ export default function WarehouseRecords({ id, section, warehouseName, canConfir
   </section>;
 }
 
-function TeamOrderActions({ id, row, canAssignDelivery, refresh, invoice, downloading }) {
+function TeamOrderActions({ id, row, canAssignDelivery, canCancel, canViewBills, refresh, invoice, downloading }) {
   const [action, setAction] = useState("");
   const [reason, setReason] = useState("");
   const [partnerId, setPartnerId] = useState("");
@@ -113,8 +160,8 @@ function TeamOrderActions({ id, row, canAssignDelivery, refresh, invoice, downlo
   return <div className="mt-2 space-y-2">
     <div className="flex flex-wrap gap-2">
       <button className={button} onClick={() => setAction(action === "details" ? "" : "details")}>Order details</button>
-      {!["PLACED", "CANCELLED"].includes(row.status) && <button className={button} disabled={downloading} onClick={() => invoice(row.orderId)}>Download invoice</button>}
-      {!terminal && <button className={button} onClick={() => { setAction("cancel"); setError(""); }}>Cancel order</button>}
+      {canViewBills && !["PLACED", "CANCELLED"].includes(row.status) && <button className={button} disabled={downloading} onClick={() => invoice(row.orderId)}>Download invoice</button>}
+      {canCancel && !terminal && <button className={button} onClick={() => { setAction("cancel"); setError(""); }}>Cancel order</button>}
       {canAssignDelivery && ["CONFIRMED", "ASSIGNED"].includes(row.status) && <button className={button} onClick={() => { setAction("assign"); setError(""); }}>Assign delivery</button>}
     </div>
     {action === "details" && (details.data ? <ul className="space-y-1">{details.data.order?.products?.map((item, index) => <li key={item._id || index}>{item.name} · {item.quantity} {item.uom}</li>)}</ul>

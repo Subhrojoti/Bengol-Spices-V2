@@ -33,6 +33,8 @@ import {
 import { createProduct } from "../../../../api/services";
 import { UOM_OPTIONS } from "../../../../utils/uom";
 import { chainErrors } from "../../../../utils/chainPricing";
+import VariantFields from "./VariantFields";
+import { variantErrors, variantPayload } from "../../../../utils/productVariants";
 
 const MAX_FILE_SIZE = 5 * 1024 * 1024;
 const ALLOWED_TYPES = ["image/jpeg", "image/png"];
@@ -193,6 +195,7 @@ const ImageDrop = ({ label, file, preview, onSelect, onClear }) => {
 
 export default function ProductCreation() {
   const [form, setForm] = useState(EMPTY);
+  const [variants, setVariants] = useState([]);
   const [certificates, setCertificates] = useState([]);
   const [certDraft, setCertDraft] = useState("");
   const [frontImage, setFrontImage] = useState(null);
@@ -227,16 +230,23 @@ export default function ProductCreation() {
     if (form.minOrderQty && n(form.minOrderQty) < 1) {
       found.minOrderQty = "Minimum order quantity must be at least 1";
     }
+    if (variants.length) {
+      if (!form.packSize.trim()) found.packSize = "Enter the first pack size";
+      if (!["packet", "chain"].includes(form.uom)) found.uom = "Choose Packet or Chain for the first size";
+      if (!Number.isSafeInteger(n(form.stock))) found.stock = "Enter stock as a whole number";
+      if (n(form.price) <= 0) found.price = "Enter a positive price";
+    }
 
     return { ...found, ...categoryMinimumErrors(form), ...chainErrors(form) };
-  }, [form]);
+  }, [form, variants.length]);
 
   const missingImages = [
     !frontImage && "front image",
     !backImage && "back image",
   ].filter(Boolean);
 
-  const blockers = Object.keys(errors).length + missingImages.length;
+  const variantBlockers = variants.filter(row => Object.keys(variantErrors(row)).length).length;
+  const blockers = Object.keys(errors).length + missingImages.length + variantBlockers;
   const show = (key) => (touched ? errors[key] : undefined);
 
   const addCertificate = (raw) => {
@@ -259,6 +269,7 @@ export default function ProductCreation() {
 
   const reset = useCallback(() => {
     setForm(EMPTY);
+    setVariants([]);
     setCertificates([]);
     setCertDraft("");
     setFrontImage(null);
@@ -268,7 +279,7 @@ export default function ProductCreation() {
 
   const handleSubmit = async (e) => {
     e.preventDefault();
-    const anotherSize = e.nativeEvent.submitter?.value === "another-size";
+    if (loading) return;
     setTouched(true);
 
     if (blockers) {
@@ -291,19 +302,16 @@ export default function ProductCreation() {
     });
 
     if (certificates.length) data.append("certificates", certificates.join(","));
+    if (variants.length) data.append("variants", JSON.stringify(variantPayload(variants)));
     data.append("frontImage", frontImage);
     data.append("backImage", backImage);
 
     try {
       setLoading(true);
-      await createProduct(data);
+      const result = await createProduct(data);
 
-      toast.success(`${form.name} added to the catalog`);
-      if (anotherSize) {
-        setForm({ ...EMPTY, name: form.name, category: form.category, description: form.description, title: form.title });
-        setTouched(false);
-        window.scrollTo({ top: 0 });
-      } else reset();
+      toast.success(result.productIds ? `${form.name} added with ${result.productIds.length} pack sizes` : `${form.name} added to the catalog`);
+      reset();
     } catch (error) {
       /* The API returns useful messages such as "Product with this SKU
          already exists"; the old form replaced them with a generic string. */
@@ -340,8 +348,8 @@ export default function ProductCreation() {
                 />
               </Field>
 
-              <Field label="Pack size" hint="Use the same product name and category for each size, with its own SKU.">
-                <input value={form.packSize} onChange={set("packSize")} maxLength={40} placeholder="e.g. 250 g" className={inputClass(false)} />
+              <Field label="Pack size" required={variants.length > 0} error={show("packSize")}>
+                <input aria-label="Pack size" value={form.packSize} onChange={set("packSize")} maxLength={40} placeholder="e.g. 250 g" className={inputClass(show("packSize"))} />
               </Field>
               <Field label="Title" required error={show("title")}>
                 <input aria-label="Title"
@@ -579,6 +587,11 @@ export default function ProductCreation() {
             </div>
           </Section>
 
+          <Section title="Pack sizes" subtitle="Each additional size has its own SKU, prices and stock. Sizes start with the same product images."
+            icon={<Box size={17} />}>
+            <VariantFields rows={variants} onChange={setVariants} validate={touched} disabled={loading} />
+          </Section>
+
           <Section
             title="Product Images"
             subtitle="Both are required, front and back of the pack."
@@ -740,8 +753,6 @@ export default function ProductCreation() {
                   {loading ? "Creating…" : "Create Product"}
                 </button>
 
-                {form.packSize.trim() && <button type="submit" value="another-size" disabled={loading}
-                  className="w-full rounded-xl border border-slate-200 p-2 font-semibold">Save and add another size</button>}
                 <button
                   type="button"
                   onClick={reset}

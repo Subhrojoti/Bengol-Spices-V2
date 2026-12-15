@@ -32,6 +32,7 @@ const employeeSchema = new mongoose.Schema(
     },
     // Logins issued before this moment are no longer accepted
     passwordChangedAt: Date,
+    sessionVersion: { type: Number, default: 0, select: false },
     revokedSessions: revokedSessionField,
     profilePic: {
       url: String,

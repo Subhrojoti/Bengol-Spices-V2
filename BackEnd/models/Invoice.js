@@ -20,12 +20,18 @@ const invoiceSchema = new mongoose.Schema(
     },
     // Only invoices issued with the phone row should render it on download.
     showStorePhone: { type: Boolean, immutable: true },
+    // Invoices issued before the inclusive-rate layout have no flag.
+    showInclusiveRates: { type: Boolean, immutable: true },
 
     items: [
       {
         name: String,
         quantity: Number,
         unitPrice: Number,
+        inclusiveUnitPrice: Number,
+        uom: String,
+        packetsPerChain: Number,
+        hsn: String,
         gstRate: Number,
         gstAmount: Number,
         totalAmount: Number,

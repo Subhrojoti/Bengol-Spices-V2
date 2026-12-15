@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { Link } from "react-router-dom";
 import { ShieldCheck } from "lucide-react";
 import brandLogo from "../../../assets/logo/Logo_Final.webp";
@@ -150,9 +150,12 @@ export const AuthField = ({
   error,
   className = "",
   ...props
-}) => (
+}) => {
+  const generatedId = useId();
+  const id = props.id ?? generatedId;
+  return (
   <div>
-    <label className="mb-1.5 block text-[13px] font-semibold text-slate-700">
+    <label htmlFor={id} className="mb-1.5 block text-[13px] font-semibold text-slate-700">
       {label}
     </label>
 
@@ -165,6 +168,7 @@ export const AuthField = ({
 
       <input
         {...props}
+        id={id}
         className={`w-full rounded-xl border bg-white py-3 text-[14.5px] text-slate-900 outline-none transition placeholder:text-slate-400 ${
           icon ? "pl-11" : "pl-4"
         } ${trailing ? "pr-11" : "pr-4"} ${
@@ -179,6 +183,7 @@ export const AuthField = ({
 
     {error && <p className="mt-1.5 text-[12.5px] text-rose-600">{error}</p>}
   </div>
-);
+  );
+};
 
 export default AuthShell;

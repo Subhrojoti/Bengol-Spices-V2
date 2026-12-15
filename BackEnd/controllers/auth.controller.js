@@ -3,6 +3,7 @@ import jwt from "jsonwebtoken";
 import crypto from "crypto";
 import Agent from "../models/Agent.js";
 import Employee from "../models/Employee.js";
+import Warehouse from "../models/Warehouse.js";
 import DeliveryPartner from "../models/DeliveryPartner.js";
 import { sendPasswordResetMail } from "../utils/email.js";
 import { frontendBaseUrl } from "../utils/frontendUrl.js";
@@ -277,6 +278,7 @@ export const logout = async (req, res) => {
 
 // EMPLOYEE LOGIN
 export const employeeLogin = async (req, res) => {
+  res.setHeader("Cache-Control", "no-store");
   try {
     const { employeeId, password } = req.body;
 
@@ -294,7 +296,7 @@ export const employeeLogin = async (req, res) => {
 
     const employee = await Employee.findOne({
       employeeId: employeeId.trim().toUpperCase(),
-    });
+    }).select("+sessionVersion");
 
     const dummyHash = "$2b$10$T73UknC5svP/XseMHtJ6CO4OhRvgUy9IhDJevHMjH3giH1L2uTIWG";
     const isMatch = await bcrypt.compare(password, employee?.password || dummyHash);
@@ -319,26 +321,30 @@ export const employeeLogin = async (req, res) => {
       });
     }
 
+    const sessionVersion = employee.sessionVersion || 0;
+    const updated = await Employee.updateOne({ _id: employee._id, status: "ACTIVE", password: employee.password,
+      sessionVersion: sessionVersion || { $in: [null, 0] } }, { $set: { isOnline: true } });
+    if (!updated.matchedCount) return res.status(401).json({ success: false, message: "Account access changed. Please sign in again." });
+
+    const team = await Warehouse.findOne({ teamLeader: employee._id, status: "ACTIVE" }).select("warehouseId -_id").lean();
     const token = jwt.sign(
       {
         id: employee._id,
         role: employee.role,
         employeeId: employee.employeeId,
         name: employee.name,
+        sessionVersion,
         permissions: employee.permissions, // 🔥 important
       },
       process.env.JWT_SECRET,
       { expiresIn: "30d", jwtid: crypto.randomUUID() },
     );
 
-    // 🔥 Mark online
-    employee.isOnline = true;
-    await employee.save();
-
     return res.json({
       success: true,
       message: "Login successful",
       token,
+      teamWorkspaceId: team?.warehouseId ?? null,
     });
   } catch (error) {
     console.error("EMPLOYEE LOGIN ERROR:", error);

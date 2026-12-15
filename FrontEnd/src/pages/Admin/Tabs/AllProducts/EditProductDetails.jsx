@@ -32,11 +32,14 @@ import {
   BtnClearFormatting,
 } from "react-simple-wysiwyg";
 import EntityAvatar from "../../../../components/common/EntityAvatar";
-import { updateProduct } from "../../../../api/services";
+import { addProductVariants, getSingleProduct, setProductVariantAvailability, updateProduct } from "../../../../api/services";
 import { UOM_OPTIONS } from "../../../../utils/uom";
 import { CHAIN_PRICE_FIELDS, chainErrors, chainRate } from "../../../../utils/chainPricing";
 import PacketToChainConversion from "./PacketToChainConversion";
 import { sanitizeHtml } from "../../../../utils/sanitizeHtml";
+import ConfirmDialog from "../../../../components/common/ConfirmDialog";
+import VariantFields from "../ProductCreation/VariantFields";
+import { variantErrors, variantPayload } from "../../../../utils/productVariants";
 
 const MAX_FILE_SIZE = 5 * 1024 * 1024;
 const ALLOWED_TYPES = ["image/jpeg", "image/png"];
@@ -158,7 +161,13 @@ const ImageSlot = ({ label, existing, file, onSelect, onClear }) => {
 
 /* ------------------------------------------------------------------ */
 
-const EditProductDetails = ({ product, onClose, onSuccess }) => {
+const EditProductDetails = ({ product: initialProduct, variants = [], onClose, onSuccess }) => {
+  const [selectedProduct, setSelectedProduct] = useState(null);
+  const product = selectedProduct || initialProduct;
+  const [additions, setAdditions] = useState([]);
+  const [currentPackSize, setCurrentPackSize] = useState("");
+  const [validateAdditions, setValidateAdditions] = useState(false);
+  const [availability, setAvailability] = useState(null);
   const initial = useMemo(
     () => ({
       name: product?.name || "",
@@ -254,6 +263,7 @@ const EditProductDetails = ({ product, onClose, onSuccess }) => {
     if (form.minOrderQty !== "" && n(form.minOrderQty) < 1) {
       found.minOrderQty = "Minimum order quantity must be at least 1";
     }
+    if (product.variantGroupId && !form.packSize.trim()) found.packSize = "Enter a pack size";
 
     const chainValidation = chainErrors(form);
     for (const field of CHAIN_PRICE_FIELDS) {
@@ -298,7 +308,7 @@ const EditProductDetails = ({ product, onClose, onSuccess }) => {
 
   const handleSubmit = async (e) => {
     e.preventDefault();
-    if (converting) return;
+    if (converting || loading || additions.length) return;
     setTouched(true);
 
     if (Object.keys(errors).length) {
@@ -352,6 +362,43 @@ const EditProductDetails = ({ product, onClose, onSuccess }) => {
     }
   };
 
+  const chooseVariant = async id => {
+    setLoading(true);
+    try {
+      setSelectedProduct((await getSingleProduct(id)).product);
+      setCurrentPackSize("");
+      setValidateAdditions(false);
+    } catch (error) {
+      toast.error(error?.response?.data?.message || "Could not open this pack size");
+    } finally { setLoading(false); }
+  };
+
+  const saveVariants = async () => {
+    setValidateAdditions(true);
+    if ((!product.packSize && !currentPackSize.trim()) || additions.some(row => Object.keys(variantErrors(row)).length)) return;
+    setLoading(true);
+    try {
+      const result = await addProductVariants(product._id, { currentPackSize, variants: variantPayload(additions) });
+      toast.success(`Added ${result.productIds.length} pack ${result.productIds.length === 1 ? "size" : "sizes"}`);
+      onSuccess?.();
+      onClose();
+    } catch (error) {
+      toast.error(error?.response?.data?.message || "Could not add pack sizes");
+    } finally { setLoading(false); }
+  };
+
+  const saveAvailability = async () => {
+    setLoading(true);
+    try {
+      await setProductVariantAvailability(product._id, availability);
+      toast.success(availability.blocked ? "Variant blocked" : "Variant unblocked");
+      onSuccess?.();
+      onClose();
+    } catch (error) {
+      toast.error(error?.response?.data?.message || "Could not change variant availability");
+    } finally { setLoading(false); }
+  };
+
   const reset = () => {
     setForm(initial);
     setCertificates(product?.certificates || []);
@@ -362,7 +409,7 @@ const EditProductDetails = ({ product, onClose, onSuccess }) => {
   };
 
   return (
-    <Dialog
+    <><Dialog
       open
       onClose={loading ? undefined : onClose}
       maxWidth="md"
@@ -393,7 +440,7 @@ const EditProductDetails = ({ product, onClose, onSuccess }) => {
               Edit product
             </h2>
             <p className="truncate text-[13px] text-slate-500">
-              {product?.name}
+              {product?.name}{product?.packSize && ` · ${product.packSize}`}
               {product?.sku && (
                 <span className="ml-1.5 font-mono text-[12.5px] text-slate-400">
                   {product.sku}
@@ -430,8 +477,8 @@ const EditProductDetails = ({ product, onClose, onSuccess }) => {
                 />
               </Field>
 
-              <Field label="Pack size" hint="Use the same product name and category for each size, with its own SKU.">
-                <input value={form.packSize} onChange={set("packSize")} maxLength={40} placeholder="e.g. 250 g" className={inputClass(false)} />
+              <Field label="Pack size" error={show("packSize")} required={!!product.variantGroupId}>
+                <input aria-label="Pack size" value={form.packSize} onChange={set("packSize")} maxLength={40} placeholder="e.g. 250 g" className={inputClass(show("packSize"))} />
               </Field>
               <Field label="Title" required error={show("title")}>
                 <input aria-label="Title"
@@ -681,6 +728,36 @@ const EditProductDetails = ({ product, onClose, onSuccess }) => {
             </div>
           </Section>
 
+          <Section title="Pack sizes" icon={<Box size={17} />}>
+            {variants.length > 1 && <label className="mb-4 block text-sm font-medium text-slate-700">Edit pack size
+              <select className={inputClass(false)} value={product._id} disabled={loading || dirty || additions.length > 0}
+                onChange={event => chooseVariant(event.target.value)}>
+                {variants.map(row => <option key={row._id} value={row._id}>{[row.packSize, row.sku, row.variantBlocked && "Blocked"].filter(Boolean).join(" · ")}</option>)}
+              </select>
+            </label>}
+            <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 p-3">
+              <div>
+                <div className="text-sm font-semibold text-slate-800">{product.packSize || product.sku}</div>
+                <div className="text-xs text-slate-500">{product.variantBlocked ? "Blocked for new orders" : product.status === "INACTIVE" ? "Inactive" : "Available subject to stock and store type"}</div>
+              </div>
+              <button type="button" className={`rounded-lg border px-3 py-2 text-sm font-semibold disabled:opacity-50 ${product.variantBlocked ? "border-emerald-200 text-emerald-700" : "border-rose-200 text-rose-700"}`}
+                disabled={loading || dirty || additions.length > 0} onClick={() => setAvailability({ blocked: !product.variantBlocked, requestId: crypto.randomUUID() })}>
+                {product.variantBlocked ? "Unblock variant" : "Block variant"}
+              </button>
+            </div>
+            {dirty && <p className="mb-3 text-sm text-slate-500">Save or revert your changes before managing pack sizes.</p>}
+            {additions.length > 0 && !product.packSize && <div className="mb-3">
+              <label className="block text-sm font-medium text-slate-700">Pack size of the existing SKU
+                <input className={inputClass(validateAdditions && !currentPackSize.trim())} value={currentPackSize} maxLength={40}
+                  onChange={event => setCurrentPackSize(event.target.value)} placeholder="e.g. 100 g" />
+              </label>
+              {validateAdditions && !currentPackSize.trim() && <p className="mt-1 text-xs text-rose-700">Enter the size of the existing SKU.</p>}
+            </div>}
+            <VariantFields rows={additions} onChange={setAdditions} validate={validateAdditions} disabled={loading || dirty} />
+            {additions.length > 0 && <button type="button" onClick={saveVariants} disabled={loading || dirty}
+              className="mt-3 rounded-lg bg-blue-600 px-3 py-2 text-sm font-semibold text-white disabled:opacity-50">Save new pack sizes</button>}
+          </Section>
+
           <Section
             title="Product Images"
             subtitle="Leave a slot untouched to keep the current image."
@@ -730,7 +807,7 @@ const EditProductDetails = ({ product, onClose, onSuccess }) => {
 
             <button
               type="submit"
-              disabled={loading || !dirty}
+              disabled={loading || !dirty || additions.length > 0}
               className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-5 py-2 text-[13.5px] font-semibold text-white transition hover:bg-blue-700 disabled:opacity-50">
               {loading && <Loader2 size={15} className="animate-spin" />}
               {loading ? "Saving…" : "Save changes"}
@@ -740,6 +817,13 @@ const EditProductDetails = ({ product, onClose, onSuccess }) => {
         </>}
       </form>
     </Dialog>
+    <ConfirmDialog open={Boolean(availability)} busy={loading} tone={availability?.blocked ? "warning" : "success"}
+      title={availability?.blocked ? "Block this variant?" : "Unblock this variant?"}
+      description={availability?.blocked ? "Agents cannot order this size while it is blocked. Existing orders and invoices are kept."
+        : "This size can be ordered again wherever its stock and store-type rules allow."}
+      confirmLabel={availability?.blocked ? "Block variant" : "Unblock variant"}
+      onClose={() => setAvailability(null)} onConfirm={saveAvailability} />
+    </>
   );
 };
 

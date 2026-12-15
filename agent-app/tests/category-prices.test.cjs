@@ -6,7 +6,7 @@ const { component } = require('./helpers/component.cjs');
 function load(relative, imports = {}) {
   const module = { exports: {} };
   const source = ts.transpileModule(fs.readFileSync(require.resolve(relative), 'utf8'), {
-    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },
   }).outputText;
   vm.runInNewContext(source, { module, exports: module.exports, require: name => {
     if (name in imports) return imports[name];
@@ -73,4 +73,20 @@ test('ordering modal shows only selected-store price and preserves its minimum o
   assert(h.text().includes('GST')); assert(h.text().includes('Category'));
   h.nodes().find(node => node.props?.label === 'Add Product').props.onPress();
   assert.equal(additions[0][1], 20);
+});
+
+test('pack groups keep same-name products separate and retain legacy size selection', () => {
+  const { groupPacks } = load('../src/components/products/PackSizeGroup.tsx', {
+    'react/jsx-runtime': {}, 'react-native': {}, react: {},
+  });
+  const sizes = [
+    { ...product, _id: 'small', packSize: '50 g', variantGroupId: 'family1' },
+    { ...product, _id: 'large', packSize: '250 g', variantGroupId: 'family1' },
+    { ...product, _id: 'unrelated', packSize: '500 g', variantGroupId: 'family2' },
+    { ...product, _id: 'old-small', packSize: '100 g' },
+    { ...product, _id: 'old-large', packSize: '1 kg' },
+  ];
+  const ids = groups => Array.from(groups, group => Array.from(group.sizes, size => size._id));
+  assert.deepEqual(ids(groupPacks(sizes)), [['small', 'large'], ['unrelated'], ['old-small', 'old-large']]);
+  assert.deepEqual(ids(groupPacks(sizes, new Map([['small', 2]]))), [['large'], ['unrelated'], ['old-small', 'old-large']]);
 });

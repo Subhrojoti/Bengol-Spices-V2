@@ -14,6 +14,9 @@ import {
 import { monthKeyOf } from "../utils/salesTarget.js";
 import { warehouseFilter, warehouseManagementEnabled } from "./warehouseAccess.service.js";
 import { quantityBreakdown, salesQuantityReport } from "./salesQuantity.service.js";
+import { partnerWorkScope } from "./teamScope.service.js";
+import { productPackName } from "../utils/productAvailability.js";
+import { productSalesReconciliation } from "./productSalesReconciliation.service.js";
 
 /* =====================================================================
    THREE FIGURES, KEPT APART
@@ -426,9 +429,14 @@ export const productSales = async ({
   withAgents = false,
   withUnsold = false,
   warehouseId = null,
+  memberHistoryIds = null,
+  withReconciliation = true,
 }) => {
   const wanted = productId ? String(productId) : null;
-  const scope = agentId ? { agentId } : agentIds.length ? { agentId: { $in: agentIds } } : {};
+  const memberHistory = memberHistoryIds !== null;
+  const scope = memberHistory ? { agentId: { $in: memberHistoryIds } }
+    : agentId ? { agentId } : agentIds.length ? { agentId: { $in: agentIds } } : {};
+  const orderOwnership = memberHistory ? partnerWorkScope(warehouseId) : warehouseFilter(warehouseId);
 
   /* ── orders placed in the period ─────────────────────────────── */
 
@@ -444,7 +452,7 @@ export const productSales = async ({
   const population = {
     createdAt: { $gte: from, $lt: to },
     status: { $ne: "CANCELLED" },
-    ...warehouseFilter(warehouseId),
+    ...orderOwnership,
     ...scope,
   };
   const orderMatch = {
@@ -488,7 +496,7 @@ export const productSales = async ({
     },
   };
 
-  const [[ordered], quantities] = await Promise.all([Order.aggregate([
+  const [[ordered], quantities, reconciliation] = await Promise.all([Order.aggregate([
     { $match: orderMatch },
     { $addFields: { lineTotal: { $sum: "$products.totalPrice" } } },
     { $unwind: "$products" },
@@ -526,7 +534,8 @@ export const productSales = async ({
         totals: [...oneProduct, { $group: { _id: null, ...sums } }, counted],
       },
     },
-  ]), salesQuantityReport({ population, returnedFractions, goneBack: new Set(goneBack), period: dateIn(groupBy), wanted, withAgents })]);
+  ]), salesQuantityReport({ population, goneBack: new Set(goneBack), period: dateIn(groupBy), wanted, withAgents }),
+  withReconciliation ? productSalesReconciliation({ from, to, scope: { ...orderOwnership, ...scope }, wanted }) : null]);
 
   /* ── payments collected in the period ────────────────────────── */
 
@@ -571,16 +580,16 @@ export const productSales = async ({
   const paidOrderIds = [
     ...new Set([...paid, ...unverified].map((row) => row._id.orderId)),
   ];
-  const paidOrders = await Order.find({ orderId: { $in: paidOrderIds } })
+  const paidOrders = await Order.find({ orderId: { $in: paidOrderIds }, ...(memberHistory && { ...orderOwnership, ...scope }) })
     .select("orderId createdAt warehouseId products.productId products.name products.uom products.totalPrice").lean();
   const byOrderId = new Map(paidOrders.map(order => [order.orderId, order]));
   // Payments belong to the warehouse saved on their order, even if its
   // store or agent has moved. Preserve legacy unlinked receipts only in
   // Main while warehouse operations are disabled.
-  const legacyUnlinked = !warehouseId && !warehouseManagementEnabled();
+  const legacyUnlinked = !memberHistory && !warehouseId && !warehouseManagementEnabled();
   const inside = new Set(paidOrderIds.filter(id => {
     const order = byOrderId.get(id);
-    return order ? (order.warehouseId ?? null) === warehouseId : legacyUnlinked;
+    return order ? memberHistory || (order.warehouseId ?? null) === warehouseId : legacyUnlinked;
   }));
   const fractions = await eligibilityOf([...inside]);
   const scopedOrders = paidOrders.filter(order => inside.has(order.orderId));
@@ -593,7 +602,6 @@ export const productSales = async ({
   const collectedByPeriod = new Map();
   const collectedByAgent = new Map();
   let collectedTotal = 0; // every product
-  let earlierDues = 0;
   let collectedWanted = 0; // the chosen product only
   // The part of each that was on orders placed in the month it was collected
   let targetTotal = 0;
@@ -612,8 +620,6 @@ export const productSales = async ({
     // Counts toward a sales target only when it is that month's own order
     const own = placedIn.get(orderId) === month;
 
-    const earlier = byOrderId.get(orderId)?.createdAt < from;
-    if (earlier && !wanted) earlierDues += eligible;
     collectedTotal += eligible;
     if (own) targetTotal += eligible;
 
@@ -634,7 +640,6 @@ export const productSales = async ({
 
       if (wanted && key !== wanted) continue;
 
-      if (earlier && wanted) earlierDues += share;
       collectedWanted += share;
       collectedByPeriod.set(period, (collectedByPeriod.get(period) || 0) + share);
       collectedByAgent.set(who, (collectedByAgent.get(who) || 0) + share);
@@ -729,7 +734,7 @@ export const productSales = async ({
      report most needs to show, and no order or payment mentions them. */
   if (withUnsold) {
     const catalogue = await Product.find({ status: "ACTIVE" })
-      .select("name uom")
+      .select("name packSize uom")
       .lean();
 
     for (const product of catalogue) {
@@ -737,7 +742,7 @@ export const productSales = async ({
       if (rows.has(key)) continue;
       rows.set(key, {
         productId: key,
-        name: product.name,
+        name: productPackName(product),
         uom: product.uom,
         quantity: 0,
         orderValue: 0,
@@ -866,13 +871,7 @@ export const productSales = async ({
 
   return {
     totals: {
-      reconciliation: (() => {
-        const values = Object.fromEntries(Object.entries(quantities.money).map(([key, value]) => [key, round2(value)]));
-        const periodTotal = round2(wanted ? collectedWanted : collectedTotal);
-        return { ...values, earlierDues: round2(earlierDues), otherReceipts: round2(periodTotal - values.collected - earlierDues),
-          adjustments: round2(totalRow.orderValue - values.collected - values.pendingVerification - values.deliveredBalance - values.pendingBalance - values.laterCollected - values.laterPending),
-          pendingUnits: quantityBreakdown(quantities.pendingUnits) };
-      })(),
+      ...(reconciliation && { reconciliation }),
       orderValue: round2(totalRow.orderValue),
       quantity: totalRow.quantity || 0,
       quantitiesByUnit: quantityBreakdown(quantities.totals),

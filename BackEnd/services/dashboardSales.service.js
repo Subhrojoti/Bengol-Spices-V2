@@ -34,9 +34,9 @@ const rangeFacet = (ranges, date, group) => Object.fromEntries(Object.entries(ra
 ]]));
 const round = (value) => Math.round((Number(value) || 0) * 100) / 100;
 
-export const getSalesOverview = async (now = new Date(), warehouseId = null) => {
-  const ranges = salesRanges(now);
-  const membership = warehouseFilter(warehouseId);
+export const getSalesOverview = async (now = new Date(), warehouseId = null, { agentId, range } = {}) => {
+  const ranges = range ? { allTime: { start: range.start, end: new Date(+range.end - 1) } } : salesRanges(now);
+  const membership = { ...warehouseFilter(warehouseId), ...(agentId && { agentId }) };
   const scopeRelatedRecords = Boolean(warehouseId) || warehouseManagementEnabled();
   const activeAgentFilter = { status: "APPROVED", accessStatus: { $in: [null, "ACTIVE"] }, ...membership };
   const activeStoreCount = scopeRelatedRecords ? Agent.distinct("agentId", activeAgentFilter).then(ids =>
@@ -63,9 +63,9 @@ export const getSalesOverview = async (now = new Date(), warehouseId = null) => 
     ]),
     Payment.aggregate([
       { $match: { "verification.status": { $in: ["PENDING", "REJECTED"] }, createdAt: { $lte: now } } },
-      { $lookup: { from: "orders", localField: "orderId", foreignField: "orderId", pipeline: [{ $project: { warehouseId: 1 } }], as: "order" } },
+      { $lookup: { from: "orders", localField: "orderId", foreignField: "orderId", pipeline: [{ $project: { warehouseId: 1, agentId: 1 } }], as: "order" } },
       { $unwind: { path: "$order", preserveNullAndEmptyArrays: !scopeRelatedRecords } },
-      { $match: { "order.warehouseId": warehouseId } },
+      { $match: { "order.warehouseId": warehouseId, ...(agentId && { "order.agentId": agentId }) } },
       { $facet: rangeFacet(ranges, "createdAt", {
         awaitingVerification: { $sum: { $cond: [{ $eq: ["$verification.status", "PENDING"] }, "$amount", 0] } },
         rejected: { $sum: { $cond: [{ $eq: ["$verification.status", "REJECTED"] }, "$amount", 0] } },

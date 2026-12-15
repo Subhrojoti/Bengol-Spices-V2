@@ -29,7 +29,7 @@ export default function WarehouseInventory({ id, admin, canManage, team = false 
   };
   return <section className="space-y-3">
     <h2 className="font-semibold text-slate-900">{team ? "Team stock" : "Warehouse inventory"}</h2>
-    <label className="block max-w-sm text-sm text-slate-700">Search by product or SKU<input className={field} type="search" disabled={Boolean(movement)} value={search}
+    <label className="block max-w-sm text-sm text-slate-700">Search by product, pack size or SKU<input className={field} type="search" disabled={Boolean(movement)} value={search}
       onChange={event => { setSearch(event.target.value); setPage(1); }} /></label>
     {movement && <form className="space-y-3 rounded-xl border border-slate-200 bg-white p-4" onSubmit={save}>
       <h3 className="font-semibold text-slate-900">{movement.name}</h3>
@@ -52,7 +52,7 @@ export default function WarehouseInventory({ id, admin, canManage, team = false 
     {!request.data ? <WarehouseReadState request={request} /> : <>
       {!request.data.items.length && <p className="text-sm text-slate-600">No products match this search.</p>}
       {request.data.items.map(item => <div key={item._id} className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-3">
-        <div><p className="font-semibold text-slate-900">{item.name} · {item.sku}</p><p className="text-sm text-slate-600">{item.available} available · {item.reserved} reserved · {item.uom}{item.packetsPerChain ? ` · ${item.packetsPerChain} packets per chain` : ""}</p></div>
+        <div><p className="font-semibold text-slate-900">{item.name} · {item.sku}{item.variantBlocked && " · Blocked"}</p><p className="text-sm text-slate-600">{item.available} available · {item.reserved} reserved · {item.uom}{item.packetsPerChain ? ` · ${item.packetsPerChain} packets per chain` : ""}</p></div>
         {canManage && request.data.inventoryEnabled && <button className={button} disabled={Boolean(movement)}
           onClick={() => setMovement({ productId: item._id, name: item.name, uom: item.uom, kind: team ? "ALLOCATE" : "ADJUST", quantity: "", reason: "" })}>Review stock movement</button>}</div>)}
       {request.data.total > 25 && <div className="flex gap-2"><button className={button} onClick={() => setPage(page - 1)} disabled={page <= 1 || Boolean(movement)}>Previous</button>

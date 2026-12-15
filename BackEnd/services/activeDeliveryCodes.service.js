@@ -6,6 +6,8 @@ import Order from "../models/Order.js";
 import Store from "../models/store.js";
 import { ACTIVE_ORDER_STATUSES, workspaceFilter } from "./orderWorkspace.service.js";
 import { warehouseFilter } from "./warehouseAccess.service.js";
+import { teamAgentRoster } from "./teamScope.service.js";
+import { agentChoiceFilter } from "./agentSelection.service.js";
 
 export const DELIVERY_CODE_LIMIT = 2500;
 const eligibleStatus = { status: { $in: ACTIVE_ORDER_STATUSES } };
@@ -21,13 +23,17 @@ const codeStore = (includeCode) => [
   { $unwind: "$codeStore" },
 ];
 
-const matching = async (query, warehouseId, includeCode = false) => {
-  const { filter, statusMatch, page, pageSize } = await workspaceFilter(query, warehouseId);
-  return { page, pageSize, stages: [{ $match: { $and: [filter, statusMatch, eligibleStatus] } }, ...codeStore(includeCode)] };
+const rosterMatch = roster => roster ? { agentId: { $in: roster.map(row => row.agentId) } } : {};
+
+const matching = async (query, warehouseId, includeCode = false, rosterOnly = false) => {
+  const roster = rosterOnly ? await teamAgentRoster(warehouseId) : null;
+  const filters = rosterOnly ? { ...query, dateBasis: "PLACED", view: undefined } : query;
+  const { filter, statusMatch, page, pageSize } = await workspaceFilter(filters, warehouseId, rosterOnly, roster);
+  return { page, pageSize, stages: [{ $match: { $and: [filter, statusMatch, eligibleStatus, rosterMatch(roster)] } }, ...codeStore(includeCode)] };
 };
 
 const fields = (warehouseId, includeCode) => ({
-  $project: { _id: 0, orderId: 1, consumerId: 1, agentId: 1, status: 1, phone: "$deliveryAddress.phone",
+  $project: { _id: 0, orderId: 1, createdAt: 1, consumerId: 1, agentId: 1, status: 1, phone: "$deliveryAddress.phone",
     site: "$deliveryAddress", partnerId: "$delivery.partnerId",
     storeName: warehouseId ? "$deliveryAddress.storeName" : "$codeStore.storeName",
     ...(includeCode && { deliveryCode: "$codeStore.deliveryCode" }) },
@@ -50,8 +56,8 @@ async function labelRows(rows) {
   }));
 }
 
-export async function listActiveDeliveryCodes(query, warehouseId = null) {
-  const { stages, page: requested, pageSize } = await matching(query, warehouseId);
+export async function listActiveDeliveryCodes(query, warehouseId = null, rosterOnly = false) {
+  const { stages, page: requested, pageSize } = await matching(query, warehouseId, false, rosterOnly);
   const [count] = await Order.aggregate([...stages, { $count: "total" }]);
   const total = count?.total ?? 0;
   const pages = Math.max(1, Math.ceil(total / pageSize)), page = Math.min(requested, pages);
@@ -59,9 +65,10 @@ export async function listActiveDeliveryCodes(query, warehouseId = null) {
   return { success: true, orders: await labelRows(rows), total, page, pageSize, pages };
 }
 
-export async function readActiveOrderCode(orderId, warehouseId = null) {
+export async function readActiveOrderCode(orderId, warehouseId = null, rosterOnly = false) {
   if (typeof orderId !== "string" || !orderId || orderId.length > 100) refuse(400, "Invalid order ID");
-  const scope = { orderId, ...warehouseFilter(warehouseId) };
+  const roster = rosterOnly ? await teamAgentRoster(warehouseId) : null;
+  const scope = { orderId, ...warehouseFilter(warehouseId), ...rosterMatch(roster) };
   const [row] = await Order.aggregate([{ $match: { ...scope, ...eligibleStatus } }, ...codeStore(true),
     { $project: { _id: 0, orderId: 1, consumerId: 1, deliveryCode: "$codeStore.deliveryCode" } }]);
   if (row) return row;
@@ -71,8 +78,8 @@ export async function readActiveOrderCode(orderId, warehouseId = null) {
   refuse(409, "This order has no eligible delivery code. Refresh the delivery-code list.");
 }
 
-export async function readFilteredDeliveryCodes(query, { warehouseId = null, includeCode, expectedCount, revealOnly }) {
-  const { stages } = await matching(query, warehouseId, includeCode);
+export async function readFilteredDeliveryCodes(query, { warehouseId = null, includeCode, expectedCount, revealOnly, rosterOnly = false }) {
+  const { stages } = await matching(query, warehouseId, includeCode, rosterOnly);
   const projection = revealOnly ? { $project: { _id: 0, orderId: 1, deliveryCode: "$codeStore.deliveryCode" } } : fields(warehouseId, includeCode);
   const rows = await Order.aggregate([...stages, sort, { $limit: DELIVERY_CODE_LIMIT + 1 }, projection])
     .allowDiskUse(true).option({ maxTimeMS: 30_000 });
@@ -82,13 +89,16 @@ export async function readFilteredDeliveryCodes(query, { warehouseId = null, inc
   return revealOnly ? rows : labelRows(rows);
 }
 
-export async function deliveryCodeOptions({ type, q = "", selected = "" }, warehouseId) {
+export async function deliveryCodeOptions({ type, q = "", selected = "", agentStatus }, warehouseId, rosterOnly = false) {
   if (!["agent", "store"].includes(type) || [q, selected].some(value => typeof value !== "string" || value.length > 100)) refuse(400, "Invalid delivery-code filter");
   const agent = type === "agent", id = agent ? "$agentId" : "$consumerId";
   const regex = new RegExp(q.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i");
-  const base = [{ $match: { ...warehouseFilter(warehouseId), ...eligibleStatus } }, ...codeStore(false), sort,
+  const roster = rosterOnly ? await teamAgentRoster(warehouseId) : null;
+  const base = [{ $match: { ...warehouseFilter(warehouseId), ...eligibleStatus, ...rosterMatch(roster) } }, ...codeStore(false), sort,
     { $group: { _id: id, label: { $first: warehouseId ? "$deliveryAddress.storeName" : { $ifNull: ["$codeStore.storeName", "$deliveryAddress.storeName"] } } } }];
-  if (agent) base.push({ $lookup: { from: Agent.collection.name, localField: "_id", foreignField: "agentId", as: "agents", pipeline: [{ $project: { name: 1 } }] } },
+  if (agent) base.push({ $lookup: { from: Agent.collection.name, localField: "_id", foreignField: "agentId", as: "agents",
+    pipeline: [{ $match: agentChoiceFilter(agentStatus) }, { $project: { name: 1 } }] } },
+    { $match: { "agents.0": { $exists: true } } },
     { $set: { label: { $first: "$agents.name" } } });
   const [options] = await Order.aggregate([...base,
     { $facet: { matches: [{ $match: { _id: { $type: "string", $ne: "" }, $or: [{ _id: regex }, { label: regex }] } }, { $sort: { label: 1, _id: 1 } }, { $limit: 30 }],

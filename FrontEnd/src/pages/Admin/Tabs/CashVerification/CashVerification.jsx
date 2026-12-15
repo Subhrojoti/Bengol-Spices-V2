@@ -170,7 +170,7 @@ const whoDecided = (row) =>
 
 /* ------------------------------------------------------------------ */
 
-export default function CashVerification({ workspaceId, agentsOnly = false }) {
+export default function CashVerification({ workspaceId, agentsOnly = false, teamFilters }) {
   const beginRequest = useLatestRequest();
   const [loadedQuery, setLoadedQuery] = useState(null);
   const [rows, setRows] = useState([]);
@@ -181,9 +181,14 @@ export default function CashVerification({ workspaceId, agentsOnly = false }) {
 
   const [status, setStatus] = useState("PENDING");
   const [collectorRole, setCollectorRole] = useState("ALL");
-  const [from, setFrom] = useState("");
-  const [to, setTo] = useState("");
-  const [agentId, setAgentId] = useState("");
+  const [localFrom, setFrom] = useState("");
+  const [localTo, setTo] = useState("");
+  const [localAgent, setAgentId] = useState("");
+  const from = teamFilters ? teamFilters.from || "" : localFrom;
+  const to = teamFilters ? teamFilters.to || "" : localTo;
+  const scopedAgent = teamFilters?.agentId;
+  const agentId = teamFilters ? scopedAgent || "" : localAgent;
+  const [agentOptions, setAgentOptions] = useState([]);
   const [query, setQuery] = useState("");
 
   const [selected, setSelected] = useState(() => new Set());
@@ -207,10 +212,16 @@ export default function CashVerification({ workspaceId, agentsOnly = false }) {
           ...(collectorRole !== "ALL" ? { collectorRole } : {}),
           ...(from ? { from } : {}),
           ...(to ? { to } : {}),
+          ...(scopedAgent && { agentId: scopedAgent }),
         }, { signal: request.signal }, workspaceId);
         if (!request.current()) return;
         setRows(res?.data || []);
-        setLoadedQuery(`${status}|${from}|${to}|${collectorRole}`);
+        if (agentsOnly) {
+          const available = res?.agentOptions || [];
+          setAgentOptions(available);
+          setAgentId(previous => previous && !available.some(agent => agent.agentId === previous) ? "" : previous);
+        }
+        setLoadedQuery(`${status}|${from}|${to}|${collectorRole}|${scopedAgent || ""}`);
         setSummary(res?.summary || null);
         setTruncated(Boolean(res?.truncated));
         setPhase("ready");
@@ -227,9 +238,9 @@ export default function CashVerification({ workspaceId, agentsOnly = false }) {
         if (request.current()) setRefreshing(false);
       }
     },
-    [status, from, to, collectorRole, beginRequest, workspaceId],
+    [status, from, to, collectorRole, beginRequest, workspaceId, agentsOnly, scopedAgent],
   );
-  const staleRows = loadedQuery !== `${status}|${from}|${to}|${collectorRole}`;
+  const staleRows = loadedQuery !== `${status}|${from}|${to}|${collectorRole}|${scopedAgent || ""}`;
 
   useEffect(() => {
     load();
@@ -243,12 +254,14 @@ export default function CashVerification({ workspaceId, agentsOnly = false }) {
   }, [load]);
 
   const agents = useMemo(() => {
+    if (agentsOnly) return agentOptions.map(agent => [agent.agentId, agent.name || agent.agentId]);
     const seen = new Map();
     rows.forEach((row) => {
       if (!seen.has(row.agentId)) seen.set(row.agentId, row.agentName || row.agentId);
     });
     return [...seen.entries()].sort((a, b) => a[1].localeCompare(b[1]));
-  }, [rows]);
+  }, [rows, agentsOnly, agentOptions]);
+  const teamAgentIds = useMemo(() => new Set(agentOptions.map(agent => agent.agentId)), [agentOptions]);
 
   const visible = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -256,11 +269,14 @@ export default function CashVerification({ workspaceId, agentsOnly = false }) {
     return rows.filter((row) => {
       if (agentId && row.agentId !== agentId) return false;
       if (!q) return true;
-      return [row.orderId, row.agentName, row.agentId, row.collector?.name, row.collector?.id, row.order?.storeName, row.order?.city]
+      const fields = [row.orderId, row.order?.storeName, row.order?.city];
+      if (!agentsOnly || teamAgentIds.has(row.agentId)) fields.push(row.agentName, row.agentId);
+      if (!agentsOnly || teamAgentIds.has(row.collector?.id)) fields.push(row.collector?.name, row.collector?.id);
+      return fields
         .filter(Boolean)
         .some((value) => String(value).toLowerCase().includes(q));
     });
-  }, [rows, agentId, query]);
+  }, [rows, agentId, query, agentsOnly, teamAgentIds]);
 
   const [pager, pagerTop] = usePagination(visible, {
     resetKey: `${status}|${from}|${to}|${collectorRole}|${agentId}|${query}`,
@@ -414,7 +430,7 @@ export default function CashVerification({ workspaceId, agentsOnly = false }) {
           ink="#c02f2f"
         />
         <Tile
-          label="Approved this month"
+          label={teamFilters && (from || to) ? "Approved in selected collections" : "Approved this month"}
           value={inr(summary?.approvedThisMonth.amount)}
           hint={plural(summary?.approvedThisMonth.count ?? 0, "payment", "payments")}
           icon={<CheckCircle2 size={17} />}
@@ -468,7 +484,7 @@ export default function CashVerification({ workspaceId, agentsOnly = false }) {
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <label className="flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-[13px] text-slate-500">
+            {!teamFilters && <><label className="flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-[13px] text-slate-500">
               <CalendarDays size={14} className="shrink-0 text-slate-400" />
               <span className="sr-only">Collected from</span>
               <input
@@ -501,7 +517,7 @@ export default function CashVerification({ workspaceId, agentsOnly = false }) {
                   {name} · {id}
                 </option>
               ))}
-            </select>
+            </select></>}
 
             <div className="flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2">
               <Search size={14} className="shrink-0 text-slate-400" />

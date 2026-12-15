@@ -5,6 +5,212 @@ Reviewed: **25 October 2026 (Asia/Calcutta)**. Repository HEAD at review:
 
 ## Purpose and scope
 
+**Agent choices in Product Sales, Orders and Bills (15 December 2026, local).**
+Pickers default to approved agents with active access, including approved
+legacy records with no access status. Blocked, Restricted, Deactivated and
+All Agents are explicit picker choices. Restricted matches explicitly stored
+`RESTRICTED` records; this release adds no Agent access state or mutation.
+Office options include current agents and Agents with saved orders in that
+workspace. Team Leaders use the existing current team roster. Delivery Codes
+also requires eligible active orders under its existing scope.
+
+Orders, Bills and Delivery Code option endpoints accept `agentStatus` for
+the Agent lookup. Named warehouses use scoped `orders/options` and
+`bills/options` routes. Product Sales and Team filter options add an
+`agentStatus` label. The picker status is never used to filter transaction
+queries, balances, reports, or exports. Existing explicit Agent selections and
+workspace grants still apply. No migration or mobile release is required.
+
+**GST-inclusive invoice presentation (15 December 2026, local).**
+`GST_INCLUSIVE_INVOICE_ENABLED=true` opts new invoices into the presentation.
+Leave it unset pending GST sign-off. Newly issued invoices save the immutable
+`showInclusiveRates` layout flag and copy
+the GST-inclusive rate, UOM and chain size from each saved order line. The
+official PDF shows inclusive line rates and amounts, and carries the existing
+GST disclosure under the payable total. A saved order-level difference is
+shown as an adjustment. Existing records without the flag keep their previous
+layout even when downloaded again. Individual PDFs, ZIP and combined PDFs
+use the same renderer. Bills detail adds the inclusive rate and UOM alongside
+its existing pre-tax `unitPrice` field and keeps existing bill and balance
+values. No checkout, payment, sales or incentive rules change. No data
+backfill or mobile build is required.
+
+**Team Delivery Codes (15 December 2026, local).** The existing Team sidebar
+uses `/api/warehouses/:warehouseId/delivery-codes`. Team Leader lists, filter
+options, individual reveals, bulk reveals and exports require both the order's
+saved team scope and its original Agent's current membership in that team.
+Admin retains access to saved team orders. The date filter uses order placement
+in India time. List rows now include `createdAt` and Excel/PDF exports include
+the placement date. Existing Orders and View Delivery Codes grants are
+required. Exports mask codes by default. Bulk reveal and unmasked export keep
+their separate opt-in grants, confirmation and audit records. No migration or
+mobile build is required.
+
+**Invoice selection and bulk downloads (15 December 2026, local).** Main,
+warehouse and team Bills use the existing filters and Bills permissions.
+Bulk downloads require an eligible linked order and exclude void or cancelled
+invoices. Historical Bills and individual downloads keep their existing rules.
+The optional `excludeDelivered=true` filter applies to listing, selection
+and both bulk formats. The list returns `eligibleTotal` and each row's
+`downloadEligible` flag.
+
+`GET .../bills/selection` returns eligible invoice IDs across all filtered
+pages, up to 3,000 per selection. `POST .../bills/download` accepts an explicit
+`invoiceIds` array and reapplies the requested filters and workspace before
+rendering. The previous GET still downloads all eligible matches. Selected
+exports report excluded IDs as a count only. Bulk exports recheck rendered
+invoices before sending the file. No migration or mobile build is required.
+
+**Office Product Sales reconciliation (15 December 2026, local).**
+`totals.reconciliation` version 2 on the existing office Product Sales
+endpoint selects orders by placement in India time and reconstructs their
+delivery, cancellation, item changes and payment verification at the end
+of that period (up to the current instant). Verified receipts use the
+actual receipt date and verification state at that cutoff. Incentive
+backdating does not alter this snapshot. Earlier dues are gross verified
+receipts from older, linked orders in the same scope. The shared sales
+tables, trends, Agent App figures and incentive rules retain their current
+reporting basis.
+
+The cards use saved order totals after discounts, allocated by line value
+for product filtering, and settlement in integer paise. Recorded credits
+reduce net order value. Cash/online refunds are reported separately from
+adjustments that only reduce amounts owed. Undelivered advances reduce
+the pending-delivery balance. Goods refused at handover are excluded
+from delivered quantities and unpaid, uncredited amounts stay visible
+as returns awaiting financial review. Completed office-review returns
+without a recorded credit do not reduce the financial balance. Legacy
+terminal orders missing event dates use the order update or placement
+date and show an approximation notice. No data migration or mobile build
+is needed for this phase. Release the backend and shared office frontend.
+
+**Team Catalogue (14 December 2026, local).** `GET /api/warehouses/:warehouseId/catalogue`
+shows current pack sizes, rates and stock for one team. The dashboard and
+Rates section link to it. It shares the existing `canManageTeamRates` grant
+and team scope. The optional `agentId` applies only to the team's active
+agents. The read uses shared checkout pricing and team stock, and shows the
+base, team or Agent rate per store type. The selected store's location rate
+can still apply at checkout when there is no applicable team/Agent override.
+The response is searchable and paged and marks globally blocked variants,
+store-type blocks and stock/minimum restrictions.
+
+The page reads again after navigation, on focus and every 30 seconds while
+visible. Rates are stored and entered per order unit, so chain overrides
+are per chain. The catalogue may also show their per-packet equivalent.
+No saved rates or historical transactions are converted. No database
+migration or mobile release is required for this phase. Release the backend
+and shared Admin/Employee frontend together.
+
+**Product pack sizes and availability (14 December 2026, local).** Product
+Creation can save the first size and additional sizes in one transaction.
+Edit Product can add sizes to an existing SKU, edit sibling sizes and
+block or unblock a size. Grouped products share a catalogue group ID and
+classification. Each size retains an independent Product ID, unique SKU,
+unit, price tiers, minimums, Main and warehouse stock, and team/location
+rate overrides. Size photos start shared and can be replaced per SKU.
+Photo cleanup checks for other product references before destroying an
+old asset. Grouped sizes use an availability block in place of deletion.
+
+`POST /products/create` accepts an optional `variants` multipart field.
+`POST /products/:productId/variants` adds sizes to an existing SKU and
+`PATCH /products/:productId/variant-availability` audits each block or
+unblock. Both require the existing product-management grant. Team rates
+can be maintained per SKU while a size is blocked. The block hides that
+SKU from public and Agent catalogues and office preview, and prevents new
+reservations, payment preflight and PLACED edits that keep the size.
+Existing orders can still be confirmed or delivered using their snapshots.
+Sales and invoices use the saved order-line values.
+
+The group fields and unique group-size index are additive. Existing SKUs
+need no data migration. Install and verify the index if automatic index
+creation is disabled. Release the backend before the shared office web
+build. The Agent update uses stable group IDs in size selectors. Earlier
+mobile builds keep their existing name/category grouping while checkout
+enforces variant blocks server-side.
+
+**Team target achievement (14 December 2026, local).** Teams > Targets
+keeps the existing Sales Target, Units ordered, Verified payment count and
+Stores registered types. The existing team targets API returns per-Agent
+achievement, remaining goal, percentage and combined totals. Combined
+achievement credits each Agent up to their goal so one Agent's excess
+does not hide another's shortfall. Closed sales goals use their original
+receipt window and the existing verified-collection, team, month and
+return rules. The optional `page` parameter pages the office list.
+
+The existing team grant and scoped, revision-checked edit/delete endpoints
+still govern writes. Editing an active goal recalculates the display
+against existing activity. For zero-reward team goals the Agent endpoint
+also reports completion against the current goal, retaining saved
+completion history and incentive records. Deletion is confirmed and
+audited and hides the target. No migration or mobile build is required.
+
+**Team filters and member monitoring (14 December 2026, local).** Team
+reports use current roster choices. Sales ownership is the order's Agent,
+delivery workload uses the saved Delivery Partner, and staff and stock are
+current snapshots. Team dashboard, orders, bills, stores, cash verification,
+deliveries, targets and delivery codes accept the relevant agent, partner
+and India-date filters. Sales retains its existing multi-Agent filter.
+Orders use placement dates, bills invoice dates, stores registration dates,
+cash collection dates, deliveries assignment dates and targets window
+overlap. Bulk confirmations and downloads share the list predicates.
+
+Team settings have opt-in grants for Delivery Codes (view, bulk reveal and
+unmasked export) and Agent duty locations. The Team Member Locations route
+returns one retained reading per currently assigned Agent from a shift
+belonging to that same team. It distinguishes fresh on-duty fixes from
+last-known fixes. The Delivery App has no live GPS tracking. Delivery
+Partners appear with their account status and no coordinates. No migration,
+new location collection or mobile build is required.
+
+**Team Leader sign-in and navigation (14 December 2026, local).** Employee
+sign-in now returns the active `teamWorkspaceId` for its landing route. It
+is a navigation hint. Employee profile, assigned teams and the selected
+team scope still control what the account can open. Employee deep links
+on the public site or Admin host move to the Employee Portal before account
+storage is read or written. Refresh uses the existing Employee session and
+the team and section in the URL. Team Leaders use the shared office sidebar
+with their authorized teams and sections, and the mobile drawer. Their
+team list contains only active assignments. The existing one-team-per-leader
+assignment rule and backend permissions still apply. Release requires the
+backend and shared office web build.
+
+**Team allocation and search filters (14 December 2026, local).** Orders and
+collections are attributed to the sales Agent, and an office Employee is the
+Team Leader. Team assignment keeps the original order workspace and audit
+records. In Team Product Sales, `view=MEMBER_HISTORY` reports the current
+Agent roster's dated sales from Main Operations and teams. This report requires
+both team reporting and earlier-order access. It uses original orders and
+their linked payment and return records, so roster moves need no copies or
+backfill. Named warehouses, unlinked payments and unrelated members are
+excluded. The default Team transactions report and its financial calculations
+remain based on the stored order workspace.
+
+Team Leader search and agent filters use the current roster in Product Sales,
+Orders, Earlier orders, Bills, Stores and Cash Verification, including relevant
+filtered exports and bulk previews. Historical team records still display their
+original attribution. Delivery partner assignment and member results already
+query only the selected team. Admin's existing transaction search remains
+available. Release needs the backend and shared office web build.
+
+**Employee management and Team Leader permissions (14 December 2026, local).**
+Admin can set a new employee password at `POST /employee/:employeeId/reset-password`.
+The reset hashes the password, audits the action without credential data and
+invalidates old sessions immediately using the employee's session version.
+`GET /employee/all?status=ALL|ACTIVE|INACTIVE` powers the directory filters.
+Its default stays active-only for older callers. The existing DELETE route
+deactivates, and `POST /employee/:employeeId/reactivate` restores sign-in.
+Both operations keep the employee ID, saved permissions, assignments and
+history, and require a fresh session.
+
+Team settings store explicit Team Leader grants on that team. Existing teams
+without grants use their established defaults, with read-only access to their
+own roster. Main employee permissions remain separate while leading a team.
+The scoped staff endpoint accepts only assigned staff reads for Team Leaders.
+Earlier-order access has a distinct grant covering current members' earlier
+records, including records from previous teams. Protected team writes recheck
+the necessary grant inside their transaction. No backfill or mobile build is
+required. Release the backend and office web build together.
+
 **Product Sales agent filters and team targets (14 December 2026, local).** Office Product Sales
 accepts `agentIds=A,B` in addition to `agentId=A`. The combined report applies
 the selection to orders, collections, quantities, trends and exports within the
@@ -1690,6 +1896,6 @@ then update these notes and affected endpoint/source references.
 
 ### December 2026 client updates (local implementation)
 - Pack sizes are optional product labels. Each size uses its own existing SKU, stock, applicable prices and minimum. The mobile catalogue groups explicitly sized products with the same name and category. Order lines snapshot the chosen size in the name.
-- Product Sales reconciliation uses the selected placement population and live delivery balances. Receipts after the end date and unpaid pending-delivery value have separate fields. Period receipts on orders placed before the range are identified separately. Returns and ledger differences remain visible.
+- Product Sales reconciliation uses the selected placement population and the historical cutoff described above. Period receipts on earlier orders are identified separately.
 - Mobile devices register through authenticated PUT /api/notifications/device. New Agent and DeliveryPartner inbox records schedule a durable Expo push attempt. Session expiry, revocation and account status are checked before sending. Existing inbox records are not backfilled. Public rate changes notify active approved agents; individual coverage rates notify the affected agent.
 - For Android, each EAS project needs its matching Firebase configuration (GOOGLE_SERVICES_JSON file variable or local google-services.json), FCM v1 credentials and a new native build. The API optionally accepts EXPO_ACCESS_TOKEN for Expo enhanced push security. Acceptance by Expo is not confirmation of device delivery.

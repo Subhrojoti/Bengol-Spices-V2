@@ -1,7 +1,9 @@
 import mongoose from "mongoose";
 import Agent from "../models/Agent.js";
 import { productSales } from "../services/sales.service.js";
-import { warehouseFilter } from "../services/warehouseAccess.service.js";
+import { warehousePermission } from "../services/warehouseAccess.service.js";
+import { restrictTeamFilters, teamAgentRoster, validateTeamAgentFilters } from "../services/teamScope.service.js";
+import { agentChoice, agentChoiceFields, agentChoiceFilter, assignedAgentId, workspaceAgentScope } from "../services/agentSelection.service.js";
 import {
   dateKeyOf,
   dayRange,
@@ -55,7 +57,18 @@ const readGroupBy = (value) =>
    ?groupBy=day|week|month sets the steps of the trend.
 ===================================================== */
 export const getProductSales = async (req, res) => {
+  res.setHeader("Cache-Control", "private, no-store");
   try {
+    const scope = req.warehouseScope;
+    const warehouseId = scope?.warehouseId ?? null;
+    const history = req.query.view === "MEMBER_HISTORY";
+    if (req.query.view !== undefined && !["WORKSPACE", "MEMBER_HISTORY"].includes(req.query.view)) {
+      return refuse(res, "Choose a valid sales view.");
+    }
+    if (history && (!scope?.team || !warehousePermission(scope, "canViewTeamOrderHistory"))) {
+      return refuse(res, "You do not have access to team member sales history.", 403);
+    }
+
     const range = readRange(req.query);
     if (range.error) return refuse(res, range.error);
 
@@ -84,7 +97,13 @@ export const getProductSales = async (req, res) => {
       req.query.groupBy === undefined ? "day" : readGroupBy(req.query.groupBy);
     if (!groupBy) return refuse(res, "groupBy must be day, week or month");
 
-    const warehouseId = req.warehouseScope?.warehouseId ?? null;
+    const rosterOnly = history || restrictTeamFilters(scope);
+    const roster = rosterOnly ? await teamAgentRoster(warehouseId, true) : null;
+    try {
+      validateTeamAgentFilters(roster, ...agentIds);
+    } catch (error) {
+      return res.status(400).json({ success: false, message: error.message, code: "TEAM_AGENT_FILTER", agentOptions: roster.map(agentChoice) });
+    }
     const [data, agentOptions] = await Promise.all([productSales({
       from: range.start,
       to: range.end,
@@ -95,8 +114,10 @@ export const getProductSales = async (req, res) => {
       withAgents: !agentId,
       withUnsold: !warehouseId,
       warehouseId,
-    }), Agent.find({ ...warehouseFilter(warehouseId), status: "APPROVED", agentId: { $type: "string", $ne: "" } })
-      .select("agentId name -_id").sort({ name: 1, agentId: 1 }).lean()]);
+      memberHistoryIds: history ? (agentIds.length ? agentIds : roster.map(agent => agent.agentId)) : null,
+    }), roster ?? workspaceAgentScope(scope).then(agentScope => Agent.find({
+      ...agentScope, ...agentChoiceFilter("ALL"), agentId: assignedAgentId,
+    }).select(agentChoiceFields).sort({ name: 1, agentId: 1 }).lean())]);
 
     return res.json({
       success: true,
@@ -104,7 +125,8 @@ export const getProductSales = async (req, res) => {
       to: range.to,
       agentId,
       agentIds,
-      agentOptions,
+      agentOptions: agentOptions.filter(agent => agent.accessStatus !== "DELETED").map(agentChoice),
+      view: history ? "MEMBER_HISTORY" : "WORKSPACE",
       productId,
       groupBy,
       data,
@@ -152,6 +174,7 @@ export const getMyProductSales = async (req, res) => {
       withAgents: false,
       // An agent sees what they have not sold too: that is the point
       withUnsold: true,
+      withReconciliation: false,
     });
 
     return res.json({

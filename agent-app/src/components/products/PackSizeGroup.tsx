@@ -8,7 +8,8 @@ export function groupPacks(products: PublicProduct[], cart?: ReadonlyMap<string,
   const byFamily = new Map<string, PublicProduct[]>();
   for (const item of products) {
     if (cart?.has(item._id)) continue;
-    const key = item.packSize ? JSON.stringify([item.category, item.name.trim().toLowerCase()]) : item._id;
+    const key = item.variantGroupId ? `family:${item.variantGroupId}`
+      : item.packSize ? JSON.stringify([item.category, item.name.trim().toLowerCase()]) : item._id;
     const sizes = byFamily.get(key) || [];
     sizes.push(item);
     byFamily.set(key, sizes);

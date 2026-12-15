@@ -16,7 +16,7 @@ const SIGN_OUT_DELAY_MS = 3000;
  * differs, explains what happened and signs them out so the next login
  * carries the new access.
  */
-const useAccessSync = ({ enabled, permissions, onSignOut }) => {
+const useAccessSync = ({ enabled, permissions, teamAccess, onSignOut }) => {
   const baseline = permissionSignature(permissions);
   const signOut = useRef(onSignOut);
   useEffect(() => { signOut.current = onSignOut; }, [onSignOut]);
@@ -42,7 +42,7 @@ const useAccessSync = ({ enabled, permissions, onSignOut }) => {
 
       if (!isCurrent()) return;
 
-      const verdict = evaluateAccess({ result, baseline });
+      const verdict = evaluateAccess({ result, baseline, teamAccess });
 
       if (verdict.action !== "signout") return;
 
@@ -74,7 +74,7 @@ const useAccessSync = ({ enabled, permissions, onSignOut }) => {
       clearTimeout(timer);
       window.removeEventListener("focus", onFocus);
     };
-  }, [enabled, baseline]);
+  }, [enabled, baseline, teamAccess]);
 };
 
 export default useAccessSync;

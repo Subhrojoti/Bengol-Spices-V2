@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { fixtureResponse, installFixtures } from "./admin-fixtures.mjs";
+import { employees, fixtureResponse, installFixtures } from "./admin-fixtures.mjs";
 
 const today = "2026-10-26";
 const dashboard = "/admin/dashboard-summary";
@@ -18,6 +18,39 @@ const monthly = {
     { ...activity.buckets[1], from: "2026-10-01" },
   ],
 };
+
+test("Team dashboard date and member filters update its cards and chart together", async ({ context, page }) => {
+  const team = { warehouseId: "TM-0000000000000049", name: "Chart team", status: "ACTIVE" };
+  const prefix = `/api/warehouses/${team.warehouseId}`;
+  const network = await installFixtures(context, { role: "EMPLOYEE", overrides: {
+    "/employee/profile": route => route.fulfill({ json: { teamWorkspaceId: team.warehouseId, employee: { ...employees[0], permissions: {} } } }),
+    "/api/warehouses/teams": route => route.fulfill({ json: { admin: false, warehouses: [team] } }),
+    [prefix]: route => route.fulfill({ json: { team: true, warehouse: team, admin: false, permissions: { canViewDashboardSummary: true } } }),
+    [prefix + "/team-filter-options"]: route => route.fulfill({ json: { agents: [{ agentId: "CHART-A", name: "Chart agent" }], partners: [] } }),
+    [prefix + "/dashboard"]: (route, { query }) => {
+      const params = new URLSearchParams(query);
+      const filtered = params.get("agentId") === "CHART-A";
+      const value = filtered ? 55 : 125;
+      const stats = filtered ? { ...activity, range: "custom", from: "2026-10-20", through: "2026-10-20",
+        buckets: [{ from: "2026-10-20", through: "2026-10-20", orderValue: 55, recordedPayments: 20, orders: 1 }] } : activity;
+      return route.fulfill({ json: { staff: { agents: filtered ? 1 : 3, deliveryPartners: 1, employees: 0 },
+        stores: 1, orders: [], sales: { orderValue: value, collected: 0, outstanding: value, awaitingVerification: 0 }, returns: 0, lowStock: 0, activity: stats } });
+    },
+  } });
+  await page.goto(`/employee/teams/${team.warehouseId}/dashboard`);
+  await expect(page.getByText("₹125.00", { exact: true }).first()).toBeVisible();
+  await page.getByLabel("Sales Agent").selectOption("CHART-A");
+  await page.getByLabel("Start date").fill("2026-10-20");
+  await page.getByLabel("End date").fill("2026-10-20");
+  await page.getByRole("button", { name: "Apply filters" }).click();
+  const chart = page.getByRole("region", { name: "Order Value & Recorded Payments" });
+  await expect(page.getByText("₹55.00", { exact: true }).first()).toBeVisible();
+  await expect(chart.getByLabel("Chart date range")).toHaveCount(0);
+  await chart.getByText("View exact values", { exact: true }).click();
+  await expect(chart.getByRole("table").getByText("₹55.00", { exact: true })).toBeVisible();
+  expect(network.requests.some(request => request.path === prefix + "/dashboard" &&
+    request.query.includes("agentId=CHART-A") && request.query.includes("from=2026-10-20&to=2026-10-20"))).toBe(true);
+});
 
 test("office dashboard shows exact grouped bar data, MTD, date controls and an independently retryable chart", async ({ context, page }, testInfo) => {
   let customReads = 0;

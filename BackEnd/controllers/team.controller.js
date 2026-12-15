@@ -9,34 +9,48 @@ import TeamRate from "../models/TeamRate.js";
 import Warehouse from "../models/Warehouse.js";
 import Order from "../models/Order.js";
 import { actorOf, refuse, runAdminOperation } from "../services/adminManagement.service.js";
-import { guardTeam, partnerWorkScope } from "../services/teamScope.service.js";
+import { defaultTeamGrants, guardTeam, partnerWorkScope, restrictTeamFilters, teamAgentRoster } from "../services/teamScope.service.js";
 import { listWorkspaceOrders } from "../services/orderWorkspace.service.js";
+import { agentChoice } from "../services/agentSelection.service.js";
 import { leaderboardRange, rankLeaderboard } from "../services/leaderboard.service.js";
 import { TIER_FIELDS } from "../utils/pricing.js";
 import { PERIODS, TEAM_TARGET_TYPES, windowEnd } from "../utils/targets.js";
 import { settleTarget } from "../services/target.service.js";
-import { teamSalesProgress } from "../services/teamTargets.service.js";
+import { assignedTargetAgents, summarizeTeamTarget, targetAchievement, teamSalesProgress } from "../services/teamTargets.service.js";
 import { warehouseHandler } from "./warehouse.controller.js";
 import { notifyAgentRates } from "../services/rateNotification.service.js";
+import { teamAgentId, teamDateWindow, teamPartnerRoster } from "../services/teamFilters.service.js";
+import AgentTargetProgress from "../models/AgentTargetProgress.js";
+import { readTeamCatalogue } from "../services/teamCatalogue.service.js";
+
+export const listTeamCatalogue = warehouseHandler(({ warehouseScope, query }) => readTeamCatalogue(warehouseScope.warehouseId, query));
 
 export const listTeams = warehouseHandler(async ({ user }) => {
   const admin = user.role === "ADMIN";
-  const warehouses = await Warehouse.find({ teamLeader: admin ? { $exists: true } : user.id })
+  const warehouses = await Warehouse.find(admin ? { teamLeader: { $exists: true } } : { teamLeader: user.id, status: "ACTIVE" })
     .select("warehouseId name status teamLeader teamCashVerification revision").sort("name").lean();
   const employees = admin ? await Employee.find({ status: "ACTIVE" }).select("name employeeId").sort("name").lean() : undefined;
   return { success: true, admin, warehouses, employees };
 });
 
 export const saveTeam = warehouseHandler(req => {
-  const { name, leaderId, verifyCash, expectedRevision = 0, requestId } = req.body || {};
+  const { name, leaderId, verifyCash, teamGrants, expectedRevision = 0, requestId } = req.body || {};
   const existingId = req.warehouseScope?.warehouseId;
   if (typeof name !== "string" || !name.trim() || name.trim().length > 120 ||
     typeof leaderId !== "string" || !mongoose.isValidObjectId(leaderId) || typeof verifyCash !== "boolean" ||
     !Number.isSafeInteger(expectedRevision) || expectedRevision < 0) refuse("Enter a valid team name and active employee.");
   const patch = { name: name.trim(), teamLeader: leaderId, teamCashVerification: verifyCash };
+  if (teamGrants !== undefined) {
+    if (!teamGrants || typeof teamGrants !== "object" || Array.isArray(teamGrants) ||
+      Object.entries(teamGrants).some(([key, value]) => !Object.hasOwn(defaultTeamGrants, key) || typeof value !== "boolean")) {
+      refuse("Choose supported Team Leader permissions.");
+    }
+    patch.teamGrants = Object.fromEntries(Object.keys(defaultTeamGrants).map(key => [key, teamGrants[key] === true]));
+  }
   return runAdminOperation({ requestId, input: { existingId, expectedRevision, patch }, action: "SAVE_TEAM", actor: actorOf(req.user),
     work: async session => {
-      if (!await Employee.exists({ _id: leaderId, status: "ACTIVE" }).session(session)) refuse("Choose an active employee.", 409);
+      const leader = await Employee.updateOne({ _id: leaderId, status: "ACTIVE", role: "EMPLOYEE" }, { $currentDate: { updatedAt: true } }, { session, timestamps: false });
+      if (!leader.matchedCount) refuse("Choose an active employee.", 409);
       if (await Warehouse.exists({ teamLeader: leaderId, warehouseId: { $ne: existingId ?? "" } }).session(session)) refuse("This employee already leads another team.", 409);
       if (!existingId) {
         const warehouseId = "TM-" + crypto.randomBytes(8).toString("hex").toUpperCase();
@@ -55,11 +69,17 @@ export const teamDeliveryPartners = warehouseHandler(async ({ warehouseScope: { 
   success: true, partners: await DeliveryPartner.find({ warehouseId, status: "ACTIVE" }).select("name").sort("name").lean(),
 }));
 
-export const teamOrderHistory = warehouseHandler(async ({ warehouseScope: { warehouseId }, query }) => {
+export const teamFilterOptions = warehouseHandler(async ({ warehouseScope: { warehouseId } }) => {
+  const [agents, partners] = await Promise.all([teamAgentRoster(warehouseId, true), teamPartnerRoster(warehouseId)]);
+  return { success: true, agents: agents.map(agentChoice), partners: partners.map(({ _id, name }) => ({ id: String(_id), name })) };
+});
+
+export const teamOrderHistory = warehouseHandler(async ({ warehouseScope, query }) => {
+  const { warehouseId } = warehouseScope;
   const [agents, partners] = await Promise.all([
     Agent.distinct("agentId", { warehouseId }), DeliveryPartner.distinct("_id", { warehouseId }),
   ]);
-  return listWorkspaceOrders(query, { warehouseId, historyScope: {
+  return listWorkspaceOrders(query, { warehouseId, rosterOnly: restrictTeamFilters(warehouseScope), historyScope: {
     $and: [partnerWorkScope(warehouseId), { warehouseId: { $ne: warehouseId } }],
     $or: [{ agentId: { $in: agents } }, { "delivery.partnerId": { $in: partners } }],
   } });
@@ -101,11 +121,11 @@ const tiers = Object.values(TIER_FIELDS);
 export const listTeamRates = warehouseHandler(async ({ warehouseScope: { warehouseId }, query }) => {
   const search = typeof query.q === "string" ? query.q.trim().slice(0, 100) : "";
   const expression = new RegExp(search.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i");
-  const filter = { status: "ACTIVE", ...(search && { $or: [{ name: expression }, { sku: expression }] }) };
+  const filter = { status: "ACTIVE", ...(search && { $or: [{ name: expression }, { sku: expression }, { packSize: expression }] }) };
   const page = Number(query.page ?? 1);
   if (!Number.isSafeInteger(page) || page < 1 || page > 10000) refuse("Choose a valid page.");
   const [agents, products, total] = await Promise.all([workspace(warehouseId),
-    Product.find(filter).select("name sku packSize uom packetsPerChain pricingUnit blockedStoreTypes").sort({ name: 1, _id: 1 }).skip((page - 1) * 25).limit(25).lean(),
+    Product.find(filter).select("name sku packSize uom packetsPerChain pricingUnit blockedStoreTypes variantBlocked").sort({ name: 1, _id: 1 }).skip((page - 1) * 25).limit(25).lean(),
     Product.countDocuments(filter)]);
   const rates = await TeamRate.find({ warehouseId, product: { $in: products.map(row => row._id) }, agentId: { $in: ["", ...agents.map(agent => agent.agentId)] } }).lean();
   return { success: true, agents, products, rates, page, total };
@@ -121,7 +141,7 @@ export const saveTeamRate = warehouseHandler(req => {
       Math.abs(value * 100 - Math.round(value * 100)) > 0.000001)) refuse("Enter valid channel rates with up to two decimal places.");
   const filter = { warehouseId, agentId, product: productId };
   return runAdminOperation({ requestId, input: { filter, prices }, action: "SAVE_TEAM_RATE", actor: actorOf(req.user), work: async session => {
-    await guardTeam(warehouseId, req.user, session);
+    await guardTeam(warehouseId, req.user, session, ["canManageTeamRates"]);
     if (agentId && !await Agent.exists({ warehouseId, agentId, status: "APPROVED" }).session(session)) refuse("Agent not found in this team.", 404);
     const product = await Product.findOneAndUpdate({ _id: productId, status: "ACTIVE" },
       { $inc: { warehouseStockActivityVersion: 1 } }, { session, timestamps: false }).select("blockedStoreTypes").lean();
@@ -136,18 +156,37 @@ export const saveTeamRate = warehouseHandler(req => {
   } });
 });
 
-export const listTeamTargets = warehouseHandler(async ({ warehouseScope: { warehouseId } }) => {
+export const listTeamTargets = warehouseHandler(async ({ warehouseScope: { warehouseId }, query }) => {
   const now = new Date();
-  const [agents, targets] = await Promise.all([
-    workspace(warehouseId), Target.find({ teamWorkspaceId: warehouseId, teamDeletedAt: null }).sort({ createdAt: -1 }).limit(100).lean(),
+  const agentId = await teamAgentId(warehouseId, query.agentId);
+  const range = teamDateWindow(query);
+  const filter = { teamWorkspaceId: warehouseId, teamDeletedAt: null, ...(agentId && { assignedAgentIds: agentId }),
+    ...(range?.$gte && { endDate: { $gt: range.$gte } }), ...(range?.$lt && { startDate: { $lt: range.$lt } }) };
+  const requested = query.page === undefined ? 1 : Number(query.page);
+  if (query.page !== undefined && (typeof query.page !== "string" || !/^\d+$/.test(query.page) ||
+    !Number.isSafeInteger(requested) || requested < 1 || requested > 10_000)) refuse("Choose a valid target page.");
+  const pageSize = query.page === undefined ? 100 : 20;
+  const [agents, total] = await Promise.all([workspace(warehouseId), Target.countDocuments(filter)]);
+  const pages = Math.max(1, Math.ceil(total / pageSize));
+  const page = Math.min(requested, pages);
+  const targets = await Target.find(filter).sort({ createdAt: -1, _id: -1 }).skip((page - 1) * pageSize).limit(pageSize).lean();
+  const [sales, saved] = await Promise.all([
+    teamSalesProgress(targets, { warehouseId, now, agentId, includeEnded: true }),
+    AgentTargetProgress.find({ targetId: { $in: targets.filter(target => target.type !== "SALES").map(target => target._id) },
+      ...(agentId && { agentId }) }).select("targetId agentId achievedValue").lean(),
   ]);
-  const progress = await teamSalesProgress(targets, { warehouseId, now });
-  const completedByTarget = new Map();
-  for (const row of progress) if (row.isCompleted) completedByTarget.set(row.targetId, (completedByTarget.get(row.targetId) ?? 0) + 1);
-  return { success: true, agents, targets: targets.map(target => ({ ...target,
-    editable: target.isActive && !target.endedEarlyAt && target.endDate > now,
-    completedAgents: completedByTarget.get(String(target._id)) ?? 0,
-  })) };
+  const figures = new Map([...saved, ...sales].map(row => [`${row.targetId}:${row.agentId}`, row.achievedValue]));
+  const names = new Map(agents.map(agent => [agent.agentId, agent.name]));
+  return { success: true, agents, total, page, pages, targets: targets.map(target => {
+    const agentProgress = assignedTargetAgents(target, agentId).map(id => ({
+      agentId: id, name: names.get(id) || id,
+      ...targetAchievement(figures.get(`${target._id}:${id}`) ?? 0, target.targetValue),
+    }));
+    const progress = summarizeTeamTarget(target, agentProgress);
+    return { ...target, editable: target.isActive && !target.endedEarlyAt && target.endDate > now,
+      completedAgents: progress.completedAgents, agentProgress, progress,
+      ...(agentId && { selectedAgentProgress: agentProgress[0]?.achievedValue ?? 0 }) };
+  }) };
 });
 
 const validTargetName = name => typeof name === "string" && name.trim() && name.trim().length <= 120;
@@ -161,7 +200,7 @@ export const createTeamTarget = warehouseHandler(req => {
     !validTargetGoal(type, targetValue) || typeof agentId !== "string" || agentId.length > 80) refuse("Enter a valid team target.");
   return runAdminOperation({ requestId, input: { warehouseId, name, type, targetValue, period, agentId },
     action: "CREATE_TEAM_TARGET", actor: actorOf(req.user), work: async session => {
-      await guardTeam(warehouseId, req.user, session);
+      await guardTeam(warehouseId, req.user, session, ["canManageTeamTargets"]);
       const assignedAgentIds = await Agent.distinct("agentId", { warehouseId, status: "APPROVED", ...(agentId && { agentId }) }).session(session);
       if (!assignedAgentIds.length) refuse("Choose an assigned agent or add agents to the team first.");
       const startDate = new Date();
@@ -181,7 +220,7 @@ const changeTeamTarget = (remove) => warehouseHandler(req => {
 
   return runAdminOperation({ requestId, input: { warehouseId, targetId, expectedRevision, ...(!remove && { name: name.trim(), targetValue }) },
     action: remove ? "DELETE_TEAM_TARGET" : "UPDATE_TEAM_TARGET", actor: actorOf(req.user), work: async session => {
-      await guardTeam(warehouseId, req.user, session);
+      await guardTeam(warehouseId, req.user, session, ["canManageTeamTargets"]);
       const filter = { _id: targetId, teamWorkspaceId: warehouseId, teamDeletedAt: null };
       const target = await Target.findOne(filter).session(session).lean();
       if (!target) refuse("Team target not found.", 404);

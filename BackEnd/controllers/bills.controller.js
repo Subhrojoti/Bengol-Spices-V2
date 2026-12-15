@@ -9,19 +9,23 @@ import { setImmediate } from "node:timers/promises";
 import ZipStream from "zip-stream";
 import { PDFDocument } from "pdf-lib";
 import Invoice from "../models/Invoice.js";
-import { billsPipeline, listBills, billDetail } from "../services/bills.service.js";
+import { billsPipeline, listBills, billDetail, bulkBillEligibility, listSelectableBillIds, selectedBillIds } from "../services/bills.service.js";
 import { workspaceOptions } from "../services/orderWorkspace.service.js";
 import { generateInvoicePDFBuffer } from "../utils/generateInvoicePdf.js";
 import { invoiceFileName } from "../utils/invoiceNumber.js";
+import { restrictTeamFilters, teamAgentRoster } from "../services/teamScope.service.js";
 
 const respond = work => async (req, res) => {
   res.setHeader("Cache-Control", "no-store");
   try { res.json(await work(req)); }
   catch (error) { res.status(error.status || 500).json({ success: false, message: error.status ? error.message : "Could not load bills" }); }
 };
-export const getBills = respond(req => listBills(req.query, req.warehouseScope?.warehouseId));
+const filterRoster = req => restrictTeamFilters(req.warehouseScope) && (req.query.agentId || req.query.q)
+  ? teamAgentRoster(req.warehouseScope.warehouseId) : null;
+export const getBills = respond(async req => listBills(req.query, req.warehouseScope?.warehouseId, await filterRoster(req)));
 export const getBill = respond(req => billDetail(req.params.invoiceId, req.warehouseScope?.warehouseId));
-export const getBillOptions = respond(req => workspaceOptions(req.query));
+export const getBillOptions = respond(req => workspaceOptions(req.query, req.warehouseScope));
+export const getSelectableBills = respond(async req => listSelectableBillIds(req.query, req.warehouseScope?.warehouseId, await filterRoster(req)));
 
 const downloads = new Set();
 const mergeLimit = 32 * 1024 * 1024;
@@ -49,14 +53,16 @@ export const downloadBills = async (req, res) => {
   res.on("close", disconnected);
   let folder, cursor, zip, writing;
   try {
+    const selected = req.method === "POST" ? selectedBillIds(req.body?.invoiceIds) : null;
     const warehouseId = req.warehouseScope?.warehouseId;
-    const stages = billsPipeline(req.query, warehouseId);
-    // An orphan invoice has no order from which to verify warehouse scope.
-    cursor = Invoice.aggregate([...stages, { $match: { "order._id": { $exists: true }, "order.status": { $ne: "CANCELLED" } } }, { $sort: { invoiceDate: -1, _id: -1 } }])
+    const stages = billsPipeline(req.query, warehouseId, await filterRoster(req));
+    cursor = Invoice.aggregate([
+      ...(selected ? [{ $match: { _id: { $in: selected } } }] : []), ...stages, bulkBillEligibility, { $sort: { invoiceDate: -1, _id: -1 } },
+    ])
       .allowDiskUse(true).option({ timeoutMS: preparationTime }).cursor({ batchSize: 10 });
     let row = await cursor.next();
     checkPreparation();
-    if (!row) return res.status(404).json({ message: "No issued invoices match these filters in this workspace." });
+    if (!row) return res.status(404).json({ message: selected ? "None of the selected invoices are eligible under these filters." : "No issued invoices match these filters in this workspace." });
 
     let combined, file;
     const addEntry = (bytes, name) => Promise.race([
@@ -76,6 +82,7 @@ export const downloadBills = async (req, res) => {
     }
 
     let included = 0, mergeBytes = 0;
+    const includedIds = [];
     const skipped = [];
     do {
       checkPreparation();
@@ -108,6 +115,7 @@ export const downloadBills = async (req, res) => {
           const name = invoiceFileName(row.invoiceNumber).replace(/[^a-zA-Z0-9._-]/g, "_");
           await addEntry(pdf, `${name}-${row._id}.pdf`);
         }
+        includedIds.push(row._id);
         included++;
       }
       await setImmediate();
@@ -115,6 +123,7 @@ export const downloadBills = async (req, res) => {
     } while (row);
     checkPreparation();
     if (!included) return res.status(422).json({ message: `No invoices could be downloaded. ${skipped.length} skipped. ${skipped.slice(0, 3).join(" ")}`, skipped: skipped.length });
+    const excluded = selected ? selected.length - included - skipped.length : 0;
 
     if (skipped.length) {
       const report = Buffer.from([`Included: ${included}. Skipped: ${skipped.length}.`, "", ...skipped].join("\r\n"));
@@ -131,6 +140,12 @@ export const downloadBills = async (req, res) => {
       length = (await stat(file)).size;
     }
     checkPreparation();
+    // A long export may overlap a cancellation or delivery. Recheck before
+    // sending any bytes so an already-rendered invoice cannot slip through.
+    const [latest] = await Invoice.aggregate([{ $match: { _id: { $in: includedIds } } }, ...stages, bulkBillEligibility,
+      { $count: "total" }]).option({ timeoutMS: Math.max(1, deadline - Date.now()) });
+    if (latest?.total !== included) return res.status(409).json({ message: "Some invoices changed while the download was prepared. Refresh and try again." });
+    checkPreparation();
     const suffix = combined ? "combined.pdf" : "individual.zip";
     const exportDate = new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10);
     res.attachment(`bengol-invoices-${exportDate}-${randomUUID().slice(0, 8)}-${suffix}`);
@@ -138,7 +153,8 @@ export const downloadBills = async (req, res) => {
       "X-Content-Type-Options": "nosniff",
       "X-Invoices-Included": String(included),
       "X-Invoices-Skipped": String(skipped.length),
-      "Access-Control-Expose-Headers": "Content-Disposition, X-Invoices-Included, X-Invoices-Skipped",
+      "X-Invoices-Excluded": String(excluded),
+      "Access-Control-Expose-Headers": "Content-Disposition, X-Invoices-Included, X-Invoices-Skipped, X-Invoices-Excluded",
       "Content-Length": String(length),
     });
     const output = combined ? Readable.from([bytes]) : fs.createReadStream(file);

@@ -1,5 +1,8 @@
 export const PRODUCT_STORE_TYPES = ["RETAILER", "WHOLESALER", "DISTRIBUTOR", "HORECA"];
 export const blockedForStore = (product, storeType) => product.blockedStoreTypes?.includes(storeType) === true;
+export const orderableProducts = { status: "ACTIVE", variantBlocked: { $ne: true } };
+export const isOrderableProduct = product => product?.status === "ACTIVE" && product.variantBlocked !== true;
+export const productPackName = product => [product.name, product.packSize].filter(Boolean).join(" · ");
 
 // Omission preserves existing restrictions; [] explicitly unblocks all types.
 export function productRestrictions(req) {

@@ -65,8 +65,14 @@ function WarehouseList() {
   </section>;
 }
 
-export function WarehouseDashboard({ id }) {
-  const request = useWarehouseData(id, "dashboard");
+const teamDashboardGroups = [
+  ["Sales and collections", ["Sales value", "Verified collections", "Outstanding dues", "Pending verification"]],
+  ["Orders and deliveries", ["Total orders", "Pending deliveries", "Placed", "Confirmed", "Assigned", "Shipped", "Out for delivery", "Delivered", "Cancelled", "Returns"]],
+  ["Team and stock", ["Agents", "Delivery partners", "Stores", "Low-stock products"]],
+];
+
+export function WarehouseDashboard({ id, teamLeader = false, filters }) {
+  const request = useWarehouseData(id, "dashboard", filters);
   if (!request.data) return <WarehouseReadState request={request} />;
   const { staff, stores, orders, sales, returns, lowStock } = request.data;
   const money = new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", maximumFractionDigits: 2 });
@@ -78,11 +84,24 @@ export function WarehouseDashboard({ id }) {
     "Pending deliveries": orders.filter(row => !["DELIVERED", "CANCELLED"].includes(row._id)).reduce((sum, row) => sum + row.count, 0),
     "Sales value": money.format(sales.orderValue), "Verified collections": money.format(sales.collected),
     "Outstanding dues": money.format(sales.outstanding), "Pending verification": money.format(sales.awaitingVerification), Returns: returns, "Low-stock products": lowStock };
+  const activity = <OrderActivityPanel key={id} warehouseId={id} initial={request.data.activity}
+    agentId={filters?.agentId} lockedRange={Boolean(filters?.from || filters?.to)} />;
+  const renderTeamGroup = ([title, labels]) => <section key={title} className="space-y-2">
+    <h2 className="text-sm font-semibold text-slate-900">{title}</h2>
+    <dl className="grid grid-cols-2 gap-3 xl:grid-cols-4">{labels.map(label => <div key={label} className={`${card} min-w-0`}>
+      <dt className="text-sm text-slate-600">{label}</dt>
+      <dd className="mt-1 break-words text-lg font-semibold tabular-nums text-slate-900 sm:text-xl">{metrics[label]}</dd>
+    </div>)}</dl>
+  </section>;
+  if (teamLeader) {
+    const [salesGroup, ...operations] = teamDashboardGroups;
+    return <div className="space-y-6">{renderTeamGroup(salesGroup)}{activity}{operations.map(renderTeamGroup)}</div>;
+  }
   return <div className="space-y-4">
     <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">{Object.entries(metrics).map(([label, value]) => <div key={label} className={card}>
     <p className="text-sm text-slate-600">{label}</p><p className="text-xl font-semibold text-slate-900">{value}</p>
     </div>)}</div>
-    <OrderActivityPanel key={id} warehouseId={id} initial={request.data.activity} />
+    {activity}
   </div>;
 }
 

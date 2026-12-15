@@ -11,9 +11,11 @@ import bcrypt from "bcryptjs";
 import { MongoMemoryReplSet } from "mongodb-memory-server";
 import Agent from "../models/Agent.js";
 import Employee from "../models/Employee.js";
+import Warehouse from "../models/Warehouse.js";
 import DeliveryPartner from "../models/DeliveryPartner.js";
 import Product from "../models/Product.js";
 import authRoutes from "../routes/auth.routes.js";
+import employeeRoutes from "../routes/employee.routes.js";
 import agentRoutes from "../routes/agent.routes.js";
 import deliveryRoutes from "../routes/deliveryPartner.routes.js";
 import eventRoutes from "../routes/events.routes.js";
@@ -33,8 +35,8 @@ process.env.JWT_SECRET = crypto.randomBytes(48).toString("hex");
 delete process.env.RESEND_API_KEY;
 let replica, server, origin;
 const sign = (record, role, extra = {}) => jwt.sign({ id: String(record._id), role, agentId: record.agentId, employeeId: record.employeeId, ...extra }, process.env.JWT_SECRET, { expiresIn: "1h" });
-const call = async (path, token, body) => {
-  const response = await fetch(origin + path, { method: body === undefined ? "GET" : "POST", headers: { "Content-Type": "application/json", ...(token && { Authorization: `Bearer ${token}` }) }, ...(body !== undefined && { body: JSON.stringify(body) }) });
+const call = async (path, token, body, method = body === undefined ? "GET" : "POST") => {
+  const response = await fetch(origin + path, { method, headers: { "Content-Type": "application/json", ...(token && { Authorization: `Bearer ${token}` }) }, ...(body !== undefined && { body: JSON.stringify(body) }) });
   return { status: response.status, data: await response.json() };
 };
 const person = (extra = {}) => Agent.create({ agentId: "TEST-A", name: "Test", email: "test@example.invalid", phone: "9000000000", documents: { aadhaar: "a", pan: "p", photo: "f" }, status: "APPROVED", ...extra });
@@ -56,7 +58,7 @@ before(async () => {
   const app = express();
   app.use(express.json());
   app.post("/slow-login", limitLoginAttempts("agentId"), (req, res) => setTimeout(() => res.status(401).json({ message: "Invalid credentials" }), 100));
-  app.use("/auth", authRoutes); app.use("/agent", agentRoutes);
+  app.use("/auth", authRoutes); app.use("/agent", agentRoutes); app.use("/employee", employeeRoutes);
   app.use("/delivery-partner", deliveryRoutes); app.use("/api/events", eventRoutes);
   app.get("/secure", protect, (req, res) => res.json({ role: req.user.role }));
   app.post("/agent/upload-probe", upload.single("image"), (req, res) => res.json({ path: req.file.path, filename: req.file.filename, size: req.file.size }));
@@ -68,6 +70,75 @@ before(async () => {
 }, { timeout: 180000 });
 beforeEach(async () => { closeEventStreams(); for (const model of Object.values(mongoose.models)) await model.deleteMany({}); });
 after(async () => { closeEventStreams(); if (server) await new Promise((resolve) => server.close(resolve)); await mongoose.disconnect(); await replica?.stop(); });
+
+test("employee sign-in returns only the signed-in leader's active team as a landing hint", async () => {
+  const password = "TestEmployee1!";
+  const passwordHash = await bcrypt.hash(password, 4);
+  const leader = await Employee.create({ employeeId: "EMP-LEAD", name: "Team leader", email: "lead@test.invalid", password: passwordHash });
+  const employee = await Employee.create({ employeeId: "EMP-STAFF", name: "Office staff", email: "staff@test.invalid", password: passwordHash });
+  const warehouseId = "TM-00000000000000F1";
+  await Warehouse.create({ warehouseId, name: "Ledger team", teamLeader: leader._id });
+  const login = employeeId => call("/auth/employee/login", null, { employeeId, password, teamWorkspaceId: warehouseId });
+  const authenticated = await login(leader.employeeId);
+  assert.equal(authenticated.status, 200);
+  assert.equal(authenticated.data.teamWorkspaceId, warehouseId);
+  assert.equal((await call("/employee/profile", authenticated.data.token)).data.teamWorkspaceId, warehouseId);
+  assert.equal((await login(employee.employeeId)).data.teamWorkspaceId, null);
+  await Warehouse.updateOne({ warehouseId }, { $set: { status: "INACTIVE" } });
+  assert.equal((await login(leader.employeeId)).data.teamWorkspaceId, null);
+});
+
+test("only Admin resets an employee password, immediately revoking prior sessions", async () => {
+  const oldPassword = "PreviousPass1!", newPassword = "Replacement2!";
+  const employeeId = "EMP-RESET-TEST";
+  await Employee.create({ employeeId, name: "Reset test", email: "reset@test.invalid", password: await bcrypt.hash(oldPassword, 4) });
+  const login = password => call("/auth/employee/login", null, { employeeId, password });
+  const before = await login(oldPassword);
+  assert.equal(before.status, 200);
+  const admin = jwt.sign({ role: "ADMIN" }, process.env.JWT_SECRET);
+  const path = `/employee/${employeeId}/reset-password`;
+  const payload = { newPassword, confirmPassword: newPassword };
+  assert.equal((await call(path, null, payload)).status, 401);
+  assert.equal((await call(path, before.data.token, payload)).status, 403);
+  assert.equal((await call(path, admin, { ...payload, confirmPassword: "Different1!" })).status, 400);
+  const oversized = "Aa1!" + "é".repeat(35);
+  assert.equal((await call(path, admin, { newPassword: oversized, confirmPassword: oversized })).status, 400);
+  assert.equal((await call(path, admin, payload)).status, 200);
+  assert.equal((await call("/secure", before.data.token)).status, 401);
+  assert.equal((await login(oldPassword)).status, 401);
+  const after = await login(newPassword);
+  assert.equal(after.status, 200);
+  assert.equal((await call("/secure", after.data.token)).status, 200);
+  const audit = await mongoose.model("AdminAudit").findOne({ action: "RESET_EMPLOYEE_PASSWORD" }).lean();
+  assert.deepEqual(audit.details, { employeeId });
+  const hash = (await Employee.findOne({ employeeId })).password;
+  assert.notEqual(hash, newPassword);
+  assert(!JSON.stringify(audit).includes(hash));
+});
+
+test("employee lifecycle filters and reactivation preserve account ownership and require a fresh login", async () => {
+  const password = "ExistingPass1!";
+  const employeeId = "EMP-LIFECYCLE-TEST";
+  const employee = await Employee.create({ employeeId, name: "Lifecycle test", email: "lifecycle@test.invalid",
+    password: await bcrypt.hash(password, 4), permissions: { canViewBills: true } });
+  const login = () => call("/auth/employee/login", null, { employeeId, password });
+  const prior = await login();
+  const admin = jwt.sign({ role: "ADMIN" }, process.env.JWT_SECRET);
+  const reactivate = `/employee/${employeeId}/reactivate`;
+  assert.equal((await call(reactivate, prior.data.token, {})).status, 403);
+  assert.equal((await call(`/employee/delete/${employeeId}`, admin, undefined, "DELETE")).status, 200);
+  assert.equal((await call("/employee/all", admin)).data.count, 0);
+  assert.equal((await call("/employee/all?status=INACTIVE", admin)).data.employees[0].employeeId, employeeId);
+  assert.equal((await call("/employee/all?status=ALL", admin)).data.count, 1);
+  assert.equal((await login()).status, 403);
+  assert.equal((await call(reactivate, admin, {})).status, 200);
+  assert.equal((await call("/secure", prior.data.token)).status, 401);
+  assert.equal((await login()).status, 200);
+  const restored = (await call("/employee/all?status=ACTIVE", admin)).data.employees[0];
+  assert.equal(restored._id, String(employee._id));
+  assert.equal(restored.permissions.canViewBills, true);
+  assert(!Object.hasOwn(restored, "password"));
+});
 
 test("one reset/setup link can be consumed only once under concurrent submissions", async () => {
   for (const path of ["/auth/agent/reset-password", "/agent/auth/set-password", "/auth/delivery-partner/reset-password"]) {

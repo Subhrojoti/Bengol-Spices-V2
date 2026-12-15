@@ -9,9 +9,9 @@ const roles = { AGENT: "Agents", DELIVERY_PARTNER: "Delivery partners", EMPLOYEE
 const labels = Object.fromEntries(PERMISSION_GROUPS.flatMap(group => group.items.map(item => [item.key, item.label])));
 Object.assign(labels, { canViewWarehouseInventory: "View warehouse inventory", canManageWarehouseInventory: "Manage warehouse inventory", canViewWarehouseReports: "View warehouse reports" });
 
-export default function WarehouseStaff({ id, permissionKeys, team = false }) {
+export default function WarehouseStaff({ id, permissionKeys, team = false, readOnly = false }) {
   const [role, setRole] = useState("AGENT");
-  const [view, setView] = useState(team ? "eligible" : "assigned");
+  const [view, setView] = useState(team && !readOnly ? "eligible" : "assigned");
   const [page, setPage] = useState(1);
   const [search, setSearch] = useState("");
   const [selected, setSelected] = useState(null);
@@ -34,9 +34,9 @@ export default function WarehouseStaff({ id, permissionKeys, team = false }) {
       <label className="text-sm text-slate-700">Staff type<select className={field} disabled={Boolean(selected)} value={role} onChange={event => { setRole(event.target.value); setPage(1); }}>
         {Object.entries(roles).filter(([key]) => !team || key !== "EMPLOYEE").map(([key, name]) => <option key={key} value={key}>{name}</option>)}
       </select></label>
-      <label className="text-sm text-slate-700">Staff list<select className={field} disabled={Boolean(selected)} value={view} onChange={event => { setView(event.target.value); setPage(1); }}>
+      {!readOnly && <label className="text-sm text-slate-700">Staff list<select className={field} disabled={Boolean(selected)} value={view} onChange={event => { setView(event.target.value); setPage(1); }}>
         <option value="assigned">Assigned</option><option value="eligible">Eligible to assign</option>
-      </select></label>
+      </select></label>}
       <label className="text-sm text-slate-700">Search staff<input className={field} type="search" disabled={Boolean(selected)} value={search} onChange={event => { setSearch(event.target.value); setPage(1); }} /></label>
     </div>
     {selected && <div className="space-y-3 rounded-xl border border-slate-200 bg-white p-4">
@@ -59,10 +59,10 @@ export default function WarehouseStaff({ id, permissionKeys, team = false }) {
         return <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-3" key={member.id}>
           <div><p className="font-medium text-slate-900">{member.name}{member.code && ` · ${member.code}`}</p>
             <p className="text-sm text-slate-600">{role === "EMPLOYEE" ? (assigned ? "Assigned" : "Unassigned here") : member.warehouseId || "Main Operations"}</p></div>
-          <div className="flex flex-wrap gap-2">
+          {!readOnly && <div className="flex flex-wrap gap-2">
             {(!assigned || role === "EMPLOYEE") && <button className={button} disabled={Boolean(selected)} onClick={() => open(member, true)}>{assigned ? "Edit permissions" : "Review assignment"}</button>}
             {assigned && <button className={button} disabled={Boolean(selected)} onClick={() => open(member, false)}>Review removal</button>}
-          </div>
+          </div>}
         </div>;
       })}
       {request.data.total > 25 && <div className="flex gap-2"><button className={button} onClick={() => setPage(page - 1)} disabled={page <= 1 || Boolean(selected)}>Previous</button>

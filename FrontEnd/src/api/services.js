@@ -22,10 +22,13 @@ export const saveAggregateOrderMinimum = async (body) => (await axiosInstance.pu
 export const getBills = async (params, options = {}) => (await get("/admin/bills", { ...options, params })).data;
 export const getBill = async (id, options) => (await get(`/admin/bills/${encodeURIComponent(id)}`, options)).data;
 export const getBillOptions = async (params, options = {}) => (await get("/admin/bills/options", { ...options, params })).data;
-export const downloadBills = (params, options = {}, warehouseId) => get(
-  warehouseId ? `/api/warehouses/${encodeURIComponent(warehouseId)}/bills/download` : "/admin/bills/download",
-  { ...options, params, responseType: "blob", timeout: 300000 },
-);
+const billsPath = warehouseId => warehouseId ? `/api/warehouses/${encodeURIComponent(warehouseId)}/bills` : "/admin/bills";
+export const getSelectableBills = async (params, options, warehouseId) => (await get(`${billsPath(warehouseId)}/selection`, { ...options, params })).data;
+export const downloadBills = (params, options = {}, warehouseId, invoiceIds) => {
+  const path = `${billsPath(warehouseId)}/download`;
+  const config = { ...options, params, responseType: "blob", timeout: 300000 };
+  return invoiceIds === undefined ? get(path, config) : axiosInstance.post(path, { invoiceIds }, config);
+};
 
 export const getStoreReport = async (params, options = {}) => (await get("/agent/store/reports", { ...options, params })).data;
 export const getStoreReportAgents = async (options) => (await get("/agent/store/reports/agents", options)).data;
@@ -241,6 +244,11 @@ export const getAllProducts = async (options) => {
   return response.data;
 };
 
+export const addProductVariants = async (productId, input) =>
+  (await axiosInstance.post(`/products/${encodeURIComponent(productId)}/variants`, input)).data;
+export const setProductVariantAvailability = async (productId, input) =>
+  (await axiosInstance.patch(`/products/${encodeURIComponent(productId)}/variant-availability`, input)).data;
+
 export const getProductCategories = async (options) => (await get("/products/categories", options)).data.categories;
 export const getCataloguePreview = async (options) => (await get("/products/catalogue-preview", options)).data;
 export const previewPacketToChain = async (id, input) =>
@@ -299,6 +307,16 @@ export const createEmployee = async ({ name, email, password, profilePic }) => {
 
 export const getAllEmployees = async (options) => {
   const response = await get("/employee/all", options);
+  return response.data;
+};
+
+export const resetEmployeePassword = async (employeeId, newPassword, confirmPassword) => {
+  const response = await axiosInstance.post(`/employee/${encodeURIComponent(employeeId)}/reset-password`, { newPassword, confirmPassword });
+  return response.data;
+};
+
+export const reactivateEmployee = async employeeId => {
+  const response = await axiosInstance.post(`/employee/${encodeURIComponent(employeeId)}/reactivate`);
   return response.data;
 };
 
@@ -888,7 +906,7 @@ export const fetchEmployeeAccessState = async () => {
       timeout: 10000,
     });
 
-    return { ok: true, employee: response.data?.employee };
+    return { ok: true, employee: response.data?.employee, teamAccess: response.data?.teamAccess };
   } catch (error) {
     const status = error?.response?.status;
 

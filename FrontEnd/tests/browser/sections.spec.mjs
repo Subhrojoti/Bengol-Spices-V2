@@ -247,6 +247,94 @@ test("failed product read recovers without abandoning the Admin shell", async ({
   await expect(page.getByText("Test Spice 1", { exact: true }).first()).toBeVisible();
 });
 
+test("Product Creation saves multiple pack sizes in one submission, including a custom chain size", async ({ context, page }) => {
+  const network = await installFixtures(context, { overrides: {
+    "/products/categories": route => route.fulfill({ json: { categories: ["Blended Spices"] } }),
+    "/products/create": route => route.fulfill({ status: 201, json: { success: true, productIds: ["small", "large", "custom"] } }),
+  } });
+  await page.goto("/admin/products");
+  await page.getByLabel("Product Name", { exact: true }).fill("Turmeric Powder");
+  await page.getByLabel("Title", { exact: true }).fill("Turmeric");
+  await page.getByLabel("Pack size", { exact: true }).fill("50 g");
+  await page.getByLabel("Product category").selectOption("Blended Spices");
+  await page.getByLabel("SKU", { exact: true }).fill("TUR-50");
+  await page.getByLabel("Unit of measure", { exact: true }).selectOption("packet");
+  await page.getByLabel("Price", { exact: true }).fill("10");
+  await page.getByLabel("Stock", { exact: true }).fill("20");
+  const photo = { name: "pack.png", mimeType: "image/png", buffer: Buffer.from("preview") };
+  await page.locator('input[type="file"]').nth(0).setInputFiles(photo);
+  await page.locator('input[type="file"]').nth(1).setInputFiles(photo);
+  await page.getByRole("button", { name: "Add pack size" }).click();
+  await page.getByRole("button", { name: "Add pack size" }).click();
+  const second = page.getByRole("group", { name: "Additional size 1" });
+  const third = page.getByRole("group", { name: "Additional size 2" });
+  await page.getByRole("button", { name: "Create Product" }).click();
+  await expect(second.getByText("Enter a pack size", { exact: true })).toBeVisible();
+  for (const [group, size, sku, stock, price] of [[second, "250 g", "TUR-250", "30", "35"], [third, "Special 1.25 kg", "TUR-1250", "8", "120"]]) {
+    await group.getByLabel("Pack size").fill(size);
+    await group.getByLabel("SKU").fill(sku);
+    await group.getByLabel("Stock").fill(stock);
+    await group.getByLabel("Price (₹)", { exact: true }).fill(price);
+  }
+  await third.getByLabel("Unit of measure").selectOption("chain");
+  await third.getByLabel("Packets per chain").fill("4");
+  await page.getByRole("button", { name: "Create Product" }).click();
+  await expect(page.getByText("Turmeric Powder added with 3 pack sizes")).toBeVisible();
+  const writes = network.requests.filter(request => request.path === "/products/create");
+  expect(writes).toHaveLength(1);
+  expect(writes[0].body).toContain('"packSize":"250 g","sku":"TUR-250"');
+  expect(writes[0].body).toContain('"packSize":"Special 1.25 kg","sku":"TUR-1250"');
+  expect(writes[0].body).toContain('"packetsPerChain":"4"');
+});
+
+test("Edit Product switches, adds, blocks and unblocks only the selected pack size", async ({ context, page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const family = [
+    { ...products[0], _id: "small", name: "Turmeric Powder", sku: "TUR-100", packSize: "100 g", variantGroupId: "group1" },
+    { ...products[0], _id: "large", name: "Turmeric Powder", sku: "TUR-500", packSize: "500 g", variantGroupId: "group1" },
+  ];
+  const network = await installFixtures(context, { overrides: {
+    "/products/categories": route => route.fulfill({ json: { categories: [family[0].category] } }),
+    "/products/all": route => route.fulfill({ json: { success: true, products: family } }),
+    "/products/single/large": route => route.fulfill({ json: { success: true, product: family[1], variants: family } }),
+    "/products/large/variant-availability": (route, entry) => {
+      family[1].variantBlocked = JSON.parse(entry.body).blocked;
+      return route.fulfill({ json: { success: true, blocked: family[1].variantBlocked } });
+    },
+    "/products/small/variants": (route, entry) => {
+      const [variant] = JSON.parse(entry.body).variants;
+      family.push({ ...family[0], ...variant, _id: "extra" });
+      return route.fulfill({ status: 201, json: { success: true, productIds: ["extra"] } });
+    },
+  } });
+  await page.goto("/admin/allproducts");
+  await page.getByRole("button", { name: "Edit product", exact: true }).first().click();
+  await page.getByLabel("Edit pack size").selectOption("large");
+  await expect(page.getByLabel("Pack size", { exact: true })).toHaveValue("500 g");
+  await page.getByRole("button", { name: "Block variant", exact: true }).click();
+  const confirm = page.getByRole("dialog", { name: "Block this variant?" });
+  await confirm.getByRole("button", { name: "Cancel" }).click();
+  expect(network.requests.filter(request => request.path.endsWith("variant-availability"))).toHaveLength(0);
+  await page.getByRole("button", { name: "Block variant", exact: true }).click();
+  await confirm.getByRole("button", { name: "Block variant", exact: true }).click();
+  await expect(page.getByText("Blocked", { exact: true })).toHaveCount(1);
+  await page.getByRole("button", { name: "Edit product", exact: true }).nth(1).click();
+  await page.getByRole("button", { name: "Unblock variant", exact: true }).click();
+  await page.getByRole("dialog", { name: "Unblock this variant?" }).getByRole("button", { name: "Unblock variant", exact: true }).click();
+  await expect(page.getByText("Blocked", { exact: true })).toHaveCount(0);
+  await page.getByRole("button", { name: "Edit product", exact: true }).first().click();
+  await page.getByRole("button", { name: "Add pack size" }).click();
+  const additional = page.getByRole("group", { name: "Additional size 1" });
+  await additional.getByLabel("Pack size").fill("300 g");
+  await additional.getByLabel("SKU").fill("TUR-300");
+  await additional.getByLabel("Stock").fill("15");
+  await additional.getByLabel("Price (₹)", { exact: true }).fill("45");
+  await page.getByRole("button", { name: "Save new pack sizes" }).click();
+  await expect(page.getByText("Turmeric Powder · 300 g", { exact: true })).toBeVisible();
+  expect(network.requests.filter(request => request.path.endsWith("variant-availability")).map(request =>
+    [request.path, JSON.parse(request.body).blocked])).toEqual([["/products/large/variant-availability", true], ["/products/large/variant-availability", false]]);
+});
+
 test("a failed lazy chunk offers recovery while other sections remain usable", async ({ context, page }) => {
   await installFixtures(context);
   await page.addInitScript(() => sessionStorage.setItem("bundle-reloaded-at", String(Date.now())));

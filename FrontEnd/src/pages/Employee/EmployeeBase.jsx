@@ -8,7 +8,8 @@ import { getEmployeeProfile, logoutEmployeeSession } from "../../api/services";
 import { canAccessRoute } from "../../utils/permissionUtils";
 import useAccessSync from "../../hooks/useAccessSync";
 import useLiveOrders from "../../hooks/useLiveOrders";
-import { clearEmployeeSession } from "../../utils/employeeSession";
+import { clearEmployeeSession, employeeHomePath } from "../../utils/employeeSession";
+import TeamLeaderLayout from "./TeamLeaderLayout";
 
 const EMPLOYEE_ACCENT = {
   main: "#7c3aed",
@@ -31,8 +32,10 @@ const EmployeeBase = () => {
   const [profile, setProfile] = useState(null);
   const [hasWarehouses, setHasWarehouses] = useState(false);
   const [teamWorkspaceId, setTeamWorkspaceId] = useState("");
+  const [teamAccess, setTeamAccess] = useState("");
   // The employee's own record could not be read (no connection, a server error)
   const [failed, setFailed] = useState(false);
+  const moveToTeam = teamWorkspaceId && !/^\/employee\/(teams|profile)(?:\/|$)/.test(pathname);
 
   /* Fetched once here and handed to the sidebar. The sidebar used to fetch
      the same profile a second time on every page load. */
@@ -46,6 +49,7 @@ const EmployeeBase = () => {
       const permissions = res?.employee?.permissions || {};
       setHasWarehouses(res?.hasWarehouses === true);
       setTeamWorkspaceId(res?.teamWorkspaceId || "");
+      setTeamAccess(res?.teamAccess || "");
       localStorage.setItem("permissions", JSON.stringify(permissions));
 
       if (res?.employee) setProfile(res.employee);
@@ -60,18 +64,18 @@ const EmployeeBase = () => {
   }, []);
 
   useEffect(() => {
-    if (teamWorkspaceId && !/^\/employee\/(teams|profile)(?:\/|$)/.test(pathname)) {
-      navigate(`/employee/teams/${teamWorkspaceId}/dashboard`, { replace: true });
-      return;
-    }
     loadProfile();
   }, [loadProfile]);
 
   useEffect(() => {
+    if (moveToTeam) {
+      navigate(employeeHomePath(teamWorkspaceId), { replace: true });
+      return;
+    }
     if (hasWarehouses && !Object.values(profile?.permissions || {}).some(value => value === true) && /^\/employee(?:\/dashboard)?\/?$/.test(pathname)) {
       navigate("/employee/warehouses", { replace: true });
     }
-  }, [hasWarehouses, navigate, pathname, profile, teamWorkspaceId]);
+  }, [hasWarehouses, moveToTeam, navigate, pathname, profile, teamWorkspaceId]);
 
   const handleLogout = useCallback(() => {
     const token = localStorage.getItem("employeeToken");
@@ -85,17 +89,13 @@ const EmployeeBase = () => {
   useAccessSync({
     enabled: !loading && Boolean(profile),
     permissions: profile?.permissions,
+    teamAccess,
     onSignOut: handleLogout,
   });
 
   /* Only advertise tabs this employee can actually open — the sidebar used
      to list every tab and walk them into an "Access Restricted" wall. */
-  const visibleItems = employeeRoutes.filter(
-    (route) => route.path !== "profile" && (teamWorkspaceId ? route.teamOnly :
-      !route.teamOnly && (!route.warehouseMembership || hasWarehouses) && (!route.mainOnly || !hasWarehouses) && canAccessRoute(route)),
-  ).map(item => item.navigationPath ? { ...item, path: item.navigationPath } : item);
-
-  if (loading) {
+  if (loading || moveToTeam) {
     return (
       <Box
         sx={{
@@ -142,6 +142,16 @@ const EmployeeBase = () => {
     );
   }
 
+  const bell = <NotificationBell color="#475569" popupPosition="right" />;
+  if (teamWorkspaceId) {
+    return <TeamLeaderLayout teamWorkspaceId={teamWorkspaceId} profile={profile} accent={EMPLOYEE_ACCENT} onLogout={handleLogout} bell={bell} />;
+  }
+
+  const visibleItems = employeeRoutes.filter(
+    (route) => route.path !== "profile" && !route.teamOnly &&
+      (!route.warehouseMembership || hasWarehouses) && (!route.mainOnly || !hasWarehouses) && canAccessRoute(route),
+  ).map(item => item.navigationPath ? { ...item, path: item.navigationPath } : item);
+
   return (
     <PanelLayout
       items={visibleItems}
@@ -152,7 +162,7 @@ const EmployeeBase = () => {
       profile={profile}
       profilePath="/employee/profile"
       onLogout={handleLogout}
-      bell={<NotificationBell color="#475569" popupPosition="right" />}
+      bell={bell}
     />
   );
 };

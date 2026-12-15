@@ -1,11 +1,23 @@
 import bcrypt from "bcryptjs";
+import { randomUUID } from "node:crypto";
 import Employee from "../models/Employee.js";
 import Counter from "../models/Counter.js";
 import { sendEmployeeWelcomeMail } from "../utils/email.js";
 import { createNotification } from "../services/notification.service.js";
 import cloudinary from "../config/cloudinary.js";
 import WarehouseMembership from "../models/WarehouseMembership.js";
+import Warehouse from "../models/Warehouse.js";
 import { warehouseManagementEnabled } from "../services/warehouseAccess.service.js";
+import { actorOf, refuse, runAdminOperation } from "../services/adminManagement.service.js";
+
+const passwordError = password => {
+  if (typeof password !== "string" || !password) return "Enter a new password";
+  if (bcrypt.truncates(password)) return "Password must be 72 bytes or fewer (use fewer characters for accented letters or emoji)";
+  if (!/^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[^A-Za-z0-9]).{8,}$/.test(password)) {
+    return "Password must be at least 8 characters and include an uppercase letter, a lowercase letter, a number and a symbol";
+  }
+  return null;
+};
 
 // Every permission an employee can be given, as the Employee model lists them
 const PERMISSION_KEYS = Object.keys(Employee.schema.paths)
@@ -63,28 +75,10 @@ export const createEmployee = async (req, res) => {
       });
     }
 
-    // bcrypt reads only the first 72 bytes; a longer one is a mistake or an attack
-    if (Buffer.byteLength(password, "utf8") > 72) {
+    const invalidPassword = passwordError(password);
+    if (invalidPassword) {
       await discardUpload(req.file);
-      return res.status(400).json({
-        success: false,
-        message: "Password must be 72 bytes or fewer (use fewer characters for accented letters or emoji)",
-      });
-    }
-
-    // The creation form has always told admins the password needs at least 8
-    // characters with upper case, lower case, a number and a symbol, but
-    // nothing enforced it on either side — "1" was accepted.
-    const strongPassword =
-      /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[^A-Za-z0-9]).{8,}$/;
-
-    if (!strongPassword.test(password)) {
-      await discardUpload(req.file);
-      return res.status(400).json({
-        success: false,
-        message:
-          "Password must be at least 8 characters and include an uppercase letter, a lowercase letter, a number and a symbol",
-      });
+      return res.status(400).json({ success: false, message: invalidPassword });
     }
 
     // 🔥 FIX: normalize before the duplicate check. The schema's unique
@@ -209,17 +203,49 @@ export const createEmployee = async (req, res) => {
   }
 };
 
-// ADMIN - GET ALL ACTIVE EMPLOYEES
+export const resetEmployeePassword = async (req, res) => {
+  res.setHeader("Cache-Control", "no-store");
+  const { employeeId } = req.params;
+  const { newPassword, confirmPassword } = req.body || {};
+  const invalidPassword = passwordError(newPassword);
+  if (invalidPassword || newPassword !== confirmPassword) {
+    return res.status(400).json({ success: false, message: invalidPassword || "Passwords do not match" });
+  }
+
+  try {
+    const password = await bcrypt.hash(newPassword, 10);
+    const result = await runAdminOperation({ requestId: randomUUID(), input: { employeeId },
+      action: "RESET_EMPLOYEE_PASSWORD", actor: actorOf(req.user), work: async session => {
+        const updated = await Employee.updateOne({ employeeId, role: "EMPLOYEE" },
+          { $set: { password, passwordChangedAt: new Date(), isOnline: false }, $inc: { sessionVersion: 1 } }, { session });
+        if (!updated.matchedCount) refuse("Employee not found", 404);
+        return { result: { success: true, message: "Password reset. Existing sessions have ended." }, details: { employeeId } };
+      } });
+    return res.json(result);
+  } catch (error) {
+    const status = error.status || 500;
+    return res.status(status).json({ success: false, message: status < 500 ? error.message : "Could not reset the employee password" });
+  }
+};
+
+// ADMIN - EMPLOYEE DIRECTORY. Keep the legacy default for callers without a filter.
 export const getAllEmployees = async (req, res) => {
   try {
-    const employees = await Employee.find({ status: "ACTIVE" }) // ✅ only active
+    const status = req.query.status ?? "ACTIVE";
+    if (!["ALL", "ACTIVE", "INACTIVE"].includes(status)) {
+      return res.status(400).json({ success: false, message: "Choose a valid employee status" });
+    }
+    const employees = await Employee.find(status === "ALL" ? {} : { status })
       .select("employeeId name email role permissions status createdAt")
-      .sort({ createdAt: -1 });
+      .sort({ createdAt: -1 }).lean();
+    const teams = await Warehouse.find({ teamLeader: { $in: employees.map(employee => employee._id) } })
+      .select("warehouseId teamLeader").lean();
+    const teamByLeader = new Map(teams.map(team => [String(team.teamLeader), team.warehouseId]));
 
     return res.json({
       success: true,
       count: employees.length,
-      employees,
+      employees: employees.map(employee => ({ ...employee, teamWorkspaceId: teamByLeader.get(String(employee._id)) })),
     });
   } catch (error) {
     console.error("GET ALL EMPLOYEES ERROR:", error);
@@ -359,6 +385,7 @@ export const getEmployeeProfile = async (req, res) => {
       success: true,
         employee: req.user.teamWorkspaceId ? { ...employee.toObject(), permissions: {} } : employee,
         teamWorkspaceId: req.user.teamWorkspaceId,
+        teamAccess: req.user.teamAccess,
       ...(warehouseManagementEnabled() && { hasWarehouses: Boolean(await WarehouseMembership.exists({ employee: employeeId, active: true })) }),
     });
   } catch (error) {
@@ -371,51 +398,26 @@ export const getEmployeeProfile = async (req, res) => {
   }
 };
 
-// ADMIN - SOFT DELETE EMPLOYEE
-export const deleteEmployee = async (req, res) => {
+const changeEmployeeStatus = nextStatus => async (req, res) => {
+  const { employeeId } = req.params;
+  const deactivating = nextStatus === "INACTIVE";
   try {
-    const { employeeId } = req.params;
-
-    const employee = await Employee.findOne({ employeeId });
-
-    if (!employee) {
-      return res.status(404).json({
-        success: false,
-        message: "Employee not found",
-      });
-    }
-
-    // ❗ Prevent admin deleting themselves
-    if (employee._id.toString() === req.user.id) {
-      return res.status(400).json({
-        success: false,
-        message: "You cannot delete your own account",
-      });
-    }
-
-    // ❗ Already inactive check
-    if (employee.status === "INACTIVE") {
-      return res.status(400).json({
-        success: false,
-        message: "Employee already deleted",
-      });
-    }
-
-    // ✅ SOFT DELETE
-    employee.status = "INACTIVE";
-    employee.isOnline = false;
-
-    await employee.save();
-
-    return res.status(200).json({
-      success: true,
-      message: "Employee deleted (soft) successfully",
-    });
+    const result = await runAdminOperation({ requestId: randomUUID(), input: { employeeId, nextStatus },
+      action: deactivating ? "DEACTIVATE_EMPLOYEE" : "REACTIVATE_EMPLOYEE", actor: actorOf(req.user), work: async session => {
+        const employee = await Employee.findOne({ employeeId, role: "EMPLOYEE" }).select("status").session(session).lean();
+        if (!employee) refuse("Employee not found", 404);
+        if (String(employee._id) === req.user.id) refuse("You cannot change your own account status");
+        if (employee.status === nextStatus) refuse(`Employee is already ${deactivating ? "deactivated" : "active"}`);
+        await Employee.updateOne({ _id: employee._id }, { $set: { status: nextStatus, isOnline: false }, $inc: { sessionVersion: 1 } }, { session });
+        return { result: { success: true, status: nextStatus, message: deactivating ? "Employee deactivated" : "Employee reactivated" },
+          details: { employeeId, before: employee.status, after: nextStatus } };
+      } });
+    return res.json(result);
   } catch (error) {
-    console.error("DELETE EMPLOYEE ERROR:", error);
-    return res.status(500).json({
-      success: false,
-      message: "Failed to delete employee",
-    });
+    const status = error.status || 500;
+    return res.status(status).json({ success: false, message: status < 500 ? error.message : "Could not change the employee status" });
   }
 };
+
+export const deleteEmployee = changeEmployeeStatus("INACTIVE");
+export const reactivateEmployee = changeEmployeeStatus("ACTIVE");

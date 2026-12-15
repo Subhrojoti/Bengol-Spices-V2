@@ -26,7 +26,7 @@ const ACCOUNTS = {
   EMPLOYEE: {
     model: Employee,
     activeStatus: "ACTIVE",
-    fields: "status passwordChangedAt permissions name",
+    fields: "status passwordChangedAt permissions name +sessionVersion",
   },
   DELIVERY_PARTNER: {
     model: DeliveryPartner,
@@ -73,15 +73,16 @@ export const authenticatedUser = async (token) => {
   if (decoded.role === "AGENT" && !agentSessionMatches(record, decoded)) {
     reject("Your access has changed. Please contact the office or sign in again.");
   }
-  if (decoded.role === "DELIVERY_PARTNER" && (record.sessionVersion || 0) !== (decoded.sessionVersion || 0)) {
-    reject("Your password was changed. Please log in again.");
+  if (["EMPLOYEE", "DELIVERY_PARTNER"].includes(decoded.role) && (record.sessionVersion || 0) !== (decoded.sessionVersion || 0)) {
+    reject(decoded.role === "EMPLOYEE" ? "Your account access changed. Please log in again." : "Your password was changed. Please log in again.");
   }
   if (record.passwordChangedAt && decoded.iat * 1000 + 1000 < new Date(record.passwordChangedAt).getTime()) {
     reject("Your password was changed. Please log in again.");
   }
   if (decoded.role === "EMPLOYEE") {
-    const team = await Warehouse.findOne({ teamLeader: decoded.id }).select("warehouseId").lean();
+    const team = await Warehouse.findOne({ teamLeader: decoded.id }).select("warehouseId revision").lean();
     user.teamWorkspaceId = team?.warehouseId;
+    user.teamAccess = team ? `${team.warehouseId}:${team.revision || 0}` : "";
     user.permissions = team ? {} : record.permissions || {};
     user.name = record.name;
   }

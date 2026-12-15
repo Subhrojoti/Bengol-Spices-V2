@@ -37,7 +37,7 @@ export const getMySalesCoverage = async (req, res) => {
 };
 // The same fields the public catalogue exposes
 const CATALOGUE_FIELDS =
-  "name title packSize sku description category uom packetsPerChain pricingUnit price discountPrice retailerPrice wholesalerPrice distributorPrice horecaPrice images gstPercentage";
+  "name title packSize variantGroupId sku description category uom packetsPerChain pricingUnit price discountPrice retailerPrice wholesalerPrice distributorPrice horecaPrice images gstPercentage";
 
 /**
  * THE CATALOGUE AS ONE STORE SEES IT (Agent, own store only)

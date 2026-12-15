@@ -1,27 +1,11 @@
-import { Navigate, Outlet, useLocation } from "react-router-dom";
+import { Navigate, Outlet } from "react-router-dom";
 import useAdminSession from "../hooks/useAdminSession";
+import useEmployeeSession from "../hooks/useEmployeeSession";
 
-const getTokenByPath = (pathname) => {
-  if (pathname.startsWith("/admin")) {
-    return localStorage.getItem("adminToken");
-  }
-  if (pathname.startsWith("/employee")) {
-    return localStorage.getItem("employeeToken");
-  }
-  if (pathname.startsWith("/delivery")) {
-    return localStorage.getItem("deliveryToken");
-  }
-
-  // default → agent/app
-  return localStorage.getItem("agentToken");
-};
-
-export default function ProtectedRoute({ redirectTo }) {
-  const location = useLocation();
-  const admin = location.pathname === "/admin" || location.pathname.startsWith("/admin/");
-  const session = useAdminSession(admin);
-  if (admin) return session.claims ? <Outlet /> : <Navigate to={redirectTo} replace />;
-  const token = getTokenByPath(location.pathname);
-
-  return token ? <Outlet /> : <Navigate to={redirectTo} replace />;
+export default function ProtectedRoute({ role, redirectTo }) {
+  const session = useAdminSession(role === "admin");
+  const employee = useEmployeeSession(role === "employee");
+  if (role === "admin") return session.claims ? <Outlet /> : <Navigate to={redirectTo} replace />;
+  if (role === "employee") return employee ? <Outlet /> : <Navigate to={redirectTo} replace />;
+  return localStorage.getItem(`${role}Token`) ? <Outlet /> : <Navigate to={redirectTo} replace />;
 }

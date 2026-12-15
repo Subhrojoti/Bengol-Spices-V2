@@ -71,6 +71,7 @@ export default function ProductDetails() {
   const basePath = usePanelBasePath();
 
   const [product, setProduct] = useState(null);
+  const [variants, setVariants] = useState([]);
   const [status, setStatus] = useState("loading");
   const [activeImage, setActiveImage] = useState("");
   const [brokenMain, setBrokenMain] = useState(false);
@@ -96,6 +97,7 @@ export default function ProductDetails() {
       }
 
       setProduct(res.product);
+      setVariants(res.variants || []);
       setActiveImage(res.product.images?.front?.url || "");
       setBrokenMain(false);
       setStatus("ready");
@@ -210,12 +212,12 @@ export default function ProductDetails() {
             <Pencil size={14} />
             Edit
           </button>
-          <button
+          {!product.variantGroupId && <button
             onClick={() => setDeleteOpen(true)}
             className="inline-flex items-center gap-1.5 rounded-lg border border-rose-200 bg-white px-3.5 py-2 text-[13.5px] font-semibold text-rose-600 transition hover:bg-rose-50">
             <Trash2 size={14} />
             Delete
-          </button>
+          </button>}
         </div>
       </div>
 
@@ -431,6 +433,7 @@ export default function ProductDetails() {
       {editing && (
         <EditProductDetails
           product={product}
+          variants={variants}
           onClose={() => setEditing(false)}
           onSuccess={() => { setStatus("loading"); reload(); }}
         />

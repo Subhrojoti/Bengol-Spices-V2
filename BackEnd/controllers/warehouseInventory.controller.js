@@ -6,21 +6,22 @@ import Product from "../models/Product.js";
 import { actorOf, confirmation, hash, readConfirmation, refuse, runAdminOperation } from "../services/adminManagement.service.js";
 import { warehousePermission } from "../services/warehouseAccess.service.js";
 import { warehouseHandler } from "./warehouse.controller.js";
+import { productPackName } from "../utils/productAvailability.js";
 
 export const warehouseInventory = warehouseHandler(async req => {
   const page = Number(req.query.page || 1);
   if (!Number.isSafeInteger(page) || page < 1 || page > 10000) refuse("Choose a valid page.");
   const search = typeof req.query.search === "string" ? req.query.search.trim().slice(0, 80) : "";
   const pattern = new RegExp(search.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i");
-  const query = { status: "ACTIVE", ...(search && { $or: [{ name: pattern }, { sku: pattern }] }) };
+  const query = { status: "ACTIVE", ...(search && { $or: [{ name: pattern }, { sku: pattern }, { packSize: pattern }] }) };
   const [products, total] = await Promise.all([
-    Product.find(query).select("name sku uom packetsPerChain").sort({ name: 1, _id: 1 }).skip((page - 1) * 25).limit(25).lean(), Product.countDocuments(query),
+    Product.find(query).select("name sku packSize uom packetsPerChain variantBlocked").sort({ name: 1, _id: 1 }).skip((page - 1) * 25).limit(25).lean(), Product.countDocuments(query),
   ]);
   const balances = await WarehouseStock.find({ warehouseId: req.warehouseScope.warehouseId, product: { $in: products.map(item => item._id) } }).lean();
   const byProduct = new Map(balances.map(row => [String(row.product), row]));
   return { success: true, total, page, inventoryEnabled: req.warehouseScope.team || process.env.WAREHOUSE_INVENTORY_ENABLED === "true", items: products.map(product => {
     const row = byProduct.get(String(product._id));
-    return { ...product, available: row?.available || 0, reserved: row?.reserved || 0 };
+    return { ...product, name: productPackName(product), available: row?.available || 0, reserved: row?.reserved || 0 };
   }) };
 });
 
@@ -33,7 +34,7 @@ async function movement({ warehouseId, productId, kind, quantity, reason }, scop
     || !quantity || Math.abs(quantity) > 1000000 || (quantity < 0 && kind !== "ADJUST")
     || typeof reason !== "string" || !reason.trim() || reason.length > 500) refuse("Choose a valid product, quantity and reason.");
   if (!scope.admin && (kind !== "ADJUST" || !warehousePermission(scope, "canManageWarehouseInventory"))) refuse("You cannot make this stock movement.", 403);
-  const product = await Product.findOne({ _id: productId, status: "ACTIVE" }).select("name sku stock uom packetsPerChain").session(session).lean();
+  const product = await Product.findOne({ _id: productId, status: "ACTIVE" }).select("name sku packSize stock uom packetsPerChain").session(session).lean();
   if (!product) refuse("Product is no longer available.", 404);
   const row = await WarehouseStock.findOne({ warehouseId, product: productId }).session(session).lean();
   const precision = ["chain", "packet"].includes(String(product.uom).toLowerCase()) ? 1 : 1000;
@@ -45,7 +46,7 @@ async function movement({ warehouseId, productId, kind, quantity, reason }, scop
   const after = { ...before, warehouse: (decimals(before.warehouse, precision) + decimals(delta, precision)) / precision,
     ...(touchesMain && { main: (decimals(before.main, precision) - decimals(delta, precision)) / precision }) };
   if (after.warehouse < 0 || (touchesMain && after.main < 0)) refuse("There is not enough available stock in the source location.", 409);
-  return { warehouseId, productId, kind, quantity, reason: reason.trim(), name: product.name, sku: product.sku, uom: product.uom,
+  return { warehouseId, productId, kind, quantity, reason: reason.trim(), name: productPackName(product), sku: product.sku, uom: product.uom,
     packetsPerChain: product.packetsPerChain, before, after };
 }
 

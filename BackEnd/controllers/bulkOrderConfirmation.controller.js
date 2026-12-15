@@ -6,6 +6,7 @@ import { warehouseFilter } from "../services/warehouseAccess.service.js";
 import { withStoreLocks } from "../services/storeOperation.service.js";
 import { withLock } from "../services/payment.service.js";
 import { confirmPlacedOrder } from "../services/orderConfirmation.service.js";
+import { restrictTeamFilters } from "../services/teamScope.service.js";
 
 const MAX_SELECTION = 5000;
 const RESULT_PAGE_SIZE = 50;
@@ -42,8 +43,8 @@ export const previewBulkConfirmation = handle(async req => {
   let filter = { ...warehouseFilter(warehouseId), orderId: { $in: ids } };
   if (all) {
     if (!input.filters || typeof input.filters !== "object" || Array.isArray(input.filters)
-      || Object.keys(input.filters).some(key => !["q", "agentId", "consumerId", "from", "to", "dateBasis", "status"].includes(key))) throw invalid("Choose valid order filters.");
-    const { filter: matching, statusMatch } = await workspaceFilter(input.filters, warehouseId);
+      || Object.keys(input.filters).some(key => !["q", "agentId", "consumerId", "from", "to", "dateBasis", "status", "partnerId"].includes(key))) throw invalid("Choose valid order filters.");
+    const { filter: matching, statusMatch } = await workspaceFilter(input.filters, warehouseId, restrictTeamFilters(req.warehouseScope));
     filter = { $and: [matching, statusMatch, { orderId: { $nin: ids } }] };
   }
   const orders = await Order.find({ ...filter, status: "PLACED" }).select("orderId consumerId revision totalAmount")

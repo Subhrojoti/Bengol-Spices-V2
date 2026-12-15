@@ -25,6 +25,7 @@ const PanelHeader = ({
   sectionLabel,
   isDesktop,
   pinned,
+  persistentNavigation = false,
   onTogglePin,
   onOpenMobileNav,
   onOpenPalette,
@@ -47,7 +48,7 @@ const PanelHeader = ({
       style={{ height }}
       className="relative z-30 flex shrink-0 items-center gap-2 border-b border-slate-200/80 bg-white/85 px-3 backdrop-blur-md lg:px-5">
       {/* LEADING CONTROL */}
-      {isDesktop ? (
+      {isDesktop ? !persistentNavigation && (
         <Tooltip title={pinned ? "Unpin menu" : "Keep menu open"} arrow>
           <button
             onClick={onTogglePin}

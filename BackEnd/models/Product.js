@@ -13,6 +13,9 @@ const productSchema = new mongoose.Schema(
     },
 
     packSize: { type: String, trim: true, maxlength: 40 },
+    variantGroupId: mongoose.Schema.Types.ObjectId,
+    variantSizeKey: { type: String, select: false },
+    variantBlocked: { type: Boolean, default: false },
     title: {
       type: String,
       required: true,
@@ -183,5 +186,10 @@ const productSchema = new mongoose.Schema(
     timestamps: true,
   },
 );
+
+productSchema.index({ variantGroupId: 1, variantSizeKey: 1 }, {
+  unique: true,
+  partialFilterExpression: { variantGroupId: { $type: "objectId" }, variantSizeKey: { $type: "string" } },
+});
 
 export default mongoose.model("Product", productSchema);

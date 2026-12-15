@@ -2,7 +2,8 @@ import mongoose from "mongoose";
 import Invoice from "../models/Invoice.js";
 import { dayRange, isDateKey } from "../utils/salesTarget.js";
 import { orderDateFilter } from "../utils/orderReportDates.js";
-import { isTeam } from "./teamScope.service.js";
+import { invoiceAdjustment, invoiceInclusiveRate } from "../utils/invoiceAmounts.js";
+import { isTeam, validateTeamAgentFilters } from "./teamScope.service.js";
 
 const bad = message => { throw Object.assign(new Error(message), { status: 400 }); };
 const text = (query, key, max = 100) => {
@@ -18,18 +19,47 @@ const integer = (query, key, fallback, max) => {
 };
 const literal = value => new RegExp(value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i");
 
-export const billsPipeline = (query, warehouseId = null) => {
+export const MAX_SELECTED_INVOICES = 3000;
+const voidInvoiceStatus = /^(?:CANCELLED|CANCELED|VOID|VOIDED)$/i;
+const orderStatuses = ["PLACED", "CONFIRMED", "ASSIGNED", "SHIPPED", "OUT_FOR_DELIVERY", "DELIVERED"];
+const eligibleOrder = [
+  { $in: [{ $ifNull: ["$order.status", ""] }, orderStatuses] },
+  { $not: [{ $regexMatch: { input: { $convert: { input: "$status", to: "string", onError: "", onNull: "" } }, regex: voidInvoiceStatus } }] },
+];
+// Incomplete snapshots are kept in history, with an explanation if a bulk
+// export encounters one. They cannot be deliberately selected for download.
+const selectableBill = { $and: [...eligibleOrder,
+  { $eq: [{ $type: "$invoiceNumber" }, "string"] },
+  { $regexMatch: { input: { $convert: { input: "$invoiceNumber", to: "string", onError: "", onNull: "" } }, regex: /\S/ } },
+  { $isNumber: "$totalAmount" },
+  { $gt: [{ $size: { $cond: [{ $isArray: "$items" }, "$items", []] } }, 0] },
+] };
+export const bulkBillEligibility = { $match: { $expr: { $and: eligibleOrder } } };
+
+export function selectedBillIds(input) {
+  if (!Array.isArray(input) || !input.length || input.length > MAX_SELECTED_INVOICES ||
+    input.some(value => typeof value !== "string" || !/^[a-f0-9]{24}$/i.test(value))) {
+    bad(`Choose between 1 and ${MAX_SELECTED_INVOICES.toLocaleString("en-IN")} valid invoices.`);
+  }
+  return [...new Set(input.map(value => value.toLowerCase()))].map(value => new mongoose.Types.ObjectId(value));
+}
+
+export const billsPipeline = (query, warehouseId = null, roster = null) => {
   const q = text(query, "q"), agentId = text(query, "agentId"), consumerId = text(query, "consumerId");
   const from = text(query, "from", 10), to = text(query, "to", 10), basis = text(query, "dateBasis", 12) || "INVOICE";
   const balance = text(query, "balance", 8) || "ALL";
+  const excludeDelivered = text(query, "excludeDelivered", 5);
+  if (excludeDelivered && !["true", "false"].includes(excludeDelivered)) bad("Invalid delivery filter");
   if (!["INVOICE", "PLACED", "CONFIRMED", "DELIVERED"].includes(basis) || !["ALL", "DUE", "CLEAR"].includes(balance)) bad("Invalid bill filters");
   if ((from && !isDateKey(from)) || (to && !isDateKey(to)) || (from && to && from > to)) bad("Choose a valid date range");
+  validateTeamAgentFilters(roster, agentId);
   const pipeline = [];
   if (basis === "INVOICE" && (from || to)) pipeline.push({ $match: { invoiceDate: { ...(from && { $gte: dayRange(from).start }), ...(to && { $lt: dayRange(to).end }) } } });
   const orderMatch = { ...(agentId && { agentId }), ...(consumerId && { consumerId }), ...(basis !== "INVOICE" ? orderDateFilter({ dateBasis: basis, from, to }) : {}) };
   pipeline.push({ $lookup: { from: "orders", localField: "orderId", foreignField: "orderId", as: "order", pipeline: [{ $match: orderMatch }] } },
     { $unwind: { path: "$order", preserveNullAndEmptyArrays: !warehouseId && !agentId && !consumerId && basis === "INVOICE" } },
     { $match: { "order.warehouseId": warehouseId } },
+    ...(excludeDelivered === "true" ? [{ $match: { "order.status": { $ne: "DELIVERED" } } }] : []),
     ...(isTeam(warehouseId) ? [{ $match: { "order.status": { $nin: ["PLACED", "CANCELLED"] } } }] : []),
     // Never expose a pre-confirmation draft as an issued bill, including an
     // inconsistent legacy import carrying the new explicit draft marker.
@@ -38,7 +68,15 @@ export const billsPipeline = (query, warehouseId = null) => {
       recordedPaid: { $ifNull: ["$order.paidAmount", { $ifNull: ["$paidAmount", 0] }] },
       remaining: { $cond: [{ $eq: ["$order.status", "CANCELLED"] }, 0, { $max: [0, { $ifNull: ["$order.dueAmount", { $ifNull: ["$dueAmount", 0] }] }] }] } } });
   if (balance !== "ALL") pipeline.push({ $match: { remaining: balance === "DUE" ? { $gt: 0 } : 0 } });
-  if (q) pipeline.push({ $match: { $or: ["invoiceNumber", "orderId", "buyer.name", "order.consumerId", "order.agentId", "order.deliveryAddress.storeName"].map(key => ({ [key]: literal(q) })) } });
+  if (q) {
+    const pattern = literal(q);
+    const search = ["invoiceNumber", "orderId", "buyer.name", "order.consumerId", "order.deliveryAddress.storeName"].map(key => ({ [key]: pattern }));
+    if (roster) {
+      const matches = roster.filter(agent => pattern.test(agent.name) || pattern.test(agent.agentId)).map(agent => agent.agentId);
+      if (matches.length) search.push({ "order.agentId": { $in: matches } });
+    } else search.push({ "order.agentId": pattern });
+    pipeline.push({ $match: { $or: search } });
+  }
   return pipeline;
 };
 const publicBill = row => ({
@@ -47,17 +85,19 @@ const publicBill = row => ({
   storeName: row.buyer?.name || row.order?.deliveryAddress?.storeName || "Not recorded",
   invoiceDate: row.invoiceDate || row.createdAt, orderDate: row.order?.createdAt || null, dueDate: row.order?.dueDate || row.dueDate || null,
   status: row.order?.status || "NOT_RECORDED", billAmount: row.billAmount, paidAmount: row.recordedPaid, dueAmount: row.remaining,
+  ...(row.downloadEligible !== undefined && { downloadEligible: row.downloadEligible }),
 });
-export const listBills = async (query, warehouseId) => {
-  const pipeline = billsPipeline(query, warehouseId), wanted = integer(query, "page", 1, 1000000), pageSize = integer(query, "pageSize", 25, 50);
-  const fields = { $project: { invoiceNumber: 1, orderId: 1, "buyer.name": 1, invoiceDate: 1, createdAt: 1, dueDate: 1, billAmount: 1, recordedPaid: 1, remaining: 1, "order.consumerId": 1, "order.agentId": 1, "order.deliveryAddress.storeName": 1, "order.createdAt": 1, "order.dueDate": 1, "order.status": 1 } };
+export const listBills = async (query, warehouseId, roster) => {
+  const pipeline = billsPipeline(query, warehouseId, roster), wanted = integer(query, "page", 1, 1000000), pageSize = integer(query, "pageSize", 25, 50);
+  const fields = { $project: { invoiceNumber: 1, orderId: 1, "buyer.name": 1, invoiceDate: 1, createdAt: 1, dueDate: 1, billAmount: 1, recordedPaid: 1, remaining: 1, downloadEligible: 1, "order.consumerId": 1, "order.agentId": 1, "order.deliveryAddress.storeName": 1, "order.createdAt": 1, "order.dueDate": 1, "order.status": 1 } };
   const pageStages = page => [
     { $sort: { invoiceDate: -1, _id: -1 } }, { $skip: (page - 1) * pageSize }, { $limit: pageSize },
     { $lookup: { from: "agents", localField: "order.agentId", foreignField: "agentId", as: "agent", pipeline: [{ $project: { name: 1 } }] } },
     { $set: { agent: { $first: "$agent" } } },
   ];
-  const [result] = await Invoice.aggregate([...pipeline, fields, { $facet: {
-    totals: [{ $group: { _id: null, total: { $sum: 1 }, billAmount: { $sum: "$billAmount" }, dueAmount: { $sum: "$remaining" } } }],
+  const stages = [...pipeline, { $set: { downloadEligible: selectableBill } }, fields];
+  const [result] = await Invoice.aggregate([...stages, { $facet: {
+    totals: [{ $group: { _id: null, total: { $sum: 1 }, eligibleTotal: { $sum: { $cond: ["$downloadEligible", 1, 0] } }, billAmount: { $sum: "$billAmount" }, dueAmount: { $sum: "$remaining" } } }],
     rows: pageStages(wanted),
   } }]);
   const [summary = { total: 0, billAmount: 0, dueAmount: 0 }] = result.totals;
@@ -65,13 +105,28 @@ export const listBills = async (query, warehouseId) => {
   // A saved URL may point to a page that disappeared after the filters or data changed.
   const rows = page === wanted || !summary.total
     ? result.rows
-    : await Invoice.aggregate([...pipeline, fields, ...pageStages(page)]);
-  return { success: true, bills: rows.map(publicBill), total: summary.total, page, pages, pageSize,
+    : await Invoice.aggregate([...stages, ...pageStages(page)]);
+  return { success: true, bills: rows.map(publicBill), total: summary.total, eligibleTotal: summary.eligibleTotal || 0, page, pages, pageSize,
     summary: { billAmount: Math.round(summary.billAmount * 100) / 100, dueAmount: Math.round(summary.dueAmount * 100) / 100 } };
 };
+
+export async function listSelectableBillIds(query, warehouseId, roster) {
+  const rows = await Invoice.aggregate([...billsPipeline(query, warehouseId, roster), { $match: { $expr: selectableBill } },
+    { $project: { _id: 1 } }, { $limit: MAX_SELECTED_INVOICES + 1 }]);
+  if (rows.length > MAX_SELECTED_INVOICES) bad(`More than ${MAX_SELECTED_INVOICES.toLocaleString("en-IN")} invoices match. Narrow the filters before selecting all.`);
+  return { success: true, invoiceIds: rows.map(row => String(row._id)) };
+}
 export const billDetail = async (id, warehouseId) => {
   if (!mongoose.isValidObjectId(id)) bad("Invalid bill ID");
   const [row] = await Invoice.aggregate([{ $match: { _id: new mongoose.Types.ObjectId(id) } }, ...billsPipeline({}, warehouseId)]);
   if (!row) throw Object.assign(new Error("Bill not found"), { status: 404 });
-  return { success: true, bill: { ...publicBill(row), items: (row.items || []).map(item => ({ name: item.name, quantity: item.quantity, unitPrice: item.unitPrice, totalAmount: item.totalAmount })) } };
+  const showInclusiveRates = row.showInclusiveRates === true;
+  const items = (row.items || []).map(item => ({
+    name: item.name, quantity: item.quantity, unitPrice: item.unitPrice, totalAmount: item.totalAmount,
+    ...(showInclusiveRates && { inclusiveUnitPrice: invoiceInclusiveRate(item), uom: item.uom }),
+  }));
+  return { success: true, bill: {
+    ...publicBill(row), items,
+    ...(showInclusiveRates && { showInclusiveRates, adjustment: invoiceAdjustment(row) }),
+  } };
 };

@@ -10,9 +10,10 @@ import StatusPill from "../../../../components/common/StatusPill";
 import { orderError, saveOrderBlob } from "../../../../utils/orderWorkspace";
 
 const action = "inline-flex shrink-0 items-center justify-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm font-medium text-blue-600 disabled:opacity-50";
-const headings = ["No.", "Order number", "Store", "Store phone", "Address / locality", "Sales agent", "Delivery partner", "Status", "Delivery code", "Actions"];
+const headings = ["No.", "Order number", "Placed date (IST)", "Store", "Store phone", "Address / locality", "Sales agent", "Delivery partner", "Status", "Delivery code", "Actions"];
 const fileTypes = { pdf: "application/pdf", xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" };
 const validCode = value => typeof value === "string" && value.length === 6 && /^[0-9]{6}$/.test(value);
+const placedDate = new Intl.DateTimeFormat("en-IN", { timeZone: "Asia/Kolkata", day: "2-digit", month: "short", year: "numeric" });
 
 function filename(headers, format) {
   const disposition = headers["content-disposition"] || "";
@@ -126,16 +127,18 @@ export default function DeliveryCodeResults({ filtersKey, warehouseId, page, onP
       : !active ? <p className="p-6 text-sm text-slate-500">Loading active orders…</p>
       : !active.orders.length ? <p className="p-6 text-sm text-slate-500">No active orders match these filters.</p>
       : <div tabIndex={0} className="overflow-x-auto focus-visible:outline focus-visible:outline-blue-500" role="region" aria-label="Delivery codes table">
-        <table className="w-full min-w-[1040px] text-left text-sm">
+        <table className="w-full min-w-[1140px] text-left text-sm">
           <thead className="bg-slate-50 text-xs text-slate-600"><tr>{headings.map(heading => <th key={heading} scope="col" className="whitespace-nowrap px-3 py-3 font-semibold">{heading}</th>)}</tr></thead>
           <tbody className="divide-y divide-slate-100">
             {active.orders.map((order, index) => {
               const code = codeFor(order.orderId);
+              const timestamp = Date.parse(order.createdAt);
               return <tr key={order.orderId} aria-label={`Delivery code for ${order.orderId}`}>
                 <td className="px-3 py-3 align-top tabular-nums text-slate-500">{(active.page - 1) * active.pageSize + index + 1}</td>
                 <th scope="row" className="whitespace-nowrap px-3 py-3 text-left align-top font-mono font-medium">
                   {warehouseId ? order.orderId : <Link className="text-blue-600 hover:underline" to={`?order=${encodeURIComponent(order.orderId)}`}>{order.orderId}</Link>}
                 </th>
+                <td className="whitespace-nowrap px-3 py-3 align-top text-slate-700">{Number.isFinite(timestamp) ? placedDate.format(timestamp) : "—"}</td>
                 <td className="max-w-44 break-words px-3 py-3 align-top font-medium text-slate-900">{order.storeName}<span className="block text-xs font-normal text-slate-500">{order.consumerId}</span></td>
                 <td className="whitespace-nowrap px-3 py-3 align-top text-slate-700">{order.phone || "—"}</td>
                 <td className="max-w-52 break-words px-3 py-3 align-top text-xs text-slate-600">{order.address || "—"}</td>

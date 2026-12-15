@@ -8,6 +8,7 @@ import {
   rejectCashPayment,
   verificationSummary,
 } from "../services/cashVerification.service.js";
+import { restrictTeamFilters, teamAgentRoster, validateTeamAgentFilters } from "../services/teamScope.service.js";
 
 const refuse = (res, message, status = 400) =>
   res.status(status).json({ success: false, message });
@@ -29,14 +30,18 @@ const actorOf = (req) => ({
    ?status=PENDING|APPROVED|REJECTED|ALL  ?agentId=  ?from=&to= (collected)
 ===================================================== */
 export const getCashPayments = async (req, res) => {
+  res.setHeader("Cache-Control", "private, no-store");
   try {
+    const access = accessOf(req);
+    const roster = restrictTeamFilters(req.warehouseScope) ? await teamAgentRoster(req.warehouseScope.warehouseId) : null;
+    validateTeamAgentFilters(roster, req.query.agentId);
     const list = await listCashPayments({
       status: req.query.status,
       agentId: req.query.agentId,
       from: req.query.from,
       to: req.query.to,
       collectorRole: req.query.collectorRole,
-      access: accessOf(req),
+      access,
     });
 
     if (list.error) return refuse(res, list.error);
@@ -45,10 +50,12 @@ export const getCashPayments = async (req, res) => {
       success: true,
       count: list.rows.length,
       truncated: list.truncated,
-      summary: await verificationSummary(new Date(), req.query.collectorRole || "ALL", accessOf(req)),
+      ...(roster && { agentOptions: roster }),
+      summary: await verificationSummary(new Date(), req.query.collectorRole || "ALL", access, access ? req.query : undefined),
       data: list.rows,
     });
   } catch (error) {
+    if (error.status === 400) return refuse(res, error.message);
     console.error("CASH PAYMENTS ERROR:", error);
     return refuse(res, "Failed to load cash payments", 500);
   }

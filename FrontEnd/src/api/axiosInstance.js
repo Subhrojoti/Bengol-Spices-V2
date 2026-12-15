@@ -8,15 +8,7 @@ const axiosInstance = axios.create({
 });
 
 /* 🔹 GET TOKEN BASED ON CURRENT ROUTE */
-const getTokenByPath = () => {
-  const path = window.location.pathname;
-
-  if (path.startsWith("/delivery")) {
-    return localStorage.getItem("deliveryToken");
-  }
-
-  return localStorage.getItem("agentToken");
-};
+const publicSessionKey = () => window.location.pathname.startsWith("/delivery") ? "deliveryToken" : "agentToken";
 
 /* 🔹 REQUEST INTERCEPTOR */
 axiosInstance.interceptors.request.use(
@@ -43,7 +35,8 @@ axiosInstance.interceptors.request.use(
       config._employeeSessionToken = token;
       if (!config.timeout && (config.method || "get").toLowerCase() === "get") config.timeout = 30000;
     } else {
-      token = getTokenByPath();
+      config._publicSessionKey = publicSessionKey();
+      token = localStorage.getItem(config._publicSessionKey);
     }
 
     if (token) {
@@ -155,10 +148,10 @@ axiosInstance.interceptors.response.use(
     if (status === 401) {
       console.warn("Unauthorized");
 
-      // Optional: clear token
-      localStorage.clear();
-
-      // window.location.href = "/login";
+      // A failed public-portal request must not erase an office session or a newer sign-in.
+      const key = error.config?._publicSessionKey;
+      const token = key && localStorage.getItem(key);
+      if (token && error.config.headers?.Authorization === `Bearer ${token}`) localStorage.removeItem(key);
     }
 
     // ⛔ Forbidden

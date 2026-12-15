@@ -37,6 +37,9 @@ export const createInvoiceFromOrder = async (order, { session = null, generatePd
 
       const baseAmount = Number((total / (1 + gstRate / 100)).toFixed(2));
       const gstAmount = Number((total - baseAmount).toFixed(2));
+      const savedRate = item.unitPrice;
+      const matchesLineTotal = Number.isFinite(savedRate) &&
+        Math.round(savedRate * item.quantity * 100) === Math.round(total * 100);
 
       totalGST += gstAmount;
 
@@ -44,6 +47,10 @@ export const createInvoiceFromOrder = async (order, { session = null, generatePd
         name: item.name,
         quantity: item.quantity,
         unitPrice: baseAmount / item.quantity, // base price per unit
+        inclusiveUnitPrice: matchesLineTotal ? savedRate : total / item.quantity,
+        uom: item.uom,
+        packetsPerChain: item.packetsPerChain,
+        hsn: item.hsn,
         gstRate,
         gstAmount,
         totalAmount: total, // already includes GST
@@ -68,6 +75,7 @@ export const createInvoiceFromOrder = async (order, { session = null, generatePd
         address: order.deliveryAddress.street,
       },
       showStorePhone: true,
+      showInclusiveRates: process.env.GST_INCLUSIVE_INVOICE_ENABLED === "true",
 
       items,
 

@@ -154,7 +154,7 @@ const cashScope = ({ warehouseId, agentsOnly } = {}) => warehouseId
   ? [...(agentsOnly ? [{ $match: { method: "CASH", ...collectorFilter("AGENT") } }] : []), ...scopedOrderLink(warehouseId)]
   : mainOrderLink();
 
-export const verificationSummary = async (now = new Date(), collectorRole = "ALL", access) => {
+export const verificationSummary = async (now = new Date(), collectorRole = "ALL", access, { agentId, from, to } = {}) => {
   const { start, end } = monthRange(monthKeyOf(now));
   const lateBefore = new Date(now.getTime() - LATE_AFTER_MS);
 
@@ -171,7 +171,10 @@ export const verificationSummary = async (now = new Date(), collectorRole = "ALL
   ];
 
   const [row] = await Payment.aggregate([
-    { $match: { "verification.status": { $in: VERIFICATION_STATUSES }, ...collectorFilter(collectorRole) } },
+    { $match: { "verification.status": { $in: VERIFICATION_STATUSES }, ...collectorFilter(collectorRole),
+      ...(typeof agentId === "string" && agentId.trim() && { agentId: agentId.trim() }),
+      ...((from || to) && { createdAt: { ...(from && { $gte: dayRange(from).start }), ...(to && { $lt: dayRange(to).end }) } }),
+    } },
     ...cashScope(access),
     {
       $facet: {
@@ -183,7 +186,7 @@ export const verificationSummary = async (now = new Date(), collectorRole = "ALL
         rejected: sum({ "verification.status": REJECTED }),
         approvedThisMonth: sum({
           "verification.status": APPROVED,
-          "verification.decidedAt": { $gte: start, $lt: end },
+          ...(!(from || to) && { "verification.decidedAt": { $gte: start, $lt: end } }),
         }),
       },
     },
@@ -361,7 +364,7 @@ const writeDecision = (access, filter, update) => {
   const write = session => Payment.findOneAndUpdate(filter, update, { returnDocument: "after", session }).lean();
   if (!access?.warehouseId) return write(null);
   return mongoose.connection.transaction(async session => {
-    await guardTeam(access.warehouseId, access.user, session, true);
+    await guardTeam(access.warehouseId, access.user, session, ["canVerifyPayments"]);
     return write(session);
   });
 };

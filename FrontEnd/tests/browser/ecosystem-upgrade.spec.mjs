@@ -42,11 +42,12 @@ for (const role of ["ADMIN", "EMPLOYEE"]) test(`${role} Store Details dropdown o
   await expect(page).toHaveURL(new RegExp(`consumerId=${store.consumerId}`));
   if (role === "ADMIN") {
     await expect(page.getByText("2 matching orders", { exact: true })).toBeVisible();
-    expect(network.requests.some(request => request.path === "/admin/order-workspace" && request.query.includes(`consumerId=${store.consumerId}`))).toBe(true);
   } else {
     await expect(page.getByRole("main").getByRole("heading", { name: "Orders", exact: true })).toBeVisible();
-    expect(network.requests.some(request => request.path === "/admin/order-workspace" && request.query.includes(`consumerId=${store.consumerId}`))).toBe(true);
   }
+  await expect.poll(() => network.requests.some(request =>
+    request.path === "/admin/order-workspace" && request.query.includes(`consumerId=${store.consumerId}`)
+  )).toBe(true);
   await page.getByRole("link", { name: "Back to Store Details", exact: true }).click();
   await expect(page.getByLabel("Registering agent ID")).toHaveValue(agents[0].agentId); await expect(page.getByLabel("Store, owner, phone or ID")).toHaveValue("Test");
   await page.getByRole("button", { name: "Back to agents", exact: true }).click(); await expect(page.getByRole("tab", { name: "Management", exact: true })).toHaveAttribute("aria-selected", "true");

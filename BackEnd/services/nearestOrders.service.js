@@ -4,6 +4,7 @@ import Agent from "../models/Agent.js";
 import { toPoint } from "../utils/geo.js";
 import { warehouseFilter } from "./warehouseAccess.service.js";
 import { workspaceFilter } from "./orderWorkspace.service.js";
+import { restrictTeamFilters } from "./teamScope.service.js";
 
 const coordinate = value => typeof value === "string" && value.length <= 30 && /^[+-]?(?:\d+\.?\d*|\.\d+)$/.test(value.trim()) ? Number(value) : NaN;
 const radians = value => ({ $degreesToRadians: value });
@@ -24,7 +25,7 @@ export async function nearestOrderStores(query, scope) {
   const warehouseId = scope?.warehouseId ?? null;
   const reference = toPoint(scope ? scope.warehouse.location : { latitude: coordinate(query.latitude), longitude: coordinate(query.longitude) });
   if (!reference) throw Object.assign(new Error(scope ? "This warehouse needs valid saved GPS coordinates to sort by distance." : "Enter a valid reference latitude and longitude."), { status: 400 });
-  const { filter, statusMatch, page, pageSize } = await workspaceFilter(query, warehouseId);
+  const { filter, statusMatch, page, pageSize } = await workspaceFilter(query, warehouseId, restrictTeamFilters(scope));
   const matchingOrders = { ...filter, ...statusMatch };
   // Group and resolve one saved point per store before ordering and paging.
   // A transferred store can have orders in several scopes. Its live GPS only

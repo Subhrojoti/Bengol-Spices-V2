@@ -4,6 +4,7 @@ import crypto from "node:crypto";
 import { inflateRawSync } from "node:zlib";
 import { fileURLToPath } from "node:url";
 import { getDocument } from "pdfjs-dist/legacy/build/pdf.mjs";
+import { PDFDocument } from "pdf-lib";
 import { Writable } from "node:stream";
 import mongoose from "mongoose";
 import express from "express";
@@ -26,6 +27,7 @@ import StoreChangeRequest from "../models/StoreChangeRequest.js";
 import OrderModification from "../models/OrderModification.js";
 import DeliveryEvent from "../models/DeliveryEvent.js";
 import { createInitialOrderRecords } from "../services/initialOrder.service.js";
+import { createInvoiceFromOrder } from "../services/invoice.service.js";
 import { preflightInitialPayment } from "../services/orderPreflight.service.js";
 import { readGstNumber, registrationGps } from "../utils/storeDetails.js";
 import deliveryRoutes from "../routes/deliveryPartner.routes.js";
@@ -104,6 +106,236 @@ test("Admin creates categories, permitted employees assign them, and legacy prod
   assert.equal((await call(updatePath, token(agent), "PUT", { category: "Whole Spices" })).status, 403);
   const catalogue = await call("/products/agent/catalogue", token(agent));
   assert.deepEqual(catalogue.data.products.map(row => [row.category, row.sku]), [["Dried Herbs", "CATEGORY-LEGACY"]]);
+});
+
+test("product variants save atomically and existing SKUs can gain sizes without merging unrelated products", async t => {
+  const destroyed = [], destroy = cloudinary.uploader.destroy;
+  cloudinary.uploader.destroy = async id => { destroyed.push(id); };
+  t.after(() => { cloudinary.uploader.destroy = destroy; });
+  const upload = (name, sku, variants) => {
+    const request = { body: { name, sku, variants: JSON.stringify(variants), title: name, category: "Blended Spices", packSize: "50 g",
+      uom: "packet", price: "10", stock: "30" }, user: { role: "ADMIN" }, files: {
+      frontImage: [{ path: "https://test.invalid/front", filename: `${sku}-front` }], backImage: [{ path: "https://test.invalid/back", filename: `${sku}-back` }],
+    } };
+    const result = { code: 200, body: null };
+    return createProduct(request, { status(code) { result.code = code; return this; }, json(body) { result.body = body; } }).then(() => result);
+  };
+  const row = (packSize, sku, fields = {}) => ({ packSize, sku, uom: "packet", price: 20, stock: 14, ...fields });
+  const result = await upload("Turmeric", "VAR-50", [row("100g", "VAR-100", { retailerPrice: 18, retailerMinOrderQty: 2 }),
+    row("1 kg", "VAR-1KG", { uom: "chain", packetsPerChain: 4, pricingUnit: "packet", price: 31.25 })]);
+  assert.equal(result.code, 201, JSON.stringify(result.body));
+  const [firstId, secondId, thirdId] = result.body.productIds.map(String);
+  const products = await Product.find({}).sort({ sku: 1 }).lean();
+  assert.equal(new Set(products.map(p => String(p.variantGroupId))).size, 1);
+  assert.deepEqual(products.map(p => [p.sku, p.price, p.stock]), [["VAR-100", 20, 14], ["VAR-1KG", 125, 14], ["VAR-50", 10, 30]]);
+  assert.equal((await call(`/products/single/${firstId}`, admin())).data.variants.length, 3);
+  assert.equal((await upload("Duplicate", "DISTINCT", [row("9 g", "UNUSED"), row("11g", "VAR-100")])).code, 400);
+  assert.equal(await Product.countDocuments(), 3);
+  assert.deepEqual(destroyed, ["DISTINCT-front", "DISTINCT-back"]);
+
+  const update = (productId, body) => call(`/products/update/${productId}`, admin(), "PUT", body);
+  assert.equal((await update(thirdId, { packSize: "100 g" })).status, 400);
+  assert.equal((await update(secondId, { name: "Turmeric powder", packSize: "110 g", stock: 16, previousStock: 14, retailerPrice: 21 })).status, 200);
+  assert.deepEqual(await Product.distinct("name"), ["Turmeric powder"]);
+  assert.equal((await Product.findById(firstId)).stock, 30);
+  const revised = await Product.findById(secondId);
+  assert.deepEqual([revised.packSize, revised.stock, revised.retailerPrice], ["110 g", 16, 21]);
+  await updateProduct({ params: { productId: firstId }, body: {}, files: { frontImage: [{ path: "https://test.invalid/updated", filename: "updated-front" }] } },
+    { status() { return this; }, json() {} });
+  assert.equal((await Product.findById(secondId)).images.front.publicId, "VAR-50-front");
+  assert(!destroyed.includes("VAR-50-front"));
+  assert.equal((await call(`/products/delete/${firstId}`, admin(), "DELETE")).status, 409);
+
+  const legacy = await Product.create({ name: "Turmeric powder", title: "Legacy", sku: "LEGACY-VAR", uom: "packet", price: 3, stock: 18,
+    images: { front: { url: "f", publicId: "f" }, back: { url: "b", publicId: "b" } } });
+  const append = (variants, currentPackSize = "99 g") => call(`/products/${legacy.id}/variants`, admin(), "POST", { variants, currentPackSize });
+  assert.equal((await append([row("99g", "SAME-SIZE")])).status, 400);
+  assert.equal((await Product.findById(legacy.id)).variantGroupId, undefined);
+  assert.equal((await append([row("250 g", "LEGACY-250")])).status, 201);
+  assert.deepEqual([(await Product.findById(legacy.id)).packSize, (await Product.findById(legacy.id)).stock], ["99 g", 18]);
+  const concurrent = await Promise.all([append([row("500g", "LEGACY-500A")]), append([row("500 g", "LEGACY-500B")])]);
+  assert.deepEqual(concurrent.map(item => item.status).sort(), [201, 409]);
+  assert.equal((await call(`/products/single/${legacy.id}`, admin())).data.variants.length, 3);
+});
+
+test("blocking a product variant stops new orders, keeps sibling rates and stock, and preserves saved invoices and sales", async t => {
+  const storage = storageFixture(); t.after(() => storage.restore());
+  const a = await person("VAR-A"), s = await shop("VAR-S", a);
+  const employee = await Employee.create({ employeeId: "VAR-E", name: "Product manager", email: "variants@test.invalid", password: "hash" });
+  const staff = jwt.sign({ id: employee.id, role: "EMPLOYEE", employeeId: employee.employeeId }, process.env.JWT_SECRET);
+  const agent = token(a);
+  const size = await Product.create({ name: "Haldi", title: "Turmeric", sku: "HAL-50", packSize: "50 g", uom: "packet", price: 10, stock: 40,
+    images: { front: { url: "f", publicId: "f" }, back: { url: "b", publicId: "b" } } });
+  const append = auth => call(`/products/${size.id}/variants`, auth, "POST", { variants: [{ packSize: "100 g", sku: "HAL-100", uom: "packet", price: 17, stock: 60 }] });
+  const setAvailability = (auth, blocked, requestId = id()) => call(`/products/${size.id}/variant-availability`, auth, "PATCH", { blocked, requestId });
+  assert.equal((await append(agent)).status, 403);
+  assert.equal((await setAvailability(staff, true)).status, 403);
+  assert.equal((await setAvailability(admin(), "true")).status, 400);
+  await Employee.updateOne({ _id: employee.id }, { $set: { "permissions.canManageProducts": true } });
+  const appended = await append(staff);
+  assert.equal(appended.status, 201, JSON.stringify(appended.data));
+  const [sibling] = appended.data.productIds;
+  const body = { consumerId: s.consumerId, paymentMode: "CASH", paidAmount: 0,
+    products: [{ productId: size.id, name: size.name, uom: "packet", quantity: 2, unitPrice: 10 },
+      { productId: sibling, name: size.name, uom: "packet", quantity: 3, unitPrice: 17 }] };
+  const place = changes => call("/agent/orders", agent, "POST", { ...body, requestId: id(), ...changes });
+  const placed = await place();
+  assert.equal(placed.status, 201, JSON.stringify(placed.data));
+  const { orderId } = placed.data;
+  const blockId = id();
+  assert.equal((await setAvailability(staff, true, blockId)).status, 200);
+  assert.equal((await setAvailability(staff, true, blockId)).data.alreadyProcessed, true);
+  assert.equal(await AdminAudit.countDocuments({ action: "SET_PRODUCT_VARIANT_AVAILABILITY", requestId: blockId }), 1);
+  assert.deepEqual([(await Product.findById(size.id)).stock, (await Product.findById(sibling)).stock], [38, 57]);
+  await waitForStoreRelease(s.consumerId);
+  assert.equal((await place()).status, 400);
+  await assert.rejects(preflightInitialPayment({ agentId: a.agentId, payload: body, amount: 1 }), /no longer available/);
+  await assert.rejects(createInitialOrderRecords({ fields: {}, stockLines: [{ productId: size.id, quantity: 1 }], storeType: "RETAILER", paymentMethod: "CASH" }), /no longer available/);
+  for (const [url, auth] of [["/products/agent/catalogue", agent], ["/products/catalogue-preview", admin()],
+    [`/agent/store/${s.consumerId}/products`, agent], ["/products/public/allProduct", agent]]) {
+    assert.deepEqual((await call(url, auth)).data.products.map(product => product._id), [sibling]);
+  }
+  assert.equal((await call(`/products/public/${size.id}`, agent)).status, 404);
+  const edit = `/agent/orders/mine/${orderId}/edit`;
+  assert.deepEqual((await call(edit, agent)).data.restrictedProducts, [{ productId: size.id, name: "Haldi · 50 g" }]);
+  await waitForStoreRelease(s.consumerId);
+  const editAttempt = await call(edit, agent, "PUT", { expectedRevision: 0, clientRequestId: id(), expectedTotal: 71,
+    products: body.products.map(({ productId, quantity }) => ({ productId, quantity })) });
+  assert.equal(editAttempt.status, 400, JSON.stringify(editAttempt.data));
+  await waitForStoreRelease(s.consumerId);
+  assert.equal((await call(`/agent/orders/${orderId}/confirm`, admin(), "PUT", { expectedRevision: 0 })).status, 200);
+  const order = await Order.findOne({ orderId }).lean(), invoice = await Invoice.findOne({ orderId }).lean();
+  assert.deepEqual(order.products.map(item => [item.name, item.unitPrice]), [["Haldi · 50 g", 10], ["Haldi · 100 g", 17]]);
+  assert.deepEqual(invoice.items.map(item => item.name), order.products.map(item => item.name));
+  const report = await call("/admin/analytics/product-sales", admin());
+  assert.deepEqual(new Set(report.data.data.products.filter(item => item.orderValue > 0).map(item => item.name)), new Set(["Haldi · 50 g", "Haldi · 100 g"]));
+  assert.equal((await setAvailability(admin(), false)).status, 200);
+  assert.equal((await call("/products/agent/catalogue", agent)).data.products.length, 2);
+  assert.deepEqual(await Invoice.findOne({ orderId }).lean(), invoice);
+  assert.deepEqual(await Order.findOne({ orderId }).lean(), order);
+});
+
+test("a team's stock and catalogue rates are independent for sibling variants", async () => {
+  const a = await person("VTEAM-A"), s = await shop("VTEAM-S", a);
+  const lead = await Employee.create({ employeeId: "VTEAM-E", name: "Team lead", email: "vteam@test.invalid", password: "hash" });
+  const staff = jwt.sign({ id: lead.id, role: "EMPLOYEE", employeeId: lead.employeeId }, process.env.JWT_SECRET);
+  const team = await call("/api/warehouses/teams", admin(), "POST", { name: "Variants team", leaderId: lead.id, verifyCash: false, requestId: id() });
+  assert.equal(team.status, 200, JSON.stringify(team.data));
+  const root = `/api/warehouses/${team.data.warehouseId}`;
+  assert.equal((await call(root + "/staff/AGENT/" + a.id, admin(), "PUT", { assigned: true, expectedRevision: 0, requestId: id(), permissions: {} })).status, 200);
+  const size = await Product.create({ name: "Spice pack", title: "Variants", sku: "VTEAM-50", packSize: "50 g", uom: "packet", price: 10, stock: 40,
+    images: { front: { url: "f", publicId: "f" }, back: { url: "b", publicId: "b" } } });
+  const add = await call(`/products/${size.id}/variants`, admin(), "POST", { variants: [{ packSize: "500 g", sku: "VTEAM-500", uom: "packet", price: 27, stock: 22 }] });
+  assert.equal(add.status, 201);
+  const [large] = add.data.productIds;
+  for (const [productId, quantity, price] of [[size.id, 12, 13], [large, 6, 32]]) {
+    const preview = await call(root + "/inventory/preview", admin(), "POST", { productId, kind: "ALLOCATE", quantity, reason: "Test variant stock" });
+    assert.equal(preview.status, 200, JSON.stringify(preview.data));
+    assert.equal((await call(root + "/inventory/confirm", admin(), "POST", { confirmationToken: preview.data.confirmationToken, requestId: id() })).status, 200);
+    assert.equal((await call(root + "/rates/" + productId, staff, "PUT", { prices: { retailerPrice: price }, requestId: id() })).status, 200);
+  }
+  const rates = await call(root + "/rates?q=500%20g", staff);
+  assert.deepEqual(rates.data.products.map(product => product._id), [large]);
+  const agent = token(a), products = `/agent/store/${s.consumerId}/products`;
+  const sorted = rows => rows.map(({ sku, stock, effectivePrice }) => [sku, stock, effectivePrice]).sort();
+  assert.deepEqual(sorted((await call(products, agent)).data.products), [["VTEAM-50", 12, 13], ["VTEAM-500", 6, 32]]);
+  assert.equal((await call(`/products/${large}/variant-availability`, staff, "PATCH", { blocked: true, requestId: id() })).status, 403);
+  assert.equal((await call(`/products/${large}/variant-availability`, admin(), "PATCH", { blocked: true, requestId: id() })).status, 200);
+  const inventory = await call(root + "/inventory?search=500%20g", staff);
+  assert.deepEqual(inventory.data.items.map(item => [item._id, item.available, item.variantBlocked]), [[large, 6, true]]);
+  const placed = await call("/agent/orders", agent, "POST", { consumerId: s.consumerId, paymentMode: "CASH", paidAmount: 0, requestId: id(),
+    products: [{ productId: size.id, name: size.name, quantity: 2, unitPrice: 13, uom: "packet" }] });
+  assert.equal(placed.status, 201, JSON.stringify(placed.data));
+  assert.deepEqual(sorted((await call(products, agent)).data.products), [["VTEAM-50", 10, 13]]);
+  assert.deepEqual([(await Product.findById(size.id)).stock, (await Product.findById(large)).stock], [28, 16]);
+  await waitForStoreRelease(s.consumerId);
+});
+
+test("team catalogue quotes current scoped rates, variant availability and the same rate used in checkout", async () => {
+  const salesAgent = await person("TCAT-AGENT"), otherAgent = await person("TCAT-OTHER");
+  const store = await shop("TCAT-STORE", salesAgent);
+  const leader = await Employee.create({ employeeId: "TCAT-E", name: "Catalogue leader", email: "tcat@test.invalid", password: "hash" });
+  const outsider = await Employee.create({ employeeId: "TCAT-X", name: "Other leader", email: "tcat-x@test.invalid", password: "hash" });
+  const employee = row => jwt.sign({ id: row.id, role: "EMPLOYEE", employeeId: row.employeeId }, process.env.JWT_SECRET);
+  const createTeam = row => call("/api/warehouses/teams", admin(), "POST", { name: row.name, leaderId: row.id, verifyCash: false, requestId: id() });
+  const [own, other] = [await createTeam(leader), await createTeam(outsider)];
+  assert.deepEqual([own.status, other.status], [200, 200]);
+  const warehouseId = own.data.warehouseId;
+  const base = id => `/api/warehouses/${id}`;
+  const root = base(warehouseId), catalogue = root + "/catalogue", auth = employee(leader);
+  for (const [team, agent] of [[own, salesAgent], [other, otherAgent]]) {
+    assert.equal((await call(`${base(team.data.warehouseId)}/staff/AGENT/${agent.id}`, admin(), "PUT", {
+      assigned: true, expectedRevision: 0, permissions: {}, requestId: id(),
+    })).status, 200);
+  }
+
+  const family = { name: "Turmeric", title: "Turmeric powder", category: "Whole Spices", uom: "packet", price: 21, stock: 100,
+    images: { front: { url: "f", publicId: "f" }, back: { url: "b", publicId: "b" } } };
+  const [small, chain, blocked, empty, inactive] = await Product.insertMany([
+    { ...family, sku: "TCAT-50", packSize: "50 g", horecaPrice: 20 },
+    { ...family, sku: "TCAT-250", packSize: "250 g", price: 70, uom: "chain", pricingUnit: "packet", packetsPerChain: 4, distributorMinOrderQty: 8, blockedStoreTypes: ["HORECA"] },
+    { ...family, sku: "TCAT-500", packSize: "500 g", variantBlocked: true },
+    { ...family, sku: "TCAT-1KG", packSize: "1 kg" },
+    { ...family, sku: "TCAT-2KG", packSize: "2 kg", status: "INACTIVE" },
+  ]);
+  await WarehouseStock.insertMany([small, chain, blocked].map(product => ({ warehouseId, product: product.id, available: 6 })));
+  const save = (root, auth, product, prices, agentId = "") => call(`${root}/rates/${product.id}`, auth, "PUT", { prices, agentId, requestId: id() });
+  assert.equal((await save(root, auth, small, { retailerPrice: 19 })).status, 200);
+  assert.equal((await save(root, auth, small, { wholesalerPrice: 16 }, salesAgent.agentId)).status, 200);
+  assert.equal((await save(root, auth, chain, { retailerPrice: 60 })).status, 200);
+  assert.equal((await save(base(other.data.warehouseId), employee(outsider), small, { retailerPrice: 97 })).status, 200);
+  await AgentSalesLocation.create({ agentId: salesAgent.agentId, state: "WEST BENGAL", pincodes: ["700001"], assignedByModel: "Admin",
+    priceOverrides: [{ productId: small.id, retailerPrice: 18, horecaPrice: 14 }] });
+
+  const session = token(salesAgent);
+  assert.equal((await fetch(origin + catalogue)).status, 401);
+  assert.equal((await call(catalogue, session)).status, 403);
+  assert.equal((await call(catalogue, employee(outsider))).status, 404);
+  assert.equal((await call(`${base(other.data.warehouseId)}/catalogue`, auth)).status, 404);
+  assert.equal((await call(`${catalogue}?agentId=${otherAgent.agentId}`, auth)).status, 400);
+  assert.equal((await call(`${catalogue}?q=Turmeric&q=50`, auth)).status, 400);
+  assert.equal((await call(`${catalogue}?page=0`, auth)).status, 400);
+  const response = await fetch(origin + catalogue, { headers: { Authorization: `Bearer ${auth}` } });
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get("cache-control"), "private, no-store");
+  const result = await response.json();
+  assert.deepEqual(result.agents.map(agent => agent.agentId), [salesAgent.agentId]);
+  const bySku = rows => new Map(rows.map(row => [row.sku, row]));
+  const quotes = bySku(result.products);
+  assert.equal(quotes.size, 4);
+  assert(!quotes.has(inactive.sku));
+  assert.equal(quotes.get(empty.sku).storeTypes.RETAILER.availability, "OUT_OF_STOCK");
+  assert.equal(quotes.get(blocked.sku).storeTypes.RETAILER.availability, "VARIANT_BLOCKED");
+  assert.equal(quotes.get(chain.sku).storeTypes.HORECA.availability, "BLOCKED");
+  assert.equal(quotes.get(chain.sku).storeTypes.DISTRIBUTOR.availability, "BELOW_MINIMUM");
+  assert.equal(quotes.get(chain.sku).packSize, "250 g");
+  assert.deepEqual(quotes.get(chain.sku).storeTypes.RETAILER, { sellingPrice: 60, rateSource: "TEAM", minOrderQty: 1, availability: "AVAILABLE" });
+  assert.deepEqual(quotes.get(small.sku).storeTypes.WHOLESALER, { sellingPrice: 21, rateSource: "DEFAULT", minOrderQty: 1, availability: "AVAILABLE" });
+  assert.equal((await call(`${base(other.data.warehouseId)}/catalogue?q=${small.sku}`, admin())).data.products[0].storeTypes.RETAILER.sellingPrice, 97);
+  const agentQuote = async () => (await call(`${catalogue}?agentId=${salesAgent.agentId}&q=${small.sku}`, auth)).data.products[0];
+  assert.equal((await agentQuote()).storeTypes.WHOLESALER.sellingPrice, 16);
+  assert.equal((await agentQuote()).storeTypes.WHOLESALER.rateSource, "AGENT");
+  assert.equal((await agentQuote()).storeTypes.HORECA.sellingPrice, 20);
+  assert.equal((await getLocationOverrides(salesAgent.agentId, "WEST BENGAL", "700001")).get(small.id).horecaPrice, 14);
+
+  const place = price => call("/agent/orders", session, "POST", { consumerId: store.consumerId, paidAmount: 0, paymentMode: "CASH",
+    requestId: id(), products: [{ productId: small.id, name: small.name, uom: "packet", quantity: 1, unitPrice: price }] });
+  const first = await place(19);
+  assert.equal(first.status, 201, JSON.stringify(first.data));
+  assert.equal((await save(root, auth, small, { retailerPrice: 23 })).status, 200);
+  assert.equal((await agentQuote()).storeTypes.RETAILER.sellingPrice, 23);
+  assert.equal((await call(`/agent/store/${store.consumerId}/products`, session)).data.products.find(row => row.sku === small.sku).effectivePrice, 23);
+  await waitForStoreRelease(store.consumerId);
+  assert.equal((await place(19)).status, 409);
+  await waitForStoreRelease(store.consumerId);
+  const second = await place(23);
+  assert.equal(second.status, 201, JSON.stringify(second.data));
+  assert.equal((await Order.findOne({ orderId: first.data.orderId })).products[0].unitPrice, 19);
+  assert.equal((await Order.findOne({ orderId: second.data.orderId })).products[0].unitPrice, 23);
+  await waitForStoreRelease(store.consumerId);
+  await Warehouse.updateOne({ warehouseId }, { $set: { teamGrants: { canViewDashboardSummary: true } } });
+  assert.equal((await call(catalogue, auth)).status, 403);
+  assert.equal((await call(catalogue, admin())).status, 200);
 });
 
 test("Agent catalogue exposes only active products to an active authenticated Agent", async () => {
@@ -1267,7 +1499,11 @@ test("out-of-stock catalogue and all new-order payment paths reject unavailable 
     for (const product of [empty, low]) {
       orderPayload.products[0] = { productId: String(product._id), name: product.name, uom: "packet", quantity: 10, unitPrice: 10 };
       assert.equal((await call("/agent/orders", token(a), "POST", orderPayload)).status, 400);
-      for (const endpoint of ["create-initial-payment", "create-initial-qr"]) assert.equal((await call(`/agent/orders/razorpay/${endpoint}`, token(a), "POST", { amount: 1, orderPayload })).status, 400);
+      await waitForStoreRelease(s.consumerId);
+      for (const endpoint of ["create-initial-payment", "create-initial-qr"]) {
+        assert.equal((await call(`/agent/orders/razorpay/${endpoint}`, token(a), "POST", { amount: 1, orderPayload })).status, 400);
+        await waitForStoreRelease(s.consumerId);
+      }
     }
     assert.equal(gatewayCalls, 0); assert.equal(await Order.countDocuments(), 0); assert.equal(await Payment.countDocuments(), 0); assert.equal(await Invoice.countDocuments(), 0);
     // A stale cart may race another agent: the atomic reservation is the final guard.
@@ -1275,6 +1511,7 @@ test("out-of-stock catalogue and all new-order payment paths reject unavailable 
     const responses = await Promise.all([call("/agent/orders", token(a), "POST", { ...orderPayload, requestId: id() }), call("/agent/orders", token(a), "POST", { ...orderPayload, consumerId: otherStore.consumerId, requestId: id() })]);
     assert.equal(responses.filter(row => row.status === 201).length, 1, JSON.stringify(responses));
     assert.equal(responses.filter(row => [400, 409].includes(row.status)).length, 1, JSON.stringify(responses));
+    await waitForStoreRelease(otherStore.consumerId);
     assert.equal((await call("/agent/orders", token(a), "POST", { ...orderPayload, consumerId: otherStore.consumerId, requestId: id() })).status, 400);
     assert.equal((await Product.findById(ready._id)).stock, 0); assert.equal(await Order.countDocuments(), 1); assert.equal(await Payment.countDocuments(), 1);
     assert.equal((await call(`/agent/store/${s.consumerId}/products`, token(a))).data.count, 0);
@@ -1530,6 +1767,62 @@ const readInvoiceText = async bytes => {
   finally { await task.destroy(); }
 };
 
+test("new issued invoice snapshots reuse order prices and balances in the bill preview and PDF downloads", async t => {
+  const previousLayoutSetting = process.env.GST_INCLUSIVE_INVOICE_ENABLED;
+  process.env.GST_INCLUSIVE_INVOICE_ENABLED = "true";
+  t.after(() => {
+    if (previousLayoutSetting === undefined) delete process.env.GST_INCLUSIVE_INVOICE_ENABLED;
+    else process.env.GST_INCLUSIVE_INVOICE_ENABLED = previousLayoutSetting;
+  });
+  const a = await person("INCLUSIVE-BILL-A"), s = await shop("INCLUSIVE-BILL-S", a);
+  const products = [
+    { name: "Turmeric 50g", quantity: 4, uom: "chain", packetsPerChain: 10, unitPrice: 143, totalPrice: 572, gstPercentage: 5 },
+    { name: "Cardamom 20g", quantity: 3, uom: "packet", unitPrice: 17.55, totalPrice: 52.65, gstPercentage: 5 },
+  ];
+  const order = await rawOrder("NEW-INVOICE", s, a, { products, totalAmount: 624.65, paidAmount: 100, dueAmount: 524.65, status: "CONFIRMED",
+    invoicePolicy: "ON_CONFIRMATION", statusHistory: [{ status: "CONFIRMED", changedAt: new Date() }] });
+  const payment = { orderId: order.orderId, agentId: a.agentId, method: "CASH", amount: 100, createdAt: new Date() };
+  await Payment.collection.insertOne(payment);
+  const created = await createInvoiceFromOrder(order, { generatePdf: false, throwOnError: true });
+  assert.equal(created.showInclusiveRates, true);
+  assert.equal(created.totalAmount, order.totalAmount);
+  assert.equal(created.dueAmount, order.dueAmount);
+  assert.equal(created.payments[0].amount, payment.amount);
+  assert.equal(created.items[0].packetsPerChain, 10);
+  assert.equal(created.items[0].gstRate, 5);
+  assert(created.items[0].gstAmount > 0);
+  assert.deepEqual(created.items.map(item => [item.inclusiveUnitPrice, item.uom, item.totalAmount]),
+    products.map(item => [item.unitPrice, item.uom, item.totalPrice]));
+
+  // Download from the authenticated renderer without contacting file storage.
+  await Invoice.updateOne({ _id: created._id }, { $set: { pdfUrl: "https://example.invalid/existing.pdf" } });
+  const saved = await Invoice.findById(created._id).lean();
+  const auth = admin();
+  const preview = await call("/admin/bills/" + String(created._id), auth);
+  assert.equal(preview.status, 200);
+  assert.equal(preview.data.bill.billAmount, order.totalAmount);
+  assert.equal(preview.data.bill.dueAmount, order.dueAmount);
+  assert.equal(preview.data.bill.showInclusiveRates, true);
+  assert.equal(preview.data.bill.adjustment, 0);
+  assert.equal(preview.data.bill.items[0].inclusiveUnitPrice, 143);
+  assert.equal(preview.data.bill.items[0].uom, "chain");
+  assert.equal(preview.data.bill.items[0].unitPrice, saved.items[0].unitPrice);
+  const options = { headers: { Authorization: `Bearer ${auth}` } };
+  const individual = await fetch(origin + "/api/invoice/download/NEW-INVOICE", options);
+  const combined = await fetch(origin + "/admin/bills/download?format=pdf&q=NEW-INVOICE", options);
+  assert.equal(individual.status, 200);
+  assert.equal(combined.status, 200);
+  const individualText = await readInvoiceText(await individual.arrayBuffer());
+  assert.match(individualText, /143\.00\s+chain\s+572\.00/);
+  assert.match(individualText, /17\.55\s+packet\s+52\.65/);
+  assert.match(individualText, /Total incl\. GST\s+Mixed units\s+624\.65/);
+  assert.equal(await readInvoiceText(await combined.arrayBuffer()), individualText);
+  assert.deepEqual(await Invoice.findById(created._id).lean(), saved);
+  assert.equal(await Invoice.countDocuments({ orderId: order.orderId }), 1);
+  assert.deepEqual(await Payment.collection.findOne({ _id: payment._id }), payment);
+  assert.deepEqual(await Order.collection.findOne({ orderId: order.orderId }), order);
+});
+
 test("bulk Bills ZIP and combined PDF preserve filtered invoice pages and report incomplete snapshots without writes", async () => {
   const a = await person("ZIP-A"), s = await shop("ZIP-S", a);
   const item = { name: "Spice", quantity: 1, unitPrice: 100, totalAmount: 105, gstRate: 5, gstAmount: 5 };
@@ -1537,7 +1830,7 @@ test("bulk Bills ZIP and combined PDF preserve filtered invoice pages and report
     const code = `ZIP-${index}`; await rawOrder(code, s, a);
     const items = index === 25 ? Array.from({ length: 65 }, (_, line) => ({ ...item, name: `Multi-page spice ${line + 1}` })) : [item];
     await Invoice.create({ orderId: code, invoiceNumber: `BS/26-27/${index}`, invoiceDate: new Date("2026-11-01T06:00:00Z"), buyer: { name: "Original store", address: "Saved address", phone: "9123456789", gstin: "ORIGINALGST" },
-      ...(index === 0 && { showStorePhone: true }), items, totalAmount: items.length * 105, totalGST: items.length * 5, paidAmount: 100 });
+      ...(index === 0 && { showStorePhone: true, showInclusiveRates: true }), items, totalAmount: items.length * 105, totalGST: items.length * 5, paidAmount: 100 });
   }
   await rawOrder("ZIP-SKIP", s, a);
   await Invoice.create({ orderId: "ZIP-SKIP", invoiceNumber: "BS/INCOMPLETE", invoiceDate: new Date("2026-11-01T06:00:00Z") });
@@ -1576,8 +1869,10 @@ test("bulk Bills ZIP and combined PDF preserve filtered invoice pages and report
     const phoneLayout = name.match(/^BS-26-27-([01])-/);
     if (phoneLayout) {
       const text = await readInvoiceText(pdf);
-      if (phoneLayout[1] === "0") assert.match(text, /Store Phone\s*:\s*9123456789/);
-      else assert.doesNotMatch(text, /Store Phone|9123456789/);
+      if (phoneLayout[1] === "0") {
+        assert.match(text, /Store Phone\s*:\s*9123456789/);
+        assert.match(text, /Total incl\. GST/);
+      } else assert.doesNotMatch(text, /Store Phone|9123456789|Total incl\. GST/);
       checkedPhoneLayouts++;
     }
   }
@@ -2285,11 +2580,13 @@ test("new orders use the current manager, server prices and existing cash-verifi
   await Invoice.create({ invoiceNumber: "SYNTHETIC", orderId: `ORD${year}-1000`, pdfUrl: "https://example.invalid/synthetic.pdf" });
   const body = { consumerId: "S", products: [{ productId: String(p._id), name: "Spice", quantity: 2, unitPrice: 1, uom: "packet" }], paidAmount: 1, paymentMode: "CASH", requestId: id() };
   assert.equal((await call("/agent/orders", token(a), "POST", body)).status, 403);
-  const placed = await call("/agent/orders", token(b), "POST", body); assert.equal(placed.status, 201);
+  await waitForStoreRelease("S");
+  const placed = await call("/agent/orders", token(b), "POST", body); assert.equal(placed.status, 201, JSON.stringify(placed.data));
   const order = await Order.findOne({ orderId: placed.data.orderId });
   assert.equal(order.agentId, "B"); assert.equal(order.totalAmount, 160); assert.equal(order.dueAmount, 159);
   assert.equal((await Product.findById(p._id)).stock, 8);
   assert.equal((await Payment.findOne({ orderId: order.orderId })).verification.status, "PENDING");
+  await waitForStoreRelease("S");
   assert.equal((await call("/agent/orders", token(b), "POST", body)).data.alreadyPlaced, true);
   assert.equal((await Product.findById(p._id)).stock, 8);
 });
@@ -2451,6 +2748,7 @@ test("new drafts edit server-priced products, preserve payments and snapshots, r
     assert.equal((await call(editPath, token(a), "PUT", { ...body, clientRequestId: id(), expectedRevision: 1 })).status, 409);
     await waitForStoreRelease(s.consumerId);
     assert.equal((await call(editPath, token(a), "PUT", body)).data.replayed, true);
+    await waitForStoreRelease(s.consumerId);
     assert.equal((await call(`/api/invoice/download/${orderId}`, token(a))).status, 200);
     await waitForStoreRelease(s.consumerId);
     assert.equal((await call(`/agent/orders/${orderId}/confirm`, admin(), "PUT", { expectedRevision: 1 })).status, 400); assert.equal(await Invoice.countDocuments(), 1);
@@ -2486,12 +2784,13 @@ test("draft audit failure and confirmation invoice failure roll back all busines
   assert.deepEqual(await Order.findOne({ orderId }).lean(), before); assert.equal(await Invoice.countDocuments(), 0); assert.equal(await OrderModification.countDocuments(), 0);
 });
 test("legacy invoices cannot enter the draft edit workflow and edit/confirm races cannot change issued contents", async () => {
-  const { a, p, orderId, body, editPath } = await draftFixture();
+  const { a, s, p, orderId, body, editPath } = await draftFixture();
   const old = await Order.findOne({ orderId }).lean();
   await rawOrder("LEGACY-ISSUED", await Store.findOne({ consumerId: "S" }), a, { status: "PLACED", products: old.products });
   const legacy = await Invoice.create({ orderId: "LEGACY-ISSUED", invoiceNumber: "LEGACY-ISSUED", totalAmount: 100, buyer: { name: "Original" } });
   assert.equal((await call("/agent/orders/mine/LEGACY-ISSUED/edit", token(a), "PUT", body)).status, 409);
   assert.deepEqual(await Invoice.findById(legacy._id).lean(), legacy.toObject());
+  await waitForStoreRelease(s.consumerId);
   const storage = storageFixture();
   try {
     const [edit, confirm] = await Promise.all([call(editPath, token(a), "PUT", body), call(`/agent/orders/${orderId}/confirm`, admin(), "PUT", { expectedRevision: 0 })]);
@@ -2981,7 +3280,7 @@ test("one Main order reconciles across catalogue, placement, confirmation, hando
   t.after(() => storage.restore());
   const a = await person("FLOW-A"), s = await shop("FLOW-S", a, { phone: "9000000017" }), driver = await partner("FLOW-D");
   const product = await Product.create({ name: "Test spice", title: "Small", sku: "FLOW-01", category: "Whole Spices",
-    uom: "packet", price: 10, retailerPrice: 10, minOrderQty: 2, stock: 30,
+    uom: "packet", price: 10, retailerPrice: 10, gstPercentage: 5, minOrderQty: 2, stock: 30,
     images: { front: { url: "f", publicId: "f" }, back: { url: "b", publicId: "b" } } });
   await DispatchMapping.create({ agentId: a.agentId, partnerId: driver._id, enabled: true });
   const agent = token(a), partnerAuth = partnerToken(driver);
@@ -3010,7 +3309,19 @@ test("one Main order reconciles across catalogue, placement, confirmation, hando
   assert.deepEqual([ledger.totalAmount, ledger.verifiedAmount, ledger.dueAmount, ledger.agentId], [100, 25, 75, a.agentId]);
   assert.equal(ledger.payments[0].collector.id, String(driver._id));
   assert.equal(await Invoice.countDocuments({ orderId }), 1);
-  assert.equal((await Invoice.findOne({ orderId })).buyer.phone, s.phone);
+  const issued = await Invoice.findOne({ orderId }).lean();
+  assert.equal(issued.buyer.phone, s.phone);
+  assert.equal(issued.showInclusiveRates, process.env.GST_INCLUSIVE_INVOICE_ENABLED === "true");
+  assert.equal(issued.totalGST, 4.76);
+  const detail = await call(`/admin/bills/${issued._id}`, admin());
+  assert.equal(detail.status, 200);
+  const { bill } = detail.data;
+  assert.deepEqual([bill.billAmount, bill.paidAmount, bill.dueAmount], [100, 25, 75]);
+  assert.equal(issued.items[0].inclusiveUnitPrice * bill.items[0].quantity, bill.billAmount);
+  const { totals } = await productSales({ agentId: a.agentId, from: new Date(+issued.createdAt - 86400000), to: new Date(Date.now() + 86400000) });
+  const { reconciliation } = totals;
+  assert.deepEqual([reconciliation.orderValue, reconciliation.collected, reconciliation.deliveredBalance],
+    [bill.billAmount, ledger.verifiedAmount, bill.dueAmount]);
   assert.equal((await Product.findById(product._id)).stock, 20);
 });
 
@@ -4000,8 +4311,92 @@ test("placement-period reconciliation separates earlier dues, later payments and
   const { totals } = await productSales({ from, to, agentId: a.agentId });
   const r = totals.reconciliation;
   assert.deepEqual([totals.orderValue, r.delivered, r.undelivered, r.collected, r.earlierDues, totals.collected], [200, 100, 100, 30, 35, 65]);
-  assert.deepEqual([r.pendingVerification, r.deliveredBalance, r.pendingBalance, r.laterCollected, r.adjustments], [5, 50, 90, 25, 0]);
+  assert.deepEqual([r.pendingVerification, r.deliveredBalance, r.pendingBalance, r.pendingAdvances], [5, 75, 90, 10]);
   assert.equal(r.pendingUnits[0].soldQuantity, 1);
+});
+
+const reconciledValue = r => r.collected + r.prePeriodCollections + r.pendingVerification + r.deliveredBalance +
+  r.pendingBalance + r.returnReviewBalance + r.unfundedRefunds - r.refundsPaid - r.excessCollections;
+
+test("office sales reconciles the requested example using the real verification decision at the cutoff", async () => {
+  const agent = await person("RC-OFFICE"), other = await person("RC-OTHER"), store = await shop("RC-S", agent);
+  // Inclusive dates in India, including the final second of the selected period.
+  const from = new Date("2026-10-09T18:30:00Z"), to = new Date("2026-10-19T18:30:00Z");
+  const within = new Date(+to - 1000), later = new Date(+to + 1000);
+  const order = (code, value, extra) => rawOrder(code, store, agent, { totalAmount: value, paidAmount: value, dueAmount: 0,
+    createdAt: from, products: [{ name: "Office spice", quantity: 200, uom: "packet", totalPrice: value, unitPrice: value / 200 }], ...extra });
+  await order("RC-DELIVERED", 45000, { delivery: { deliveredAt: within } });
+  await order("RC-PENDING", 5000, { delivery: { deliveredAt: to } });
+  await order("RC-OLD", 5000, { createdAt: new Date(+from - 1) });
+  await order("RC-CANCELLED", 500, { status: "CANCELLED", cancellation: { cancelledAt: within } });
+  await order("RC-TEAM", 900, { warehouseId: "TM-00000000000000B1", delivery: { deliveredAt: within } });
+  await rawOrder("RC-OTHER", store, other, { createdAt: from, delivery: { deliveredAt: within } });
+  const receipt = (orderId, amount, createdAt, verification) => ({ orderId, agentId: agent.agentId, amount, createdAt,
+    method: verification ? "CASH" : "RAZORPAY", ...(verification && { verification }) });
+  await Payment.collection.insertMany([
+    receipt("RC-DELIVERED", 10000, within), receipt("RC-DELIVERED", 999, to), receipt("RC-OLD", 4000, within),
+    receipt("RC-TEAM", 900, within), receipt("RC-CANCELLED", 200, within),
+    receipt("RC-DELIVERED", 2000, from, { status: "APPROVED", decidedAt: later, countedAt: within,
+      history: [{ status: "PENDING", at: from }, { status: "APPROVED", at: later }] }),
+    receipt("RC-DELIVERED", 13, from, { status: "REJECTED", decidedAt: within, history: [{ status: "REJECTED", at: within }] }),
+  ]);
+  const path = `/admin/analytics/product-sales?from=2026-10-10&to=2026-10-19&agentId=${agent.agentId}`;
+  const result = await call(path, admin());
+  assert.equal(result.status, 200, JSON.stringify(result.data));
+  const r = result.data.data.totals.reconciliation;
+  assert.deepEqual([r.orderValue, r.delivered, r.undelivered, r.collected, r.pendingVerification, r.deliveredBalance,
+    r.earlierDues, r.totalVerifiedCollected, r.pendingUnits[0].soldQuantity], [50000, 45000, 5000, 10000, 2000, 33000, 4000, 14000, 200]);
+  assert.equal(r.cutoff, to.toISOString());
+  assert.equal(reconciledValue(r), r.netOrderValue);
+  const team = await productSales({ from, to, warehouseId: "TM-00000000000000B1", agentIds: [agent.agentId] });
+  assert.deepEqual([team.totals.reconciliation.orderValue, team.totals.reconciliation.collected], [900, 900]);
+});
+
+test("historical sales accounts for returns at handover, dated refunds, amended orders and product discounts", async () => {
+  const a = await person("RC-RET"), s = await shop("RC-RET-S", a);
+  const from = new Date("2026-10-10T00:00:00Z"), to = new Date("2026-10-20T00:00:00Z");
+  const delivered = new Date("2026-10-12"), returned = new Date("2026-10-14"), refunded = new Date("2026-10-16");
+  const products = [new mongoose.Types.ObjectId(), new mongoose.Types.ObjectId()];
+  const lines = products.map((productId, index) => ({ productId, name: `Item ${index}`, quantity: 10, uom: "packet", totalPrice: 600 }));
+  await rawOrder("RC-RET-ORDER", s, a, { createdAt: from, totalAmount: 1000, products: lines, delivery: { deliveredAt: delivered } });
+  const entry = (returnId, createdAt, lineIndex, extra) => ({ returnId, orderId: "RC-RET-ORDER", agentId: a.agentId, consumerId: s.consumerId,
+    accountingPolicy: "OFFICE_REVIEW", createdAt, items: [{ lineIndex, quantity: 2 }], ...extra });
+  await Return.collection.insertMany([
+    entry("RC-DOOR", delivered, 0, { source: "AT_DELIVERY", status: "PICKED_UP", pickup: { pickedUpAt: delivered } }),
+    entry("RC-FIN", returned, 1, { status: "REFUND_PROCESSED", statusHistory: [{ status: "COMPLETED", changedAt: returned }], refund: { method: "CASH", amount: 80, processedAt: refunded } }),
+    entry("RC-FUTURE", returned, 1, { status: "REFUND_PROCESSED", statusHistory: [{ status: "COMPLETED", changedAt: to }], refund: { method: "ADJUSTMENT", amount: 50, processedAt: to } }),
+  ]);
+  await Payment.collection.insertMany([
+    { orderId: "RC-RET-ORDER", agentId: a.agentId, amount: 300, createdAt: from },
+    { orderId: "RC-RET-ORDER", agentId: a.agentId, amount: 50, createdAt: from, verification: { status: "PENDING" } },
+  ]);
+  const run = async (productId, end = to) => (await productSales({ from, to: end, agentId: a.agentId, productId })).totals.reconciliation;
+  const r = await run();
+  assert.deepEqual([r.orderValue, r.delivered, r.handoverReturns, r.credits, r.netOrderValue, r.refundsPaid, r.deliveredBalance, r.returnReviewBalance],
+    [1000, 900, 100, 80, 920, 80, 550, 100]);
+  assert.deepEqual(r.quantitiesByUnit[0], { uom: "packet", packetsPerChain: null, soldQuantity: 20, deliveredQuantity: 18, returnedQuantity: 4, netDeliveredQuantity: 16 });
+  assert.equal(reconciledValue(r), 920);
+  assert.equal((await run(null, refunded)).credits, 0);
+  const filtered = await Promise.all(products.map(product => run(String(product))));
+  assert.deepEqual(filtered.map(value => [value.orderValue, value.credits, value.deliveredBalance]), [[500, 0, 268.29], [500, 80, 281.71]]);
+  assert.deepEqual(filtered.map(value => Number(reconciledValue(value).toFixed(2))), [500, 420]);
+
+  await rawOrder("RC-AMENDED", s, a, { createdAt: from, status: "CANCELLED", cancellation: { cancelledAt: to }, totalAmount: 300,
+    products: [{ ...lines[0], quantity: 30, totalPrice: 300 }] });
+  await OrderModification.collection.insertOne({ orderId: "RC-AMENDED", revision: 1, createdAt: to, before: { totalAmount: 90,
+    products: [{ ...lines[0], quantity: 9, totalPrice: 90 }] } });
+  const amended = await run();
+  assert.deepEqual([amended.orderValue, amended.undelivered, amended.pendingBalance, amended.pendingUnits[0].soldQuantity], [1090, 90, 90, 9]);
+  assert.equal(reconciledValue(amended), amended.netOrderValue);
+  const afterCredit = await run(null, new Date(+to + 1));
+  assert.deepEqual([afterCredit.orderValue, afterCredit.credits, afterCredit.refundsPaid, afterCredit.netOrderValue, afterCredit.deliveredBalance],
+    [1000, 130, 80, 870, 500]);
+  assert.equal(reconciledValue(afterCredit), 870);
+
+  await Payment.collection.insertOne({ orderId: "RC-RET-ORDER", agentId: a.agentId, amount: 800, createdAt: refunded });
+  const settled = await run();
+  assert.deepEqual([settled.deliveredBalance, settled.returnReviewBalance, settled.excessCollections], [0, 0, 150]);
+  assert.equal(reconciledValue(settled), 1010);
 });
 
 test("product sales combines only selected agents within the authorized workspace", async () => {
@@ -4032,9 +4427,383 @@ test("product sales combines only selected agents within the authorized workspac
   assert.equal((await call(`/admin/analytics/product-sales?${params}`, token(a))).status, 403);
 });
 
+test("member sales follow the current team without changing order ownership or duplicating payments", async () => {
+  const source = "TM-00000000000000C1", destination = "TM-00000000000000C2";
+  const namedWarehouse = "WH-00000000000000C3";
+  const makeLeader = suffix => Employee.create({
+    employeeId: `HIST-E-${suffix}`, name: `Leader ${suffix}`, email: `history-${suffix}@test.invalid`, password: "hash",
+  });
+  const [first, second] = await Promise.all([makeLeader("first"), makeLeader("second")]);
+  await Warehouse.create([{ warehouseId: source, name: "First team", teamLeader: first._id },
+    { warehouseId: destination, name: "Second team", teamLeader: second._id }]);
+  const leaderToken = employee => jwt.sign({ id: String(employee._id), role: "EMPLOYEE" }, process.env.JWT_SECRET);
+  const moved = await person("HISTORY-A"), peer = await person("HISTORY-B", { warehouseId: source });
+  const store = await shop("HISTORY-S", moved);
+  const createdAt = new Date("2026-11-12T04:00:00Z");
+  const receipts = [
+    ["OLD-MAIN", moved, null, 11], ["OLD-TEAM", moved, source, 22],
+    ["WAREHOUSE", moved, namedWarehouse, 44], ["PEER", peer, source, 88],
+  ];
+  for (const [id, agent, warehouseId, amount] of receipts) {
+    await rawOrder(id, store, agent, { createdAt, warehouseId });
+    await Payment.collection.insertOne({ orderId: id, agentId: agent.agentId, amount, method: "RAZORPAY", createdAt });
+  }
+  const period = "?from=2026-11-01&to=2026-11-30";
+  const read = (team, credential, history = true) => call(
+    `/api/warehouses/${team}/product-sales${period}${history ? "&view=MEMBER_HISTORY" : ""}`, credential
+  );
+  const totals = result => {
+    assert.equal(result.status, 200, JSON.stringify(result.data));
+    const { orderValue, collected, orders } = result.data.data.totals;
+    return [orderValue, collected, orders];
+  };
+  const before = await read(destination, leaderToken(second));
+  assert.deepEqual(totals(before), [0, 0, 0]);
+  assert.deepEqual(before.data.agentOptions, []);
+  assert.deepEqual(totals(await read(source, leaderToken(first))), [100, 88, 1]);
+
+  for (const [expectedRevision, team] of [[0, source], [1, destination]]) {
+    const changed = await call(`/api/warehouses/${team}/staff/AGENT/${moved._id}`, admin(), "PUT",
+      { assigned: true, expectedRevision, requestId: id() });
+    assert.equal(changed.status, 200, JSON.stringify(changed.data));
+  }
+  await rawOrder("NEW-TEAM", store, moved, { createdAt, warehouseId: destination });
+  await Payment.collection.insertOne({ orderId: "NEW-TEAM", agentId: moved.agentId, amount: 33, method: "RAZORPAY", createdAt });
+
+  const after = await read(destination, leaderToken(second));
+  assert.deepEqual(totals(after), [300, 66, 3]);
+  assert.deepEqual(after.data.agentOptions.map(agent => agent.agentId), [moved.agentId]);
+  assert.deepEqual(totals(await read(source, leaderToken(first))), [100, 88, 1]);
+  assert.deepEqual(totals(await read(source, leaderToken(first), false)), [200, 110, 2]);
+  assert.deepEqual(totals(await read(destination, admin(), false)), [100, 33, 1]);
+  assert.deepEqual(totals(await call("/admin/analytics/product-sales" + period, admin())), [100, 11, 1]);
+  assert.equal((await read(destination, leaderToken(first))).status, 404);
+  assert.equal((await call(`/api/warehouses/${destination}/product-sales${period}&view=MEMBER_HISTORY&agentId=${peer.agentId}`, leaderToken(second))).status, 400);
+  assert.equal((await call("/admin/analytics/product-sales" + period + "&view=MEMBER_HISTORY", admin())).status, 403);
+  assert.equal((await Order.findOne({ orderId: "OLD-TEAM" }).lean()).warehouseId, source);
+  assert.equal(await Payment.countDocuments({ orderId: { $in: receipts.map(([orderId]) => orderId) } }), receipts.length);
+  assert.equal(await AdminAudit.countDocuments({ action: "CHANGE_WAREHOUSE_STAFF", outcome: "COMPLETED" }), 2);
+  await Warehouse.updateOne({ warehouseId: destination }, { $set: { teamGrants: { canViewWarehouseReports: true } } });
+  assert.equal((await read(destination, leaderToken(second))).status, 403);
+});
+
+test("team search and export filters use current members while preserving access to team records", async () => {
+  const team = "TM-00000000000000C4", otherTeam = "TM-00000000000000C5";
+  const leader = await Employee.create({
+    employeeId: "ROSTER-LEAD", name: "Roster leader", email: "roster-lead@test.invalid", password: "hash",
+    permissions: { canGetAllOrders: true, canViewBills: true },
+  });
+  const credential = jwt.sign({ id: String(leader._id), role: "EMPLOYEE" }, process.env.JWT_SECRET);
+  await Warehouse.create({ warehouseId: team, name: "Roster test", teamLeader: leader._id, teamCashVerification: true,
+    location: { latitude: 22.5, longitude: 88.3 } });
+  const [current, departed] = await Promise.all([
+    person("ROSTER-A", { name: "Current sales person", warehouseId: team }),
+    person("ROSTER-B", { name: "Departed sales person", warehouseId: otherTeam }),
+  ]);
+  const [assigned, external] = await Promise.all([partner("Assigned driver"), partner("External driver")]);
+  await DeliveryPartner.updateOne({ _id: assigned._id }, { $set: { warehouseId: team } });
+  await DeliveryPartner.updateOne({ _id: external._id }, { $set: { warehouseId: otherTeam } });
+  const store = await shop("ROSTER-STORE", departed, { currentAgentId: current.agentId });
+  await rawOrder("TEAM-INVOICE", store, departed, { warehouseId: team, status: "CONFIRMED" });
+  await rawOrder("TEAM-DRAFT", store, current, { warehouseId: team, status: "PLACED" });
+  await Invoice.collection.insertOne({ orderId: "TEAM-INVOICE", invoiceNumber: "TEAM-INV-1", totalAmount: 100, invoiceDate: new Date() });
+  await Payment.collection.insertOne({ orderId: "TEAM-INVOICE", agentId: departed.agentId, method: "CASH", amount: 10,
+    createdAt: new Date(), collectedBy: { id: departed.agentId, role: "AGENT" }, verification: { status: "PENDING" } });
+
+  const prefix = `/api/warehouses/${team}`;
+  const read = (path, user = credential) => call(prefix + path, user);
+  assert.equal((await read("/orders")).data.total, 2);
+  assert.equal((await read("/orders?q=Current%20sales")).data.total, 1);
+  assert.equal((await read("/orders?q=Departed%20sales")).data.total, 0);
+  assert.equal((await read(`/orders?q=${departed.agentId}`)).data.total, 0);
+  assert.equal((await read("/orders?q=TEAM-INVOICE")).data.total, 1);
+  assert.equal((await read(`/orders?agentId=${departed.agentId}`, admin())).data.total, 1);
+  assert.equal((await read("/bills")).data.total, 1);
+  assert.equal((await read(`/bills?q=${departed.agentId}`)).data.total, 0);
+
+  const invalidAgent = `agentId=${departed.agentId}`;
+  for (const path of ["/orders", "/orders/export", "/orders/nearest", "/order-history", "/bills", "/bills/download", "/cash-payments", "/product-sales", "/stores"]) {
+    assert.equal((await read(`${path}?${invalidAgent}`)).status, 400, path);
+  }
+  const bulk = await call(prefix + "/orders/bulk-confirmation/preview", credential, "POST",
+    { allFiltered: true, filters: { agentId: departed.agentId } });
+  assert.equal(bulk.status, 400);
+  const sales = await read("/product-sales");
+  assert.deepEqual(sales.data.agentOptions.map(agent => agent.agentId), [current.agentId]);
+  const cash = await read("/cash-payments");
+  assert.deepEqual(cash.data.agentOptions.map(agent => agent.agentId), [current.agentId]);
+  assert.equal(cash.data.data[0].orderId, "TEAM-INVOICE");
+  assert.deepEqual((await read("/delivery-partners")).data.partners.map(row => row.name), [assigned.name]);
+  assert.deepEqual((await read("/staff?role=DELIVERY_PARTNER&search=External")).data.staff, []);
+  assert.equal((await read("/staff?role=DELIVERY_PARTNER&view=eligible")).status, 403);
+  assert.equal((await call("/admin/order-workspace/options?type=agent", credential)).status, 403);
+  assert.equal((await read(`/orders?agentId=${departed.agentId}`, admin())).status, 200);
+});
+
+test("team member and India date filters apply to dashboard, records, collections and exports", async () => {
+  const warehouseId = "TM-00000000000000F4", otherTeam = "TM-00000000000000F5";
+  const leader = await Employee.create({ employeeId: "TEAM-FILTER", name: "Team filter lead", email: "team-filter@test.invalid", password: "hash" });
+  const auth = jwt.sign({ id: String(leader._id), role: "EMPLOYEE" }, process.env.JWT_SECRET);
+  await Warehouse.create({ warehouseId, name: "Filter team", teamLeader: leader._id, teamCashVerification: true,
+    teamGrants: { canViewDashboardSummary: true, canGetAllOrders: true, canViewStores: true, canViewBills: true,
+      canViewWarehouseReports: true, canManageTeamTargets: true, canViewDeliveryCodes: true } });
+  const [a, b, outsider] = await Promise.all([person("FILTER-MEMBER-A", { warehouseId }), person("FILTER-MEMBER-B", { warehouseId }),
+    person("FILTER-OUTSIDER", { warehouseId: otherTeam })]);
+  const [driver, otherDriver] = await Promise.all([partner("Team filter driver"), partner("External filter driver")]);
+  await DeliveryPartner.updateOne({ _id: driver._id }, { $set: { warehouseId } });
+  await DeliveryPartner.updateOne({ _id: otherDriver._id }, { $set: { warehouseId: otherTeam } });
+  const aStore = await shop("FILTER-STORE-A", a, { createdAt: new Date("2026-11-12T10:00:00Z") });
+  const bStore = await shop("FILTER-STORE-B", b, { createdAt: new Date("2026-11-13T10:00:00Z") });
+  const date = new Date("2026-11-12T10:00:00Z");
+  const nextDay = new Date("2026-11-12T18:30:00Z");
+  await rawOrder("VISIBLE-ORDER", aStore, a, { warehouseId, status: "ASSIGNED", createdAt: date, delivery: { partnerId: driver._id, assignedAt: date } });
+  await rawOrder("OTHER-MEMBER", bStore, b, { warehouseId, status: "ASSIGNED", createdAt: date, delivery: { partnerId: driver._id, assignedAt: date } });
+  await rawOrder("OUTSIDE-DATE", aStore, a, { warehouseId, status: "ASSIGNED", createdAt: nextDay, delivery: { partnerId: driver._id, assignedAt: nextDay } });
+  await rawOrder("OUTSIDE-TEAM", aStore, outsider, { warehouseId: otherTeam, status: "ASSIGNED", createdAt: date });
+  await Invoice.collection.insertMany([
+    { orderId: "VISIBLE-ORDER", invoiceNumber: "BILL-VISIBLE", totalAmount: 100, invoiceDate: date },
+    { orderId: "OUTSIDE-DATE", invoiceNumber: "BILL-LATER", totalAmount: 100, invoiceDate: nextDay },
+  ]);
+  await Payment.collection.insertMany([
+    { orderId: "VISIBLE-ORDER", method: "CASH", amount: 15, agentId: a.agentId, createdAt: date, collectedBy: { id: a.agentId, role: "AGENT" }, verification: { status: "PENDING" } },
+    { orderId: "OTHER-MEMBER", method: "CASH", amount: 25, agentId: b.agentId, createdAt: date, collectedBy: { id: b.agentId, role: "AGENT" }, verification: { status: "PENDING" } },
+  ]);
+  await Target.collection.insertMany([
+    { name: "Target included", teamWorkspaceId: warehouseId, type: "ORDER", assignedAgentIds: [a.agentId], startDate: date, endDate: nextDay, targetValue: 2 },
+    { name: "Target excluded", teamWorkspaceId: warehouseId, type: "ORDER", assignedAgentIds: [b.agentId], startDate: date, endDate: nextDay, targetValue: 2 },
+  ]);
+  const base = `/api/warehouses/${warehouseId}`;
+  const dates = "&from=2026-11-12&to=2026-11-12";
+  const filters = `?agentId=${a.agentId}${dates}`;
+  const options = await call(base + "/team-filter-options", auth);
+  assert.deepEqual(options.data.agents.map(row => row.agentId), [a.agentId, b.agentId]);
+  assert.deepEqual(options.data.partners.map(row => row.id), [String(driver._id)]);
+  const dashboard = (await call(base + "/dashboard" + filters, auth)).data;
+  assert.equal(dashboard.orders[0].count, 1);
+  assert.equal(dashboard.sales.orderValue, 100);
+  assert.equal(dashboard.activity.buckets[0].orders, 1);
+  assert.equal(dashboard.stores, 1);
+  assert.equal((await call(base + "/product-sales" + filters, auth)).data.data.totals.orderValue, 100);
+  assert.equal((await call(base + "/stores" + filters, auth)).data.total, 1);
+  assert.equal((await call(base + "/bills" + filters, auth)).data.total, 1);
+  const cash = (await call(base + "/cash-payments" + filters, auth)).data;
+  assert.equal(cash.count, 1);
+  assert.equal(cash.summary.pending.amount, 15);
+  assert.deepEqual((await call(base + "/targets" + filters, auth)).data.targets.map(row => row.name), ["Target included"]);
+  const deliveries = await call(base + "/orders" + filters + `&view=DELIVERIES&partnerId=${driver._id}`, auth);
+  assert.deepEqual(deliveries.data.orders.map(row => row.orderId), ["VISIBLE-ORDER"]);
+  assert.equal(deliveries.data.orders[0].partnerName, driver.name);
+  const forCodes = `${filters}&partnerId=${driver._id}`;
+  assert.deepEqual((await call(base + "/delivery-codes" + forCodes, auth)).data.orders.map(row => row.orderId), ["VISIBLE-ORDER"]);
+  assert.equal((await call(base + "/delivery-codes/reveal-all", auth, "POST", { filters: { agentId: a.agentId }, confirmed: true, expectedCount: 1 })).status, 403);
+  const csv = await fetch(origin + base + "/orders/export" + filters, { headers: { Authorization: `Bearer ${auth}` } });
+  assert.equal(csv.status, 200);
+  const text = await csv.text();
+  assert.match(text, /VISIBLE-ORDER/);
+  assert.doesNotMatch(text, /OTHER-MEMBER|OUTSIDE-DATE|OUTSIDE-TEAM/);
+  assert.equal((await call(base + "/orders" + filters + `&partnerId=${otherDriver._id}`, auth)).status, 400);
+  assert.equal((await call(base + "/dashboard?agentId=" + outsider.agentId + dates, auth)).status, 400);
+});
+
+test("office agent pickers default to active accounts while preserving inactive orders, bills and sales", async t => {
+  process.env.WAREHOUSE_MANAGEMENT_ENABLED = "true";
+  t.after(() => { delete process.env.WAREHOUSE_MANAGEMENT_ENABLED; });
+  const warehouseId = "WH-0000000000000039", teamId = "TM-00000000000000D1", otherTeam = "TM-00000000000000D2";
+  const leader = await Employee.create({ employeeId: "STATUS-LEADER", name: "Status lead", email: "status-lead@test.invalid", password: "hash" });
+  const auth = jwt.sign({ id: String(leader._id), role: "EMPLOYEE" }, process.env.JWT_SECRET);
+  const grants = { canViewBills: true, canGetAllOrders: true, canViewWarehouseReports: true };
+  await Warehouse.create([{ warehouseId, name: "Status warehouse" }, { warehouseId: teamId, name: "Status team", teamLeader: leader._id, teamGrants: grants },
+    { warehouseId: otherTeam, name: "Other status team" }]);
+  const [active, legacy, blocked, restricted, deactivated, deleted, pending, moved, foreign, localWarehouse, teamActive, teamBlocked] = await Promise.all([
+    person("PICK-ACTIVE"), person("PICK-LEGACY"), person("PICK-BLOCKED", { accessStatus: "BLOCKED" }), person("PICK-RESTRICTED"),
+    person("PICK-DEACTIVATED", { accessStatus: "DEACTIVATED" }), person("PICK-DELETED", { accessStatus: "DELETED" }),
+    person("PICK-PENDING", { status: "PENDING" }), person("PICK-MOVED", { warehouseId: otherTeam, accessStatus: "BLOCKED" }),
+    person("PICK-FOREIGN", { warehouseId: otherTeam, accessStatus: "BLOCKED" }), person("PICK-WH", { warehouseId, accessStatus: "DEACTIVATED" }),
+    person("PICK-TEAM-ACTIVE", { warehouseId: teamId }), person("PICK-TEAM-BLOCKED", { warehouseId: teamId, accessStatus: "BLOCKED" }),
+  ]);
+  await Agent.collection.updateOne({ _id: legacy._id }, { $unset: { accessStatus: "" } });
+  await Agent.collection.updateOne({ _id: restricted._id }, { $set: { accessStatus: "RESTRICTED" } });
+  const store = await shop("PICK-STORE", active);
+  const createdAt = new Date("2026-12-04T10:00:00Z");
+  for (const [agent, scope] of [[active, null], [blocked, null], [restricted, null], [deactivated, null], [deleted, null], [moved, null], [moved, teamId], [teamBlocked, teamId], [foreign, otherTeam], [localWarehouse, warehouseId]]) {
+    const orderId = `ORDER-${agent.agentId}-${scope || "MAIN"}`;
+    await rawOrder(orderId, store, agent, { warehouseId: scope, status: "CONFIRMED", createdAt, paidAmount: 30, dueAmount: 70 });
+    await Invoice.create({ orderId, invoiceNumber: orderId, totalAmount: 100, invoiceDate: createdAt });
+  }
+
+  const root = "/admin", team = `/api/warehouses/${teamId}`, named = `/api/warehouses/${warehouseId}`;
+  const credentials = admin();
+  const values = result => {
+    assert.equal(result.status, 200, JSON.stringify(result.data));
+    return result.data.options.map(option => option.value).sort();
+  };
+  const ids = (...agents) => agents.map(agent => agent.agentId).sort();
+  for (const path of ["/order-workspace/options", "/bills/options"]) {
+    const options = root + path + "?type=agent";
+    assert.deepEqual(values(await call(options + `&selected=${blocked.agentId}`, credentials)), ids(active, legacy));
+    assert.deepEqual(values(await call(options + "&agentStatus=BLOCKED", credentials)), ids(blocked, moved));
+    assert.deepEqual(values(await call(options + "&agentStatus=RESTRICTED", credentials)), ids(restricted));
+    assert.deepEqual(values(await call(options + "&agentStatus=DEACTIVATED", credentials)), ids(deactivated));
+    assert.deepEqual(values(await call(options + "&agentStatus=ALL", credentials)), ids(active, legacy, blocked, restricted, deactivated, pending, moved));
+    assert.equal((await call(options + "&agentStatus=UNSUPPORTED", credentials)).status, 400);
+  }
+  assert.deepEqual(values(await call(root + "/delivery-codes/options?type=agent", credentials)), ids(active));
+  assert.deepEqual(values(await call(root + "/delivery-codes/options?type=agent&agentStatus=BLOCKED", credentials)), ids(blocked, moved));
+  for (const path of ["/orders/options", "/bills/options"]) {
+    const options = team + path + "?type=agent";
+    assert.deepEqual(values(await call(options, auth)), ids(teamActive));
+    assert.deepEqual(values(await call(options + `&agentStatus=BLOCKED&selected=${moved.agentId}`, auth)), ids(teamBlocked));
+    assert.equal((await call(`/api/warehouses/${otherTeam}` + path + "?type=agent&agentStatus=ALL", auth)).status, 404);
+    assert.deepEqual(values(await call(named + path + "?type=agent&agentStatus=DEACTIVATED", credentials)), ids(localWarehouse));
+    assert.equal((await call(named + path + "?type=store", credentials)).status, 400);
+  }
+  const roster = await call(team + "/team-filter-options", auth);
+  assert.deepEqual(roster.data.agents.map(agent => [agent.agentId, agent.agentStatus]), [
+    [teamActive.agentId, "ACTIVE"], [teamBlocked.agentId, "BLOCKED"],
+  ]);
+
+  const date = "from=2026-12-04&to=2026-12-04";
+  const sales = await call(root + "/analytics/product-sales?" + date + "&agentStatus=ACTIVE", credentials);
+  assert.equal(sales.data.data.totals.orderValue, 600);
+  assert.equal(sales.data.agentOptions.find(agent => agent.agentId === restricted.agentId).agentStatus, "RESTRICTED");
+  assert.equal(sales.data.agentOptions.find(agent => agent.agentId === foreign.agentId), undefined);
+  const teamSales = await call(team + "/product-sales?" + date, auth);
+  assert.equal(teamSales.data.data.totals.orderValue, 200);
+  assert.deepEqual(teamSales.data.agentOptions.map(agent => agent.agentId), [teamActive.agentId, teamBlocked.agentId]);
+  assert.equal((await call(root + "/order-workspace?agentStatus=ACTIVE", credentials)).data.total, 6);
+  const bills = (await call(root + "/bills?agentStatus=ACTIVE", credentials)).data;
+  assert.equal(bills.total, 6);
+  assert.equal(bills.summary.dueAmount, 420);
+  for (const endpoint of ["/order-workspace", "/bills"]) {
+    assert.equal((await call(root + endpoint + "?agentId=" + blocked.agentId, credentials)).data.total, 1);
+  }
+  assert.equal(await Order.countDocuments(), 10);
+  assert.equal(await Invoice.countDocuments(), 10);
+});
+
+test("team delivery code reads and downloads apply India placement dates, current membership and saved order scope", async () => {
+  const warehouseId = "TM-00000000000000D8", otherTeam = "TM-00000000000000D9";
+  const leader = await Employee.create({ employeeId: "TEAM-CODES", name: "Code lead", email: "team-codes@test.invalid", password: "hash" });
+  const auth = jwt.sign({ id: String(leader._id), employeeId: leader.employeeId, role: "EMPLOYEE" }, process.env.JWT_SECRET);
+  const grants = { canGetAllOrders: true, canViewDeliveryCodes: true, canBulkRevealDeliveryCodes: true };
+  await Warehouse.create([{ warehouseId, name: "Code team", teamLeader: leader._id, teamGrants: grants },
+    { warehouseId: otherTeam, name: "Other code team" }]);
+  const [a, b, moved] = await Promise.all(["CODES-A", "CODES-B", "CODES-MOVED"].map(code => person(code, { warehouseId })));
+  const [aStore, bStore, movedStore] = await Promise.all([
+    shop("CODES-A-S", a, { deliveryCode: "010011" }),
+    shop("CODES-B-S", b, { deliveryCode: "020022" }),
+    shop("CODES-MOVED-S", moved, { deliveryCode: "030033" }),
+  ]);
+  const createdAt = new Date("2026-11-11T18:30:00Z");
+  const order = { warehouseId, status: "ASSIGNED", createdAt };
+  await rawOrder("CODES-SELECTED", aStore, a, order);
+  await rawOrder("CODES-SECOND-AGENT", bStore, b, order);
+  await rawOrder("CODES-LATER", aStore, a, { ...order, createdAt: new Date("2026-11-12T18:30:00Z") });
+  await rawOrder("CODES-MOVED-AGENT", movedStore, moved, order);
+  await rawOrder("CODES-FOREIGN", aStore, a, { ...order, warehouseId: otherTeam });
+  await rawOrder("CODES-DELIVERED", aStore, a, { ...order, status: "DELIVERED" });
+  await Agent.updateOne({ _id: moved._id }, { $set: { warehouseId: otherTeam } });
+
+  const base = `/api/warehouses/${warehouseId}/delivery-codes`;
+  const dates = { from: "2026-11-12", to: "2026-11-12" };
+  const list = ({ user = auth, ...query } = {}) => call(`${base}?${new URLSearchParams(query)}`, user);
+  const reveal = (orderId, user = auth) => call(`${base}/${orderId}/reveal`, user, "POST");
+  const ids = result => result.data.orders.map(row => row.orderId).sort();
+  const filters = { ...dates, agentId: a.agentId };
+  assert.deepEqual(ids(await list(dates)), ["CODES-SECOND-AGENT", "CODES-SELECTED"]);
+  const selected = await list({ ...filters, dateBasis: "CONFIRMED", view: "DELIVERIES" });
+  assert.deepEqual(ids(selected), ["CODES-SELECTED"]);
+  assert.equal(selected.data.orders[0].createdAt, createdAt.toISOString());
+  assert.equal(Object.hasOwn(selected.data.orders[0], "deliveryCode"), false);
+  assert.equal((await list({ ...dates, agentId: moved.agentId })).status, 400);
+  assert.equal((await list({ ...dates, from: "2026-11-13" })).status, 400);
+  assert.deepEqual(ids(await list({ ...dates, user: admin() })), ["CODES-MOVED-AGENT", "CODES-SECOND-AGENT", "CODES-SELECTED"]);
+  assert.deepEqual((await call(base + "/options?type=store&selected=CODES-MOVED-S", auth)).data.options.map(row => row.value).sort(), [aStore.consumerId, bStore.consumerId]);
+  assert.equal((await reveal("CODES-SELECTED")).data.deliveryCode, "010011");
+  assert.equal((await reveal("CODES-DELIVERED")).status, 409);
+  assert.equal((await reveal("CODES-MOVED-AGENT")).status, 404);
+  assert.equal((await reveal("CODES-FOREIGN")).status, 404);
+  assert.equal((await call(`/api/warehouses/${otherTeam}/delivery-codes`, auth)).status, 404);
+  assert.equal((await reveal("CODES-MOVED-AGENT", admin())).data.deliveryCode, "030033");
+
+  const bulk = await call(base + "/reveal-all", auth, "POST", { filters: dates, confirmed: true, expectedCount: 2 });
+  assert.deepEqual(bulk.data.codes.map(row => row.orderId).sort(), ["CODES-SECOND-AGENT", "CODES-SELECTED"]);
+  const download = (format, unmasked) => fetch(origin + base + "/export", { method: "POST",
+    headers: { Authorization: `Bearer ${auth}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ filters, format, unmasked, confirmed: true, expectedCount: 1 }) });
+  assert.equal((await download("xlsx", true)).status, 403);
+  const masked = await download("xlsx", false);
+  assert.equal(masked.status, 200);
+  assert.equal(masked.headers.get("x-delivery-code-count"), "1");
+  const strings = workbookParts(await masked.arrayBuffer()).get("xl/sharedStrings.xml");
+  assert.match(strings, /CODES-SELECTED/);
+  assert.match(strings, /12 Nov 2026/);
+  assert.match(strings, /Masked/);
+  assert.doesNotMatch(strings, /CODES-(SECOND-AGENT|LATER|MOVED-AGENT|FOREIGN|DELIVERED)|010011|020022|030033/);
+  await Warehouse.updateOne({ warehouseId }, { $set: { "teamGrants.canExportUnmaskedDeliveryCodes": true } });
+  const pdf = await download("pdf", true);
+  assert.equal(pdf.status, 200);
+  const task = invoicePdf(await pdf.arrayBuffer());
+  try {
+    const document = await task.promise;
+    const text = (await (await document.getPage(1)).getTextContent()).items.map(item => item.str).join(" ");
+    for (const expected of ["CODES-SELECTED", "010011", "12 Nov 2026", "Placed date (IST)"]) assert(text.includes(expected), text);
+    assert.doesNotMatch(text, /CODES-(SECOND-AGENT|LATER|MOVED-AGENT|FOREIGN|DELIVERED)|020022|030033/);
+  } finally { await task.destroy(); }
+  const audits = await AdminAudit.find({ "actor.id": leader.employeeId }).lean();
+  assert.equal(audits.filter(row => row.action === "EXPORT_DELIVERY_CODES" && row.details.warehouseId === warehouseId && row.details.count === 1).length, 2);
+  assert.doesNotMatch(JSON.stringify(audits), /010011|020022|030033/);
+  await Warehouse.updateOne({ warehouseId }, { $set: { "teamGrants.canViewDeliveryCodes": false } });
+  assert.equal((await list()).status, 403);
+  assert.equal((await reveal("CODES-SELECTED")).status, 403);
+  assert.equal((await download("xlsx", false)).status, 403);
+});
+
+test("team location monitoring is opt-in and only shows retained fixes for the current team roster", async () => {
+  const warehouseId = "TM-00000000000000F6", otherTeam = "TM-00000000000000F7";
+  const leader = await Employee.create({ employeeId: "LOCATION-LEAD", name: "Location lead", email: "locations@test.invalid", password: "hash" });
+  const auth = jwt.sign({ id: String(leader._id), role: "EMPLOYEE" }, process.env.JWT_SECRET);
+  await Warehouse.create([{ warehouseId, name: "Location team", teamLeader: leader._id }, { warehouseId: otherTeam, name: "Unrelated" }]);
+  const [live, stale, closed, departed, moved, blocked, expired] = await Promise.all([
+    person("LOC-LIVE", { warehouseId }), person("LOC-STALE", { warehouseId }), person("LOC-CLOSED", { warehouseId }),
+    person("LOC-DEPARTED", { warehouseId: otherTeam }), person("LOC-MOVED", { warehouseId }),
+    person("LOC-BLOCKED", { warehouseId, accessStatus: "BLOCKED" }), person("LOC-EXPIRED", { warehouseId }),
+  ]);
+  const driver = await partner("Location delivery partner");
+  await DeliveryPartner.updateOne({ _id: driver._id }, { $set: { warehouseId } });
+  const now = Date.now(), recent = new Date(now - 60_000), old = new Date(now - 7_200_000);
+  for (const [agent, scope, open, capturedAt] of [
+    [live, warehouseId, true, recent], [stale, warehouseId, true, old], [closed, warehouseId, false, recent],
+    [departed, warehouseId, true, recent], [moved, otherTeam, true, recent],
+    [blocked, warehouseId, true, recent], [expired, warehouseId, true, old],
+  ]) {
+    const shift = await AgentDuty.create({ agentId: agent.agentId, warehouseId: scope, open, startedAt: old, ...(open ? {} : { endedAt: new Date(now) }), deviceId: id() });
+    await AgentDutyPosition.create({ shiftId: shift._id, latitude: 22.51, longitude: 88.31, accuracy: 20, capturedAt,
+      expiresAt: new Date(now + (agent === expired ? -1000 : 86_400_000)) });
+  }
+  const url = `/api/warehouses/${warehouseId}/team-locations`;
+  assert.equal((await call(url, auth)).status, 403);
+  await Warehouse.updateOne({ warehouseId }, { $set: { teamGrants: { canTrackAgentLocations: true } } });
+  const result = await call(url, auth);
+  assert.equal(result.status, 200, JSON.stringify(result.data));
+  const rows = new Map(result.data.members.map(row => [row.id, row]));
+  assert.equal(rows.get(live.agentId).locationState, "LIVE");
+  assert.equal(rows.get(stale.agentId).locationState, "LAST_KNOWN");
+  assert.equal(rows.get(closed.agentId).availability, "OFF_DUTY");
+  assert.equal(rows.get(closed.agentId).locationState, "LAST_KNOWN");
+  for (const agent of [moved, blocked, expired]) assert.equal(rows.get(agent.agentId).lastLocation, null);
+  assert.equal(rows.has(departed.agentId), false);
+  assert.equal(rows.get(String(driver._id)).locationState, "NOT_TRACKED");
+  assert.equal((await call(`/api/warehouses/${otherTeam}/team-locations`, auth)).status, 404);
+  assert.equal((await call(`/api/warehouses/${warehouseId}/agent-duty`, auth)).status, 403);
+  await Warehouse.updateOne({ warehouseId }, { $set: { teamGrants: {} } });
+  assert.equal((await call(url, auth)).status, 403);
+});
+
 test("team sales targets use verified team receipts and can be edited or removed with an audit trail", async () => {
   const workspace = "TM-00000000000000B1", otherWorkspace = "TM-00000000000000B2";
   const a = await person("GOAL-A", { warehouseId: workspace });
+  const b = await person("GOAL-ZERO", { warehouseId: workspace });
   const other = await person("GOAL-B", { warehouseId: otherWorkspace });
   const store = await shop("GOAL-STORE", a);
   const employee = await Employee.create({ employeeId: "GOAL-LEAD", name: "Lead", email: "goal-lead@test.invalid", password: "hash" });
@@ -4059,6 +4828,14 @@ test("team sales targets use verified team receipts and can be edited or removed
   assert.equal((await call(today + "?includeTeamSales=true", token(other))).data.targets, undefined);
   const read = () => call(today + "?includeTeamSales=true", token(a));
   assert.equal((await read()).data.progress[0].achievedValue, 100);
+  const progress = async (query = "") => (await call(base + query, auth)).data.targets[0];
+  const before = await progress("?page=1");
+  assert.deepEqual(before.progress, {
+    goalValue: 301, achievedValue: 100, remainingValue: 201, achievementPercent: 33.22, completedAgents: 0,
+  });
+  assert.equal(before.agentProgress.find(row => row.agentId === b.agentId).remainingValue, 150.50);
+  assert.equal((await progress(`?agentId=${a.agentId}`)).progress.remainingValue, 50.50);
+  assert.equal((await call(base + "?page=1&page=2", auth)).status, 400);
   const edit = { name: "Revised sales goal", targetValue: 85.25, expectedRevision: 0, requestId: id() };
   assert.equal((await call(`/api/warehouses/${otherWorkspace}/targets/${targetId}`, auth, "PATCH", edit)).status, 404);
   assert.equal((await call(base, login(office))).status, 404);
@@ -4066,15 +4843,74 @@ test("team sales targets use verified team receipts and can be edited or removed
   assert.equal((await call(url, auth, "PATCH", edit)).status, 200);
   assert.equal((await call(url, auth, "PATCH", { ...edit, requestId: id() })).status, 409);
   assert.equal((await read()).data.progress[0].isCompleted, true);
-  assert.equal((await call(base, auth)).data.targets[0].completedAgents, 1);
+  const lowered = await progress();
+  assert.deepEqual(lowered.progress, {
+    goalValue: 170.50, achievedValue: 100, remainingValue: 85.25, achievementPercent: 50, completedAgents: 1,
+  });
+  assert.equal(lowered.agentProgress.find(row => row.agentId === a.agentId).achievementPercent, 117.30);
+  const raised = await call(url, auth, "PATCH", { ...edit, targetValue: 125, expectedRevision: 1, requestId: id() });
+  assert.equal(raised.status, 200);
+  assert.equal((await read()).data.progress[0].isCompleted, false);
+  assert.equal((await progress()).progress.remainingValue, 150);
   assert.equal(await AgentIncentiveLedger.countDocuments(), 0);
-  assert.equal((await call(url, auth, "DELETE", { expectedRevision: 1, requestId: id() })).status, 200);
+  await Warehouse.updateOne({ warehouseId: workspace }, { $set: { teamGrants: { canManageTeamTargets: false } } });
+  assert.equal((await call(url, auth, "PATCH", { ...edit, expectedRevision: 2, requestId: id() })).status, 403);
+  assert.equal((await call(url, auth, "DELETE", { expectedRevision: 2, requestId: id() })).status, 403);
+  await Warehouse.updateOne({ warehouseId: workspace }, { $set: { teamGrants: { canManageTeamTargets: true } } });
+  assert.equal((await call(url, auth, "DELETE", { expectedRevision: 2, requestId: id() })).status, 200);
   assert.equal((await call(base, auth)).data.targets.length, 0);
   assert.equal((await read()).data.targets, undefined);
   assert.ok((await Target.findById(targetId)).teamDeletedAt);
   const auditScope = { action: { $in: ["UPDATE_TEAM_TARGET", "DELETE_TEAM_TARGET"] }, "actor.id": employee.employeeId };
-  assert.equal(await AdminAudit.countDocuments({ ...auditScope, outcome: "COMPLETED" }), 2);
+  assert.equal(await AdminAudit.countDocuments({ ...auditScope, outcome: "COMPLETED" }), 3);
   assert.equal(await AdminAudit.countDocuments({ ...auditScope, outcome: "REFUSED" }), 1);
+});
+
+test("closed sales goals keep their own receipt cutoff and raising other team goals preserves completion history", async () => {
+  const workspace = "TM-00000000000000B3", otherWorkspace = "TM-00000000000000B4";
+  const a = await person("GOAL-HIST", { warehouseId: workspace });
+  const shopA = await shop("GOAL-HIST-S", a);
+  const user = await Employee.create({ employeeId: "GOAL-HIST-LEAD", name: "History lead", email: "history-goal@test.invalid", password: "hash" });
+  await Warehouse.create({ warehouseId: workspace, name: "History goals", teamLeader: user._id });
+  const auth = jwt.sign({ id: String(user._id), role: "EMPLOYEE" }, process.env.JWT_SECRET);
+  const base = `/api/warehouses/${workspace}/targets`;
+  const early = new Date("2026-11-12T08:00:00Z"), start = new Date("2026-11-12T09:00:00Z");
+  const middle = new Date("2026-11-12T10:00:00Z"), late = new Date("2026-11-12T11:00:00Z");
+  const setup = { teamWorkspaceId: workspace, assignedAgentIds: [a.agentId], rewardAmount: 0, period: "DAILY" };
+  const [first, second, foreign] = await Target.create([
+    { ...setup, type: "SALES", name: "Early window", targetValue: 100, startDate: early, endDate: middle, isActive: false },
+    { ...setup, type: "SALES", name: "Later window", targetValue: 100, startDate: start, endDate: late, isActive: false },
+    { ...setup, teamWorkspaceId: otherWorkspace, type: "SALES", name: "Other team", targetValue: 100, startDate: start, endDate: late },
+  ]);
+  await rawOrder("TARGET-BOUNDARY", shopA, a, { warehouseId: workspace, createdAt: start });
+  await Payment.collection.insertMany([
+    { orderId: "TARGET-BOUNDARY", agentId: a.agentId, amount: 25, method: "RAZORPAY", createdAt: start },
+    { orderId: "TARGET-BOUNDARY", agentId: a.agentId, amount: 35, method: "RAZORPAY", createdAt: middle },
+    { orderId: "TARGET-BOUNDARY", agentId: a.agentId, amount: 40, method: "RAZORPAY", createdAt: late },
+  ]);
+  const history = (await call(base + "?from=2026-11-12&to=2026-11-12&page=1", auth)).data.targets;
+  assert.deepEqual(history.map(row => [row.name, row.progress.achievedValue, row.editable]).sort(), [
+    ["Early window", 25, false], ["Later window", 60, false],
+  ]);
+  const edit = { expectedRevision: 0, name: "Edit attempt", targetValue: 105, requestId: id() };
+  assert.equal((await call(`${base}/${second.id}`, auth, "PATCH", edit)).status, 409);
+  assert.equal((await call(`${base}/${foreign.id}`, auth, "DELETE", { expectedRevision: 0, requestId: id() })).status, 404);
+  assert.equal((await Target.findById(foreign.id)).isActive, true);
+
+  const saved = await call(base, auth, "POST", { ...setup, type: "ORDER", name: "Units goal", targetValue: 5, requestId: id() });
+  assert.equal(saved.status, 200, JSON.stringify(saved.data));
+  const targetId = saved.data.target._id;
+  const original = await AgentTargetProgress.create({ targetId, agentId: a.agentId, type: "ORDER", achievedValue: 8, isCompleted: true });
+  assert.equal((await call(`${base}/${targetId}`, auth, "PATCH",
+    { ...edit, name: "Raised units goal", targetValue: 12, requestId: id() })).status, 200);
+  const active = (await call(base, auth)).data.targets.find(record => record._id === targetId);
+  assert.equal(active.progress.remainingValue, 4);
+  assert.equal(active.progress.completedAgents, 0);
+  const mobile = (await call("/targets/agent/today-target", token(a))).data.progress.find(row => row.targetId === targetId);
+  assert.equal(mobile.isCompleted, false);
+  assert.equal((await AgentTargetProgress.findById(original._id)).isCompleted, true);
+  assert.equal(await AgentIncentiveLedger.countDocuments(), 0);
+  assert.equal((await Target.findById(first.id)).targetValue, 100);
 });
 
 test("phone rate alerts use the authenticated recipient and omit private rates from the lock screen", async () => {
@@ -4172,6 +5008,7 @@ test("team leaders are scoped to their team across catalogue pricing, stock, ord
   assert.equal((await place(6)).status, 400);
   await waitForStoreRelease(s.consumerId);
   assert.equal((await call(first + "/invoice/" + orderId, auth)).status, 404);
+  await waitForStoreRelease(s.consumerId);
   const confirmed = await call(first + "/orders/" + orderId + "/confirm", auth, "PUT", { expectedRevision: 0 });
   assert.equal(confirmed.status, 200, JSON.stringify(confirmed.data));
   assert.equal(confirmed.data.assignment.assigned, false);
@@ -4214,6 +5051,48 @@ test("team leaders are scoped to their team across catalogue pricing, stock, ord
   assert.equal((await call(second + "/orders/" + orderId, login(other))).status, 404);
 });
 
+test("Admin team grants control team actions, roster reads and cross-team access", async () => {
+  const leader = await Employee.create({ employeeId: "GRANT-LEAD", name: "Team lead", email: "grant-lead@test.invalid", password: "hash",
+    permissions: { canGetAllOrders: true, canSetTargets: true } });
+  const staff = await Employee.create({ employeeId: "GRANT-STAFF", name: "Office staff", email: "grant-staff@test.invalid", password: "hash",
+    permissions: { canGetAllOrders: true } });
+  const login = employee => jwt.sign({ id: String(employee._id), employeeId: employee.employeeId, role: "EMPLOYEE" }, process.env.JWT_SECRET);
+  const leaderToken = login(leader);
+  const data = { name: "Permission test team", leaderId: String(leader._id), verifyCash: false,
+    teamGrants: { canGetAllOrders: true, canViewTeamMembers: true } };
+  const created = await call("/api/warehouses/teams", admin(), "POST", { ...data, requestId: id() });
+  assert.equal(created.status, 200, JSON.stringify(created.data));
+  const warehouseId = created.data.warehouseId, otherTeam = "TM-00000000000000AA";
+  await Warehouse.create({ warehouseId: otherTeam, name: "Private operations" });
+  const a = await person("GRANT-A", { warehouseId }), b = await person("GRANT-B", { warehouseId: otherTeam });
+  const store = await shop("GRANT-STORE", a);
+  await rawOrder("GRANT-OWN", store, a, { status: "PLACED", warehouseId });
+  await rawOrder("GRANT-OTHER", store, b, { warehouseId: otherTeam });
+  const path = `/api/warehouses/${warehouseId}`;
+  const roster = `${path}/staff?role=AGENT&view=assigned`;
+  assert.equal((await call("/employee/profile", leaderToken)).data.teamWorkspaceId, warehouseId);
+  assert.deepEqual((await call(roster, leaderToken)).data.staff.map(row => row.code), [a.agentId]);
+  assert.equal((await call(`${path}/staff?role=AGENT&view=eligible`, leaderToken)).status, 403);
+  assert.equal((await call(roster, login(staff))).status, 404);
+  assert.equal((await call(`/api/warehouses/${otherTeam}/orders`, leaderToken)).status, 404);
+  assert.equal((await call("/admin/order-workspace", leaderToken)).status, 403);
+  assert.deepEqual((await call(`${path}/orders`, leaderToken)).data.orders.map(row => row.orderId), ["GRANT-OWN"]);
+  assert.equal((await call(`${path}/order-history`, leaderToken)).status, 403);
+  assert.equal((await call(`${path}/rates`, leaderToken)).status, 403);
+  assert.equal((await call(`${path}/targets`, leaderToken)).status, 403);
+  assert.equal((await call(`${path}/orders/GRANT-OWN/confirm`, leaderToken, "PUT", {})).status, 403);
+  assert.equal((await call(`${path}/orders/GRANT-OWN/cancel`, leaderToken, "PUT", { reason: "Test" })).status, 403);
+  assert.equal((await call(path, leaderToken, "PATCH", { ...data, requestId: id() })).status, 403);
+  assert.equal((await call(path, admin(), "PATCH", { ...data, teamGrants: { canManageProducts: true }, requestId: id() })).status, 400);
+  const changed = await call(path, admin(), "PATCH", { ...data, teamGrants: { canManageTeamTargets: true }, requestId: id() });
+  assert.equal(changed.status, 200, JSON.stringify(changed.data));
+  assert.equal((await call(`${path}/orders`, leaderToken)).status, 403);
+  assert.equal((await call(roster, leaderToken)).status, 403);
+  assert.equal((await call(`${path}/targets`, leaderToken, "POST", { requestId: id(), name: "Granted goal", type: "ORDER", period: "DAILY", targetValue: 10 })).status, 200);
+  assert.equal((await call(`${path}/orders`, admin())).status, 200);
+  assert.equal((await Order.findOne({ orderId: "GRANT-OWN" })).status, "PLACED");
+});
+
 test("main bulk billing skips cancelled invoices while preserving bill history", async () => {
   const agent = await person("VOID-A"), shopRow = await shop("VOID-S", agent);
   for (const [id, status] of [["VOID-CANCELLED", "CANCELLED"], ["VOID-ISSUED", "CONFIRMED"]]) {
@@ -4221,7 +5100,13 @@ test("main bulk billing skips cancelled invoices while preserving bill history",
     await Invoice.create({ orderId: id, invoiceNumber: id, buyer: { name: "Test shop" }, totalAmount: 100,
       items: [{ name: "Spice", quantity: 1, unitPrice: 100, totalAmount: 100 }] });
   }
-  assert.equal((await call("/admin/bills", admin())).data.total, 2);
+  await rawOrder("VOID-INVOICE-ONLY", shopRow, agent, { status: "CONFIRMED" });
+  await Invoice.collection.insertOne({ orderId: "VOID-INVOICE-ONLY", invoiceNumber: "VOID-INVOICE-ONLY", status: "voided", totalAmount: 100,
+    items: [{ name: "Voided spice", quantity: 1, unitPrice: 100, totalAmount: 100 }] });
+  const history = await call("/admin/bills", admin());
+  assert.equal(history.data.total, 3);
+  assert.equal(history.data.eligibleTotal, 1);
+  assert.deepEqual(history.data.bills.filter(row => row.downloadEligible).map(row => row.orderId), ["VOID-ISSUED"]);
   const staff = await Employee.create({ employeeId: "VOID-E", name: "Billing", email: "billing@test.invalid", password: "hash", permissions: { canViewBills: true } });
   const staffToken = jwt.sign({ id: String(staff._id), employeeId: staff.employeeId, role: "EMPLOYEE" }, process.env.JWT_SECRET);
   for (const format of ["zip", "pdf"]) {
@@ -4230,6 +5115,78 @@ test("main bulk billing skips cancelled invoices while preserving bill history",
     assert.equal(response.headers.get("x-invoices-included"), "1");
     await response.arrayBuffer();
   }
+});
+
+test("selected invoice exports recheck all filters and permissions across pages in Main and team workspaces", async () => {
+  const agent = await person("SELECT-BILL-A"), outsider = await person("SELECT-BILL-X");
+  const store = await shop("SELECT-BILL-S", agent), otherStore = await shop("SELECT-BILL-T", outsider);
+  const billStaff = await Employee.create({ employeeId: "SELECT-BILL-E", name: "Bills staff", email: "selection@test.invalid", password: "hash", permissions: { canViewBills: true } });
+  const leader = await Employee.create({ employeeId: "SELECT-TEAM-E", name: "Billing leader", email: "selection-team@test.invalid", password: "hash" });
+  const team = "TM-00000000000000B2", otherTeam = "TM-00000000000000B3";
+  await Warehouse.create({ warehouseId: team, name: "Selection team", teamLeader: leader._id });
+  await Warehouse.create({ warehouseId: otherTeam, name: "Other team" });
+  await Agent.updateOne({ _id: agent._id }, { $set: { warehouseId: team } });
+  const tokenOf = employee => jwt.sign({ id: employee.id, role: "EMPLOYEE", employeeId: employee.employeeId }, process.env.JWT_SECRET);
+  const auth = tokenOf(billStaff), teamAuth = tokenOf(leader);
+  const issuedOn = new Date("2026-11-01T06:00:00Z");
+  const create = async (id, status, owner = agent, shopRow = store, extra = {}, date = issuedOn) => {
+    await rawOrder(id, shopRow, owner, { status, ...extra });
+    return (await Invoice.create({ orderId: id, invoiceNumber: id, invoiceDate: date, totalAmount: 100,
+      items: [{ name: id, quantity: 1, unitPrice: 100, totalAmount: 100 }] })).id;
+  };
+  const first = await create("SEL-FIRST", "CONFIRMED"), second = await create("SEL-SECOND", "SHIPPED");
+  const delivered = await create("SEL-DELIVERED", "DELIVERED"), cancelled = await create("SEL-CANCELLED", "CANCELLED");
+  const outside = await create("SEL-OUTSIDE", "CONFIRMED", outsider, otherStore);
+  const earlier = await create("SEL-EARLIER", "CONFIRMED", agent, store, {}, new Date("2026-10-01T06:00:00Z"));
+  const teamBill = await create("SEL-TEAM", "CONFIRMED", agent, store, { warehouseId: team });
+  const hiddenTeamBill = await create("SEL-OTHER-TEAM", "DELIVERED", outsider, otherStore, { warehouseId: otherTeam });
+  const filters = "consumerId=SELECT-BILL-S&agentId=SELECT-BILL-A&q=SEL&from=2026-11-01&to=2026-11-01&excludeDelivered=true";
+  const base = "/admin/bills";
+  const list = await call(`${base}?${filters}&pageSize=1`, auth);
+  assert.equal(list.data.total, 3); assert.equal(list.data.eligibleTotal, 2);
+  assert.equal(list.data.pages, 3); assert.equal(list.data.bills.length, 1);
+  const exactSelection = await call(`${base}/selection?${filters}&page=2`, auth);
+  assert.deepEqual(new Set(exactSelection.data.invoiceIds), new Set([first, second]));
+  assert.equal((await call(`${base}/selection`, token(agent))).status, 403);
+  assert.equal((await call(`${base}/selection?excludeDelivered=maybe`, auth)).status, 400);
+  assert.equal((await call(`${base}/download?${filters}`, auth, "POST", { invoiceIds: [] })).status, 400);
+  assert.equal((await call(`${base}/download?${filters}`, auth, "POST", { invoiceIds: [{ $ne: null }] })).status, 400);
+  assert.equal((await call(`${base}/download?${filters}`, token(agent), "POST", { invoiceIds: [first] })).status, 403);
+
+  // It was eligible when selected and cancelled before the export request.
+  await Order.updateOne({ orderId: "SEL-SECOND" }, { $set: { status: "CANCELLED" } });
+  const download = (path, auth, invoiceIds) => fetch(`${origin}${path}`, { method: "POST", headers: {
+    Authorization: `Bearer ${auth}`, "Content-Type": "application/json",
+  }, body: JSON.stringify({ invoiceIds }) });
+  const selected = await download(`${base}/download?${filters}&format=pdf&page=2`, auth, [first, first.toUpperCase(), second, delivered, cancelled, outside, earlier, teamBill]);
+  assert.equal(selected.status, 200); assert.equal(selected.headers.get("x-invoices-included"), "1");
+  assert.equal(selected.headers.get("x-invoices-excluded"), "6");
+  const content = await readInvoiceText(await selected.arrayBuffer());
+  assert.match(content, /SEL-FIRST/);
+  assert.doesNotMatch(content, /SEL-SECOND|SEL-DELIVERED|SEL-CANCELLED|SEL-OUTSIDE|SEL-EARLIER|SEL-TEAM/);
+  assert.equal((await call(`${base}/download?${filters}&format=zip`, auth, "POST", { invoiceIds: [cancelled] })).status, 404);
+
+  const scoped = `/api/warehouses/${team}/bills`;
+  assert.deepEqual((await call(`${scoped}/selection`, teamAuth)).data.invoiceIds, [teamBill]);
+  assert.equal((await call(`/api/warehouses/${otherTeam}/bills/selection`, teamAuth)).status, 404);
+  const teamZip = await download(`${scoped}/download?format=zip`, teamAuth, [teamBill, first, hiddenTeamBill]);
+  assert.equal(teamZip.status, 200); assert.equal(teamZip.headers.get("x-invoices-included"), "1");
+  assert.equal(teamZip.headers.get("x-invoices-excluded"), "2");
+  const archive = Buffer.from(await teamZip.arrayBuffer());
+  assert.match(archive.toString("latin1"), /SEL-TEAM/);
+  assert.doesNotMatch(archive.toString("latin1"), /SEL-OTHER-TEAM|SEL-FIRST/);
+
+  const copyPages = PDFDocument.prototype.copyPages;
+  PDFDocument.prototype.copyPages = async function (...args) {
+    const pages = await copyPages.apply(this, args);
+    await Order.updateOne({ orderId: "SEL-FIRST" }, { $set: { status: "CANCELLED" } });
+    return pages;
+  };
+  try {
+    const changed = await download(`${base}/download?${filters}&format=pdf`, auth, [first]);
+    assert.equal(changed.status, 409);
+    assert.match((await changed.json()).message, /changed while the download was prepared/);
+  } finally { PDFDocument.prototype.copyPages = copyPages; }
 });
 
 test("team moves preserve pending orders, pickups and store access and leaderboard counts team orders only", async () => {
@@ -4261,6 +5218,7 @@ test("team moves preserve pending orders, pickups and store access and leaderboa
   assert.equal((await call("/agent/store/my-stores", token(a))).status, 200);
   assert.deepEqual((await call(path + "/order-history", employeeToken)).data.orders.map(row => row.orderId), [oldOrder.orderId]);
   assert.equal((await call(path + "/orders/" + oldOrder.orderId + "/cancel", employeeToken, "PUT", { reason: "Scoped history" })).status, 404);
+  await waitForStoreRelease(ownedStore.consumerId);
   assert.equal((await call(path + "/order-history", token(a))).status, 403);
   const credential = partnerToken(driver);
   assert.deepEqual((await call("/delivery-partner/orders?view=mobile-planning", credential)).data.data.map(row => row.orderId), [oldOrder.orderId]);

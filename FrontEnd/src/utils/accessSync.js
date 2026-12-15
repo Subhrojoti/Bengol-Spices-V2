@@ -25,7 +25,7 @@ export const permissionSignature = (permissions) =>
  * @returns {{action: "none"|"signout", reason?: string, message?: string,
  *            permissions?: object}}
  */
-export const evaluateAccess = ({ result, baseline }) => {
+export const evaluateAccess = ({ result, baseline, teamAccess = "" }) => {
   if (!result?.ok) {
     // Offline, timed out or the server erred — say nothing and retry later.
     if (result?.reason === "INVALID_SESSION") {
@@ -51,7 +51,7 @@ export const evaluateAccess = ({ result, baseline }) => {
 
   const current = permissionSignature(employee.permissions);
 
-  if (baseline !== null && baseline !== undefined && current !== baseline) {
+  if ((result.teamAccess || "") !== teamAccess || (baseline !== null && baseline !== undefined && current !== baseline)) {
     return {
       action: "signout",
       reason: "PERMISSIONS_CHANGED",

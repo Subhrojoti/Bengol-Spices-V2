@@ -29,7 +29,7 @@ export async function confirmPlacedOrder({ orderId, user, expectedRevision, ware
   const assignment = { assigned: Boolean(partner), partnerId: partner?._id || null,
     warning: partner ? null : "Order confirmed without a delivery partner. Assign an active partner in Dispatch." };
   const { confirmed, invoice } = await mongoose.connection.transaction(async session => {
-    await guardTeam(warehouseId, user, session);
+    await guardTeam(warehouseId, user, session, ["canGetAllOrders", "canConfirmOrders"]);
     if (partner) await guardPartnerAssignment(partner._id, session, warehouseId);
     const confirmed = await Order.findOneAndUpdate({ _id: order._id, ...scope, status: "PLACED",
       ...(expectedRevision !== undefined && { revision: expectedRevision === 0 ? { $in: [0, null] } : expectedRevision }),
