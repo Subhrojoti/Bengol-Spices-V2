@@ -279,8 +279,11 @@ export const approveDeliveryPartner = async (req, res) => {
       });
     }
 
-    partner.status = "ACTIVE";
-    await partner.save();
+    if (partner.status === "INACTIVE") {
+      return res.status(409).json({ success: false, message: "Use Manage access to reactivate this delivery partner." });
+    }
+    const approved = await DeliveryPartner.updateOne({ _id: partner._id, status: partner.status }, { $set: { status: "ACTIVE" } });
+    if (!approved.matchedCount) return res.status(409).json({ success: false, message: "This account's status changed. Refresh and try again." });
 
     // No email on file is not a failure: they sign in with their phone
     const emailSent = partner.email
@@ -332,8 +335,11 @@ export const rejectDeliveryPartner = async (req, res) => {
       });
     }
 
-    partner.status = "REJECTED";
-    await partner.save();
+    if (["ACTIVE", "INACTIVE"].includes(partner.status)) {
+      return res.status(409).json({ success: false, message: "Use Manage access for existing delivery partner accounts." });
+    }
+    const rejected = await DeliveryPartner.updateOne({ _id: partner._id, status: partner.status }, { $set: { status: "REJECTED" } });
+    if (!rejected.matchedCount) return res.status(409).json({ success: false, message: "This account's status changed. Refresh and try again." });
 
     // 📧 Send rejection mail
     const emailSent = partner.email

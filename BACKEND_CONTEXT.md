@@ -1329,6 +1329,27 @@ These changes supersede the corresponding original-review descriptions below:
   test agent and its unshared store/transaction/target/incentive graph. It retains
   deletion receipts, refuses shared/handed-over data and uses a durable media
   deletion outbox. See TEST_DATA_CLEANUP.md before touching this destructive path.
+- Agent and delivery-partner management now includes an outstanding-work review
+  for access changes and test cleanup. The same checks run again when a request
+  commits. Open orders, returns, unverified receipts and unresolved online
+  payments are listed separately. Normal agent account removal also requires
+  current stores to be transferred or archived.
+- Authorized staff can release a delivery partner's pre-dispatch assignment.
+  It returns the order to Confirmed, records the release in order and delivery
+  history, and preserves the invoice, inventory and payments. Orders already
+  in transit and assignments with an unresolved partner QR follow their
+  existing resolution workflows. Warehouse authorization applies.
+- Delivery partner deactivation revokes sessions, and reactivation requires
+  fresh sign-in. Account-only test partner deletion retains business history
+  and files while removing the login, its dispatch mappings and personal
+  notifications. Delivery performance can load retained history for the
+  removed partner using the deletion receipt. Full test-data cleanup remains
+  a separate guarded operation. Existing records require no data migration.
+  Employee reviews hide restricted warehouse and team work while retaining
+  the blocker. Full partner cleanup involving workspace orders requires Admin.
+  Agent cleanup preserves named warehouse orders to avoid restoring stock
+  to Main. Offline receipts and new returns recheck active collector or
+  initiator access in the write transaction.
 - Store `registeredBy` remains the original creator; `currentAgentId` is the
   responsible agent, falling back to registeredBy for legacy stores. Shared
   storeAccess.service.js governs agent operational/history access. Original

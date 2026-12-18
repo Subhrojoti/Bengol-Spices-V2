@@ -35,6 +35,7 @@ const FILTERS = [
   { key: "ALL", label: "All" },
   { key: "PENDING", label: "Pending" },
   { key: "ACTIVE", label: "Active" },
+  { key: "INACTIVE", label: "Inactive" },
   { key: "REJECTED", label: "Rejected" },
 ];
 
@@ -154,7 +155,7 @@ export default function DeliveryApproval() {
   }, [load]);
 
   const counts = useMemo(() => {
-    const base = { ALL: partners.length, PENDING: 0, ACTIVE: 0, REJECTED: 0 };
+    const base = { ALL: partners.length, PENDING: 0, ACTIVE: 0, INACTIVE: 0, REJECTED: 0 };
     partners.forEach((p) => {
       if (base[p.status] !== undefined) base[p.status] += 1;
     });
@@ -372,7 +373,8 @@ export default function DeliveryApproval() {
                         </td>
 
                         <td className="px-5 py-3.5">
-                          <div className="flex items-center justify-end gap-2">
+                          <div className="flex flex-wrap items-center justify-end gap-2">
+                            {mayCleanup && <button onClick={() => setCleanup({ partner, initialAccess: true })} className="rounded-lg border border-slate-200 px-3 py-1.5 text-[13px] font-semibold text-slate-700 hover:bg-slate-50">Manage access</button>}
                             {mayCleanup && <button onClick={() => setCleanup({ partner })} className="rounded-lg border border-rose-200 px-3 py-1.5 text-[13px] font-semibold text-rose-600 hover:bg-rose-50">Delete test partner</button>}
                             {partner.status === "PENDING" && (
                               <>
@@ -541,7 +543,9 @@ export default function DeliveryApproval() {
         )}
       </div>
 
-      {mayCleanup && cleanup && <DeliveryPartnerDeletion key={cleanup.partner?._id || "history"} partner={cleanup.partner} onClose={() => setCleanup(null)} onDeleted={id => { setPartners(current => current.filter(p => p._id !== id)); setOpenRow(null); }} />}
+      {mayCleanup && cleanup && <DeliveryPartnerDeletion key={cleanup.partner?._id || "history"} partner={cleanup.partner} initialAccess={cleanup.initialAccess} onClose={() => setCleanup(null)}
+        onStatusChanged={(id, status) => setPartners(current => current.map(p => p._id === id ? { ...p, status } : p))}
+        onDeleted={id => { setPartners(current => current.filter(p => p._id !== id)); setOpenRow(null); }} />}
       <ConfirmDialog
         open={Boolean(pendingAction)}
         busy={busy}

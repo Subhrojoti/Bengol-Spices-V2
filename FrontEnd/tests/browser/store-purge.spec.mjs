@@ -1,5 +1,5 @@
 import { test, expect } from "@playwright/test";
-import { installFixtures, stores } from "./admin-fixtures.mjs";
+import { agents, installFixtures, stores } from "./admin-fixtures.mjs";
 
 const errorsByPage = new WeakMap();
 test.beforeEach(({ page }) => { const errors = []; errorsByPage.set(page, errors); page.on("pageerror", error => errors.push(error.message)); });
@@ -32,6 +32,34 @@ const fillConfirmation = async (dialog) => {
   await dialog.getByLabel("Confirm permanent deletion phrase", { exact: true }).fill("DELETE TEST STORE");
   await dialog.getByRole("checkbox").check();
 };
+
+test("Agent deactivation shows the blocking order and requires a clean refreshed review", async ({ context, page }) => {
+  const agent = agents[0];
+  const url = `/admin/agents/${agent.agentId}`;
+  let resolved = false;
+  const network = await setup(context, {
+    [`${url}/access-review`]: route => route.fulfill({ json: {
+      allowed: resolved, orders: { rows: resolved ? [] : [{ _id: "open-order", orderId: "ORDER-TO-RESOLVE", status: "PLACED" }] },
+    } }),
+    [`${url}/access`]: route => route.fulfill({ json: { message: "Agent access updated.", accessStatus: "DEACTIVATED" } }),
+  });
+  await page.goto("/admin/agent");
+  await page.getByRole("button", { name: "Manage", exact: true }).first().click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("button", { name: "Deactivate", exact: true }).click();
+  const checklist = dialog.getByRole("region", { name: "Outstanding work checklist" });
+  await expect(checklist).toContainText("ORDER-TO-RESOLVE");
+  await expect(checklist.getByRole("link", { name: "Open order" })).toHaveAttribute("href", "/admin/order-management?order=ORDER-TO-RESOLVE");
+  await dialog.getByLabel("Reason", { exact: true }).fill("No longer active");
+  const confirm = dialog.getByRole("button", { name: "Confirm", exact: true });
+  await expect(confirm).toBeDisabled();
+  resolved = true;
+  await dialog.getByRole("button", { name: "Refresh review", exact: true }).click();
+  await confirm.click();
+  await expect(page.getByText("Agent access updated.")).toBeVisible();
+  expect(network.requests.filter(request => request.method === "POST" && request.path === `${url}/access`)).toHaveLength(1);
+  expect(network.unknown).toEqual([]);
+});
 
 test("store-only cleanup requires the reviewed store, phrase and test-data confirmation, and never calls agent deletion", async ({ context, page }) => {
   const network = await setup(context), dialog = await openReview(page);

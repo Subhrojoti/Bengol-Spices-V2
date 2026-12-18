@@ -86,6 +86,11 @@ export const initiateReturn = async (req, res) => {
         if (productIds.length) await Product.updateMany({ _id: { $in: productIds } }, { $inc: { catalogueWriteVersion: 1 } }, { session, timestamps: false });
         const atDelivery = actor.role === "DELIVERY_PARTNER";
         if (atDelivery) await guardPartnerAssignment(req.user.id, session, req.user.warehouseId ?? null);
+        else {
+          const agent = await Agent.updateOne({ agentId: actor.id, status: "APPROVED", accessStatus: { $in: [null, "ACTIVE"] } },
+            { $inc: { managementVersion: 1 } }, { session, timestamps: false });
+          if (!agent.matchedCount) throw Object.assign(new Error("Your account access changed. Contact the office."), { status: 403 });
+        }
         const year = new Date().getFullYear();
         const counter = await Counter.findOneAndUpdate({ _id: "return-" + year }, { $inc: { seq: 1 } }, { new: true, upsert: true, session });
         const returnId = "RET" + year + "-" + String(counter.seq).padStart(4, "0");

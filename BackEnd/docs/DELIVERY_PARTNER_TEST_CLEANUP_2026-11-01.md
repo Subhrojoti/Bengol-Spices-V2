@@ -2,6 +2,14 @@
 
 1 November 2026. Local implementation; no production deletion or deployment.
 
+19 December 2026 update. The delivery partner list now includes **Manage access**.
+The review lists open orders, pickups and unsettled collections. An authorized
+user can release an assignment before dispatch, deactivate the account, or remove
+a test login while retaining business history. Full cleanup and the account review
+use the existing `canManageDeliveryPartners` permission. Releasing assignments
+also requires dispatch authorization in the order's workspace. See the current
+staff-removal notes in [BACKEND_CONTEXT.md](../../BACKEND_CONTEXT.md).
+
 ## Request and location
 
 The owner requested a deletion option like test-agent cleanup and explicitly
@@ -10,8 +18,8 @@ previously offered approval/rejection and account details without deletion.
 
 Admin path: **Delivery Partner → Partner Approval → Delete test partner**.
 **Cleanup history** on that tab keeps recent successful receipts and file retry
-controls after the account disappears. Employees cannot use either control;
-preview, execution and cleanup retry independently require Admin on the backend.
+controls after the account disappears. Preview, execution and cleanup retry
+independently enforce the partner management permission on the backend.
 
 ## Scope and safeguards
 

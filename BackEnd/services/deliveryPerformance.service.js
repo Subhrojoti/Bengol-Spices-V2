@@ -2,6 +2,7 @@ import Order from "../models/Order.js";
 import Payment from "../models/Payment.js";
 import DeliveryPartner from "../models/DeliveryPartner.js";
 import Agent from "../models/Agent.js";
+import AdminAudit from "../models/AdminAudit.js";
 import { orderDateFilter, orderDateOf } from "../utils/orderReportDates.js";
 
 const bad = message => { throw Object.assign(new Error(message), { status: 400 }); };
@@ -33,6 +34,9 @@ export const responsibilityStages = (detail = false) => [
 const failureCount = id => ({ $size: { $filter: { input: "$events", as: "e", cond: { $and: [{ $eq: [asId("$$e.partnerId"), id] }, { $eq: ["$$e.action", "COULD_NOT_DELIVER"] }] } } } });
 const pending = { $not: [{ $in: ["$status", ["DELIVERED", "CANCELLED"]] }] };
 const round = value => Math.round((Number(value) || 0) * 100) / 100;
+const removedPartnerReceipts = (ids) => AdminAudit.find({
+  sourcePartnerId: { $in: ids }, action: "DELIVERY_PARTNER_ACCESS", outcome: "COMPLETED", "details.to": "DELETED",
+}).select("sourcePartnerId details.partner.name").lean();
 
 export async function deliveryPerformance(query) {
   const filter = performanceDates(query);
@@ -68,7 +72,11 @@ export async function deliveryPerformance(query) {
     Order.countDocuments({ $and: [filter, { status: { $nin: ["DELIVERED", "CANCELLED"] }, "delivery.partnerId": null }] }),
   ]);
   const byId = new Map(rows.map(row => [row._id, row])), moneyById = new Map(receipts.map(row => [row._id, row]));
-  const output = partners.map(partner => {
+  const currentIds = new Set(partners.map(partner => String(partner._id)));
+  const removedIds = [...new Set([...byId.keys(), ...moneyById.keys()])].filter(id => id && !currentIds.has(id));
+  const removed = removedIds.length ? await removedPartnerReceipts(removedIds) : [];
+  const formerPartners = removed.map(record => ({ _id: record.sourcePartnerId, name: record.details.partner.name, status: "DELETED" }));
+  const output = [...partners, ...formerPartners].map(partner => {
     const row = byId.get(String(partner._id)) || { historicalOrders: 0, currentOrders: 0, delivered: 0, pending: 0, cancelled: 0, reassignedAway: 0, failedAttempts: 0, distinctFailedOrders: 0 };
     const money = moneyById.get(String(partner._id)) || {};
     return { ...row, partnerId: partner._id, name: partner.name, phone: partner.phone, status: partner.status,
@@ -83,7 +91,11 @@ export async function partnerOrders(partnerId, query) {
   if (!["ALL", "DELIVERED", "PENDING", "FAILED", "CANCELLED", "REASSIGNED"].includes(scope)) bad("Invalid delivery scope");
   const rawPage = text(query, "page", 7) || "1";
   if (!/^\d+$/.test(rawPage) || Number(rawPage) < 1 || Number(rawPage) > 1000000) bad("Invalid page");
-  const partner = await DeliveryPartner.findById(partnerId).select("name phone status").lean();
+  let partner = await DeliveryPartner.findById(partnerId).select("name phone status").lean();
+  if (!partner) {
+    const [receipt] = await removedPartnerReceipts([partnerId]);
+    if (receipt) partner = { _id: receipt.sourcePartnerId, name: receipt.details.partner.name, status: "DELETED" };
+  }
   if (!partner) throw Object.assign(new Error("Delivery partner not found"), { status: 404 });
   partnerId = String(partner._id);
   if (search) {

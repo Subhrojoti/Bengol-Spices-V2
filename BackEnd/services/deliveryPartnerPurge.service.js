@@ -22,6 +22,7 @@ import { monthKeyOf } from "../utils/salesTarget.js";
 import { invoicePublicId } from "../utils/uploadPdf.js";
 import { invoiceFileName } from "../utils/invoiceNumber.js";
 import { managerOf } from "./storeAccess.service.js";
+import { staffRemovalReview, removalBlockers } from "./staffRemovalReview.service.js";
 
 const ids = rows => rows.map(row => row._id);
 const load = async (model, filter, session) => {
@@ -31,7 +32,7 @@ const load = async (model, filter, session) => {
 };
 const dateOf = value => value ? new Date(value).getTime() : NaN;
 const planPurge = async (partnerId, session = null) => {
-  if (typeof partnerId !== "string" || !/^[a-f0-9]{24}$/i.test(partnerId)) refuse("A valid delivery partner ID is required");
+  if (typeof partnerId !== "string" || !/^[a-f0-9]{24}$/.test(partnerId)) refuse("Use the delivery partner ID shown in the review.");
   const partner = await DeliveryPartner.findById(partnerId).select("+activityVersion").session(session).lean();
   if (!partner) refuse("Delivery partner not found", 404);
   const collected = await load(Payment, { "collectedBy.role": "DELIVERY_PARTNER", "collectedBy.id": partnerId }, session);
@@ -46,10 +47,18 @@ const planPurge = async (partnerId, session = null) => {
   const gateways = await load(GatewayPayment, { $or: [reference, { razorpayOrderId: { $in: payments.map(p => p.razorpayOrderId).filter(Boolean) } }, { razorpayPaymentIds: { $in: payments.map(p => p.razorpayPaymentId).filter(Boolean) } }] }, session);
   const stores = await load(Store, { consumerId: { $in: consumerIds } }, session);
   const blockers = [], foreign = value => value && String(value) !== partnerId;
+  const work = await staffRemovalReview("DELIVERY_PARTNER", partnerId, { session });
+  blockers.push(...removalBlockers(work));
   if ([...collected, ...ownEvents, ...pickups].some(row => !row.orderId) || linkedIds.some(id => !orderIds.includes(id))) blockers.push("Some collections or delivery records have no linked order. Review those records before cleanup.");
   if (orders.some(o => o.status !== "CANCELLED")) blockers.push("Cancel all linked test orders before cleanup. Active and delivered orders cannot be deleted here.");
   if (returns.some(r => !["CANCELLED", "COMPLETED", "REFUND_PROCESSED"].includes(r.status))) blockers.push("Close or cancel linked return pickups before cleanup.");
-  if (orders.some(o => foreign(o.delivery?.partnerId) || (o.assignmentHistory || []).some(a => foreign(a.partnerId) || foreign(a.previousPartnerId))) || returns.some(r => foreign(r.pickup?.partnerId)) || events.some(e => foreign(e.partnerId) || e.by?.role === "DELIVERY_PARTNER" && foreign(e.by.id)) || payments.some(p => p.collectedBy?.role === "DELIVERY_PARTNER" && foreign(p.collectedBy.id))) blockers.push("Linked business history involves another delivery partner. Shared records must be reviewed separately.");
+  const sharedOrders = new Set([
+    ...orders.filter(o => foreign(o.delivery?.partnerId) || (o.assignmentHistory || []).some(a => foreign(a.partnerId) || foreign(a.previousPartnerId))),
+    ...returns.filter(r => foreign(r.pickup?.partnerId)),
+    ...events.filter(e => foreign(e.partnerId) || e.by?.role === "DELIVERY_PARTNER" && foreign(e.by.id)),
+    ...payments.filter(p => p.collectedBy?.role === "DELIVERY_PARTNER" && foreign(p.collectedBy.id)),
+  ].map(row => row.orderId));
+  if (sharedOrders.size) blockers.push("Linked business history involves another delivery partner. Use account-only removal to retain these records.");
   const storeMap = new Map(stores.map(s => [s.consumerId, s]));
   if (stores.some(s => managerOf(s) !== s.registeredBy) || orders.some(o => storeMap.get(o.consumerId)?.registeredBy !== o.agentId)) blockers.push("Transferred stores or shared-agent history require separate review before deleting linked test records.");
   if (orders.some(o => !o.agentId || !storeMap.has(o.consumerId) || o.store && String(o.store) !== String(storeMap.get(o.consumerId)._id)) || [...payments, ...returns].some(row => { const order = orders.find(o => o.orderId === row.orderId); return !order || row.agentId && row.agentId !== order.agentId || row.consumerId && row.consumerId !== order.consumerId; })) blockers.push("Some records have inconsistent store or sales-agent links. Resolve these before cleanup.");
@@ -85,13 +94,13 @@ const planPurge = async (partnerId, session = null) => {
   for (const asset of assets) if (await assetIsReferenced(asset, exclusions, session)) sharedFiles++;
   const counts = { ...Object.fromEntries(entries.map(([key, , rows]) => [key, rows.length])), files: assets.length, sharedFiles, unrecognizedFiles: new Set(urls.filter(url => !mediaAssetOf(url))).size };
   const fingerprint = hash({ entries: entries.map(([key, , rows]) => [key, rows.map(hash).sort()]), assets, counts, blockers });
-  return { partner, orders, consumerIds, entries, assets, counts, blockers, fingerprint };
+  return { partner, orders, consumerIds, entries, assets, counts, blockers, fingerprint, work, sharedOrders };
 };
 
 export const previewDeliveryPartnerPurge = async partnerId => {
   const plan = await planPurge(partnerId);
-  return { success: true, partner: { id: partnerId, name: plan.partner.name, phone: plan.partner.phone }, counts: plan.counts, allowed: !plan.blockers.length, blockers: plan.blockers,
-    orders: plan.orders.map(o => ({ orderId: o.orderId, consumerId: o.consumerId, agentId: o.agentId, status: o.status })),
+  return { success: true, partner: { id: partnerId, name: plan.partner.name, phone: plan.partner.phone }, counts: plan.counts, allowed: !plan.blockers.length, blockers: plan.blockers, work: plan.work,
+    orders: plan.orders.map(o => ({ orderId: o.orderId, consumerId: o.consumerId, agentId: o.agentId, warehouseId: o.warehouseId, status: o.status, sharedHistory: plan.sharedOrders.has(o.orderId) })),
     removes: ["Test delivery partner account, mappings and partner notifications", "Listed cancelled test orders, payments, invoices, returns and delivery history", "Unshared identity document and invoice PDFs"],
     preserves: ["Sales agents, stores and store photos", "Unrelated orders, payments, targets and incentives", "Deletion receipts and files still used by another record"],
     warnings: ["Permanent deletion cannot be undone. Confirm every listed order and payment is fake/test data.", "Stock is unchanged: cancelling orders already applies existing stock handling.", ...(plan.counts.unrecognizedFiles ? ["External file URLs require manual cleanup; this server cannot remove those files."] : [])],
@@ -106,6 +115,7 @@ export const purgeDeliveryPartner = async (partnerId, body, actor) => {
   const result = await withStoreLocks(signed.consumerIds, async () => {
     const lock = await withLock(`partner-cleanup:${partnerId}`, () => runAdminOperation({ requestId: body.requestId, input: { token: body.confirmationToken }, action: "PURGE_TEST_DELIVERY_PARTNER", actor, context: { sourcePartnerId: partnerId }, work: async session => {
       const plan = await planPurge(partnerId, session);
+      if (actor.role !== "ADMIN" && plan.orders.some(order => order.warehouseId)) refuse("Ask Admin to review linked team or warehouse history before full cleanup.", 403);
       if (plan.blockers.length) refuse(plan.blockers.join(" "), 409);
       if (plan.fingerprint !== signed.fingerprint) refuse("Partner data changed. Review a fresh deletion preview.", 409);
       if (plan.assets.length) await MediaDeletionJob.create(plan.assets.map(asset => ({ ...asset, batchId: body.requestId })), { session, ordered: true });

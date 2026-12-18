@@ -20,6 +20,7 @@ import { agentMaySignIn } from "../utils/agentAccess.js";
 import { withStoreLocks } from "./storeOperation.service.js";
 import { storeDirectoryFilter } from "./storeDirectory.service.js";
 import { storeCoverage } from "./storeCoverage.service.js";
+import { staffRemovalReview, removalBlockers } from "./staffRemovalReview.service.js";
 
 export const refuse = (message, status = 400) => { throw Object.assign(new Error(message), { status }); };
 export const hash = (value) => crypto.createHash("sha256").update(JSON.stringify(value)).digest("hex");
@@ -220,8 +221,10 @@ export const changeAgentAccess = async (agentId, body, actor) => {
       if (body.action === "REACTIVATE" && (agent.status !== "APPROVED" || agent.accessStatus === "DELETED")) refuse("Only an approved, non-deleted account can be reactivated");
       if (body.action === "DELETE") {
         if (body.confirmIdentifier !== agentId) refuse("Type the Agent ID to confirm");
-        const stores = await Store.countDocuments({ ...assignmentFilter(agentId), status: "ACTIVE" }).session(session);
-        if (stores) refuse("Transfer or archive this agent's active stores first", 409);
+      }
+      if (body.action === "DEACTIVATE" || body.action === "DELETE") {
+        const review = await staffRemovalReview("AGENT", agentId, { session, includeStores: body.action === "DELETE" });
+        if (!review.allowed) refuse(removalBlockers(review).join(" "), 409);
       }
       if (agent.accessStatus === "DELETED") refuse("This account has been soft-deleted", 409);
       await Agent.updateOne({ _id: agent._id }, { $set: { accessStatus: mapping[body.action], accessReason: reason, accessChangedAt: new Date() }, $inc: { sessionVersion: 1 }, $unset: { passwordResetToken: "", passwordResetExpires: "" } }, { session });

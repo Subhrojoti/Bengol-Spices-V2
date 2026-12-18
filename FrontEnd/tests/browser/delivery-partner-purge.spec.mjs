@@ -52,6 +52,37 @@ test("blockers prevent deletion even after typing and refreshed previews clear t
   expect(network.requests.filter(request => request.method !== "GET")).toHaveLength(0);
 });
 
+test("partner cleanup can release a pending assignment and deactivate access from a phone layout", async ({ context, page }) => {
+  const order = { _id: "pending-order", orderId: "TEST-ORDER-1", status: "ASSIGNED", deliveryAddress: { storeName: "Test store" } };
+  let assigned = true;
+  const work = () => ({ allowed: !assigned, orders: { rows: assigned ? [order] : [], more: false } });
+  const network = await setup(context, {
+    [`${prefix}/purge-preview`]: route => route.fulfill({ json: { ...preview, allowed: false, blockers: ["Cancel linked test orders first"], work: work() } }),
+    [`${prefix}/access-review`]: route => route.fulfill({ json: { ...work(), partner } }),
+    [`${prefix}/orders/${order.orderId}/unassign`]: route => {
+      assigned = false;
+      return route.fulfill({ json: { message: "Order unassigned and ready for dispatch." } });
+    },
+    [`${prefix}/access`]: route => route.fulfill({ json: { status: "INACTIVE", message: "Delivery partner is now inactive." } }),
+  });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/admin/delivery?tab=approval");
+  await page.getByRole("button", { name: "Delete test partner", exact: true }).click();
+  const checklist = page.getByRole("region", { name: "Outstanding work checklist" });
+  await expect(checklist).toContainText("TEST-ORDER-1");
+  await checklist.getByRole("button", { name: "Unassign", exact: true }).click();
+  await page.getByRole("button", { name: "Unassign order", exact: true }).click();
+  await expect(page.getByText("No outstanding work was found for this action.")).toBeVisible();
+  await page.getByLabel("Action", { exact: true }).selectOption("DEACTIVATE");
+  await page.getByLabel("Reason", { exact: true }).fill("Inactive test account");
+  await page.getByRole("button", { name: "Deactivate", exact: true }).click();
+  await expect(page.getByText("Delivery partner is now inactive.")).toBeVisible();
+  await page.getByRole("button", { name: "Close", exact: true }).click();
+  await expect(page.getByText("Inactive", { exact: true }).last()).toBeVisible();
+  expect(network.requests.filter(request => request.method === "POST" && request.path.startsWith(prefix))).toHaveLength(2);
+  expect(network.unknown).toEqual([]);
+});
+
 test("a rejected cleanup keeps its request ID for a safe retry and the review fits a phone", async ({ context, page }) => {
   const commands = [];
   await setup(context, { [`${prefix}/purge`]: route => { commands.push(route.request().postDataJSON()); return route.fulfill({ status: 409, json: { message: "Partner data changed. Review a fresh deletion preview." } }); } });

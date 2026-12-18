@@ -1,5 +1,6 @@
 import OrderModification from "../models/OrderModification.js";
 import mongoose from "mongoose";
+import { staffRemovalReview, removalBlockers } from "./staffRemovalReview.service.js";
 import Agent from "../models/Agent.js";
 import Store from "../models/store.js";
 import StoreChangeRequest from "../models/StoreChangeRequest.js";
@@ -62,7 +63,10 @@ const purgePlan = async (agentId, session = null) => {
   const outsideOrders = await load(Order, { orderId: { $in: outsideOrderIds } }, session);
   const foreignProgress = await AgentTargetProgress.countDocuments({ targetId: { $in: ids(exclusiveTargets) }, agentId: { $ne: agentId } }).session(session);
   const conflicts = [];
+  const work = await staffRemovalReview("AGENT", agentId, { session });
+  conflicts.push(...removalBlockers(work));
   if (orders.some(order => order.warehouseId?.startsWith("TM-"))) conflicts.push("This agent has team orders. Keep the account history to preserve team stock and reporting.");
+  if (orders.some(order => order.warehouseId?.startsWith("WH-"))) conflicts.push("This agent has warehouse orders. Keep the account history to preserve warehouse stock and reporting.");
   if (stores.some((s) => other(s.registeredBy, agentId) || other(managerOf(s), agentId)) || outsideStores.length) conflicts.push("This agent has transferred or inherited stores. Shared store history must be separated before complete deletion.");
   if (orders.some((o) => other(o.agentId, agentId)) || outsideOrders.length || payments.some((p) => other(p.agentId, agentId) || other(p.collectedBy?.id, agentId)) || returns.some((r) => other(r.agentId, agentId)) || gateways.some((g) => other(g.agentId, agentId)) || foreignProgress) conflicts.push("Some related transactions or targets belong to another agent. Complete deletion is blocked to preserve their records.");
   if (agent.status === "APPROVED" && (agent.accessStatus || "ACTIVE") === "ACTIVE") conflicts.push("Block or deactivate this agent before permanently deleting test data.");
@@ -110,14 +114,14 @@ const purgePlan = async (agentId, session = null) => {
     previous.quantity += line.quantity; stock.set(key, previous);
   }
   const fingerprint = hash({ entries: entries.map(([key, , rows]) => [key, rows.map((row) => hash(row)).sort()]), sharedTargets: sharedTargets.map((row) => hash(row)).sort(), assets, sharedFiles, unrecognizedFiles });
-  return { agent, stores, entries, sharedTargets, assets, stock: [...stock.values()], conflicts, fingerprint,
+  return { agent, stores, entries, sharedTargets, assets, stock: [...stock.values()], conflicts, fingerprint, work,
     counts: { ...Object.fromEntries(entries.map(([key, , rows]) => [key, rows.length])), sharedTargetAssignments: sharedTargets.length, files: assets.length, sharedFiles, unrecognizedFiles } };
 };
 
 export const previewAgentPurge = async (agentId) => {
   const plan = await purgePlan(agentId);
   return { success: true, agent: { agentId, name: plan.agent.name, accessStatus: plan.agent.accessStatus || "ACTIVE" },
-    allowed: plan.conflicts.length === 0, blockers: plan.conflicts, counts: plan.counts,
+    allowed: plan.conflicts.length === 0, blockers: plan.conflicts, counts: plan.counts, work: plan.work,
     stock: plan.stock, stores: plan.stores.map((s) => ({ consumerId: s.consumerId, storeName: s.storeName })),
     removes: ["Agent account and application history", "All of this test agent's stores, orders, payments, invoices, returns and delivery events", "Agent-only targets, progress, incentives, territories, sales settings/history and related notifications", "Unshared uploaded identity documents, store images and invoice PDFs"],
     preserves: ["Administrative deletion receipts", "Shared targets, product catalogue, other agents/employees/delivery accounts", "Files still used by another record"],

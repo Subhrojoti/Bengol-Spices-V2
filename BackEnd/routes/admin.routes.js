@@ -49,7 +49,7 @@ const router = express.Router();
 const canUploadStorePhoto = checkPermission("canEditStores");
 const requireStorePhotoPermission = (req, res, next) => req.is("multipart/form-data")
   ? canUploadStorePhoto(req, res, next) : next();
-import { getDeliveryPartnerPurgePreview, executeDeliveryPartnerPurge } from "../controllers/adminManagement.controller.js";
+import { getDeliveryPartnerPurgePreview, executeDeliveryPartnerPurge, getAgentAccessReview, getPartnerAccessReview, setPartnerAccess, unassignPartnerOrder } from "../controllers/adminManagement.controller.js";
 import { setAgentAccess, getTransferPreview, executeTransfer, getRemovalPreview, executeRemoval, getManagedStores, getManagementAudit, getAgentPurgePreview, executeAgentPurge, getStorePurgePreview, executeStorePurge, getCleanupStatus, retryCleanup } from "../controllers/adminManagement.controller.js";
 
 // 🔒 All routes require login
@@ -75,6 +75,9 @@ router.get("/bills/selection", checkPermission("canViewBills"), getSelectableBil
 router.get("/bills/:invoiceId", checkPermission("canViewBills"), getBill);
 router.get("/delivery-partners/:partnerId/purge-preview", checkPermission("canManageDeliveryPartners"), getDeliveryPartnerPurgePreview);
 router.post("/delivery-partners/:partnerId/purge", checkPermission("canManageDeliveryPartners"), executeDeliveryPartnerPurge);
+router.get("/delivery-partners/:partnerId/access-review", checkPermission("canManageDeliveryPartners"), getPartnerAccessReview);
+router.post("/delivery-partners/:partnerId/access", checkPermission("canManageDeliveryPartners"), setPartnerAccess);
+router.post("/delivery-partners/:partnerId/orders/:orderId/unassign", checkPermission("canManageDeliveryPartners"), checkPermission("canAssignDelivery"), unassignPartnerOrder);
 router.get("/dispatch-mappings", checkPermission("canAssignDelivery"), getDispatchMappings);
 router.get("/delivery-performance", checkPermission("canGetAllDeliveryPartners"), getDeliveryPerformance);
 router.get("/delivery-performance/:partnerId/orders", checkPermission("canGetAllDeliveryPartners"), getPartnerOrders);
@@ -100,6 +103,7 @@ router.post("/store-management/:consumerId/remove", checkPermission("canManageAg
 router.get("/store-management/:consumerId/purge-preview", checkPermission("canManageAgents"), getStorePurgePreview);
 router.post("/store-management/:consumerId/purge", checkPermission("canManageAgents"), executeStorePurge);
 router.post("/agents/:agentId/access", checkPermission("canManageAgents"), setAgentAccess);
+router.get("/agents/:agentId/access-review", checkPermission("canManageAgents"), getAgentAccessReview);
 router.get("/management-audit", checkPermission(["canManageAgents", "canManageDeliveryPartners"]), getManagementAudit);
 router.get("/agents/:agentId/purge-preview", checkPermission("canManageAgents"), getAgentPurgePreview);
 router.post("/agents/:agentId/purge", checkPermission("canManageAgents"), executeAgentPurge);

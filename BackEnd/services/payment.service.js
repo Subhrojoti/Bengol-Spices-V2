@@ -4,6 +4,7 @@ import GatewayPayment from "../models/GatewayPayment.js";
 import Order from "../models/Order.js";
 import Payment from "../models/Payment.js";
 import DeliveryPartner from "../models/DeliveryPartner.js";
+import Agent from "../models/Agent.js";
 import Invoice from "../models/Invoice.js";
 import mongoose from "mongoose";
 import { razorpayInstance } from "../config/razorpay.js";
@@ -163,10 +164,15 @@ export const applyDuePayment = async ({
       if (amount < 1 && Math.abs(amount - order.dueAmount) > 0.005) return refuse(400, "Enter a valid amount of at least ₹1");
       // Serialize a new offline receipt with partner transfers. A captured QR
       // is reconciled through its original gateway claim, including after a move.
-      if (activePartnerReceipt) {
-        const partner = await DeliveryPartner.updateOne({ _id: actor.id, status: "ACTIVE", warehouseId: partnerWarehouseId },
+      if (actor.role === "DELIVERY_PARTNER" && !gatewayVerified) {
+        const partner = await DeliveryPartner.updateOne({ _id: actor.id, status: "ACTIVE", ...(activePartnerReceipt && { warehouseId: partnerWarehouseId }) },
           { $inc: { activityVersion: 1 } }, { session, timestamps: false });
-        if (!partner.matchedCount) return refuse(403, "This active delivery is outside your current warehouse.");
+        if (!partner.matchedCount) return refuse(403, "Your access or delivery assignment changed. Refresh before collecting payment.");
+      }
+      if (actor.role === "AGENT" && unverified) {
+        const agent = await Agent.updateOne({ agentId: actor.id, status: "APPROVED", accessStatus: { $in: [null, "ACTIVE"] } },
+          { $inc: { managementVersion: 1 } }, { session, timestamps: false });
+        if (!agent.matchedCount) return refuse(403, "Your account access changed. Contact the office.");
       }
       const [payment] = await Payment.create([{
         orderId, consumerId: order.consumerId, agentId: order.agentId, amount, method, note,

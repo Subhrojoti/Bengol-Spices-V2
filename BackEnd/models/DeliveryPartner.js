@@ -87,7 +87,7 @@ const deliveryPartnerSchema = new mongoose.Schema(
     // 🔥 UPDATED STATUS FLOW
     status: {
       type: String,
-      enum: ["PENDING", "ACTIVE", "REJECTED"],
+      enum: ["PENDING", "ACTIVE", "REJECTED", "INACTIVE"],
       default: "PENDING",
     },
 

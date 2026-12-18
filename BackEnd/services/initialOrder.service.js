@@ -18,9 +18,10 @@ export const createInitialOrderRecords = ({ fields, territory, stockLines, store
   const warehouseId = fields.warehouseId ?? null;
   const team = isTeam(warehouseId);
   if (warehouseManagementEnabled() || team || territory) {
-    // An in-flight Main checkout must not commit after that Agent moves.
-    const agent = await Agent.updateOne({ agentId: fields.agentId, warehouseId }, { $inc: { managementVersion: 1 } }, { session, timestamps: false });
-    if (!agent.matchedCount) throw Object.assign(warehouseError(409, "Your warehouse assignment changed. Contact the office before starting a new order."), { expose: true });
+    // Serialize checkout with account access and warehouse changes.
+    const agent = await Agent.updateOne({ agentId: fields.agentId, warehouseId, status: "APPROVED", accessStatus: { $in: [null, "ACTIVE"] } },
+      { $inc: { managementVersion: 1 } }, { session, timestamps: false });
+    if (!agent.matchedCount) throw Object.assign(warehouseError(409, "Your account access or warehouse assignment changed. Contact the office before starting a new order."), { expose: true });
   }
   await guardTeam(warehouseId, null, session);
   const current = territory ? await getLocationOverrides(fields.agentId, territory.address?.state, territory.address?.pincode ?? "", session) : new Map();

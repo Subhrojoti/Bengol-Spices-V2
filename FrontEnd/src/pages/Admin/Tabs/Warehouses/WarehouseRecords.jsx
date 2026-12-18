@@ -22,9 +22,10 @@ export default function WarehouseRecords({ id, section, warehouseName, canConfir
   const deliveries = section === "deliveries";
   const history = section === "order-history";
   const bills = section === "bills";
-  const [query, setQuery] = useState("");
-  const [agentId, setAgentId] = useState("");
   const [urlParams, setUrlParams] = useSearchParams();
+  const linkedOrder = orders ? urlParams.get("q") || "" : "";
+  const [query, setQuery] = useState(linkedOrder);
+  const [agentId, setAgentId] = useState("");
   const excludeDelivered = bills && urlParams.get("excludeDelivered") === "true";
   const [page, setPage] = useState(1);
   const [nearest, setNearest] = useState(false);
@@ -35,6 +36,7 @@ export default function WarehouseRecords({ id, section, warehouseName, canConfir
   const [revision, setRevision] = useState(0);
   const operation = useRef(null);
   useEffect(() => () => operation.current?.abort(), []);
+  useEffect(() => { setQuery(linkedOrder); setPage(1); }, [linkedOrder]);
   const billExport = useBillExport(id);
   const showAgentPicker = !team && (orders || bills);
   const loadAgentOptions = useCallback(async (params, options) => (await axiosInstance.get(

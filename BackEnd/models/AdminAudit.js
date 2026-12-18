@@ -14,5 +14,6 @@ const schema = new mongoose.Schema({
   outcome: { type: String, enum: ["COMPLETED", "REFUSED"], required: true },
 }, { timestamps: { createdAt: true, updatedAt: false } });
 schema.index({ sourceAgentId: 1, createdAt: -1 });
+schema.index({ sourcePartnerId: 1, action: 1 }, { sparse: true });
 schema.index({ consumerIds: 1, createdAt: -1 });
 export default mongoose.model("AdminAudit", schema);

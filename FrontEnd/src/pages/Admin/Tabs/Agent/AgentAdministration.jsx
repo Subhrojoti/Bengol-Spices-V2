@@ -3,6 +3,8 @@ import { Dialog } from "@mui/material";
 import useLatestRequest from "../../../../hooks/useLatestRequest";
 import usePanelPermission from "../../../../hooks/usePanelPermission";
 import { toast } from "sonner";
+import api from "../../../../api/axiosInstance";
+import StaffWorkChecklist from "../StaffWorkChecklist";
 import { changeAgentAccess, getManagedStores, getManagementAudit, previewStoreRemoval, previewStoreTransfer, removeManagedStore, transferStores, previewAgentDeletion, permanentlyDeleteAgent, previewTestStoreDeletion, permanentlyDeleteTestStore, retryAgentFileCleanup } from "../../../../api/services";
 
 const input = "w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-800 disabled:bg-slate-50";
@@ -36,6 +38,8 @@ export default function AgentAdministration({ agents, agent, onClose, onChanged 
   const [acknowledged, setAcknowledged] = useState(false);
   const [restoreStock, setRestoreStock] = useState(false);
   const [accessAction, setAccessAction] = useState("");
+  const [accessReview, setAccessReview] = useState(null);
+  const [accessReviewError, setAccessReviewError] = useState("");
   const [reason, setReason] = useState("");
   const [audit, setAudit] = useState([]);
   const [cleanupResult, setCleanupResult] = useState(null);
@@ -44,7 +48,26 @@ export default function AgentAdministration({ agents, agent, onClose, onChanged 
   const [error, setError] = useState("");
   const operationId = useRef(null), running = useRef(false);
   const beginDirectory = useLatestRequest(), beginAudit = useLatestRequest();
+  const beginAccessReview = useLatestRequest();
+  const needsAccessReview = ["DEACTIVATE", "DELETE"].includes(accessAction);
   const activeAgent = agents.find((a) => a.agentId === source);
+  const reviewAccess = useCallback(async () => {
+    const request = beginAccessReview();
+    setAccessReview(null);
+    setAccessReviewError("");
+    try {
+      const { data } = await api.get(`/admin/agents/${encodeURIComponent(source)}/access-review`, {
+        params: { action: accessAction }, signal: request.signal,
+      });
+      if (request.current()) setAccessReview(data);
+    } catch (failure) {
+      if (request.current()) setAccessReviewError(failure.response?.data?.message || "Could not load outstanding work. Refresh the review.");
+    }
+  }, [source, accessAction, beginAccessReview]);
+  useEffect(() => {
+    if (source && needsAccessReview) void reviewAccess();
+    return () => beginAccessReview();
+  }, [source, needsAccessReview, reviewAccess, beginAccessReview]);
   useEffect(() => { const timer = setTimeout(() => { setQuery(search.trim()); setPage(1); }, 300); return () => clearTimeout(timer); }, [search]);
   const load = useCallback(async () => {
     const request = beginDirectory(); setLoading(true); setError("");
@@ -80,7 +103,11 @@ export default function AgentAdministration({ agents, agent, onClose, onChanged 
     window.dispatchEvent(new Event("admin:management-changed"));
   };
   const chooseSource = (value) => { setSource(value); setPage(1); setSelected([]); setAll(false); setDestination(""); setAccessAction(""); setError(""); };
-  const chooseAction = (action) => { setAccessAction(action); setReason(""); setIdentifier(""); operationId.current = crypto.randomUUID(); };
+  const chooseAction = (action) => {
+    if (action === accessAction) return;
+    setAccessAction(action); setAccessReview(null); setAccessReviewError(""); setReason(""); setIdentifier(""); operationId.current = crypto.randomUUID();
+  };
+  const refreshAgentPurge = () => execute(async () => { showPreview(await previewAgentDeletion(source), "PURGE"); return {}; });
   const retryFiles = (batchId) => execute(async () => { const result = await retryAgentFileCleanup(batchId); setCleanupResult(result); return result; });
   const cleanup = cleanupResult?.cleanup;
   const fileWork = cleanup && (cleanup.pending > 0 || cleanup.failed > 0 || cleanup.statusUnavailable);
@@ -109,6 +136,7 @@ export default function AgentAdministration({ agents, agent, onClose, onChanged 
           <p className="text-sm text-slate-600"><strong>{storePurge ? preview.store.storeName : preview.agent.name}</strong> · {confirmIdentifier}{storePurge && <><br />Agent {preview.store.currentAgentId} and other stores will be kept.</>}</p>
           <div className="space-y-2 rounded-xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-800">{preview.warnings.map((warning) => <p key={warning}>{warning}</p>)}</div>
           {!!preview.blockers.length && <div role="alert" className="space-y-2 rounded-lg bg-amber-50 p-3 text-sm text-amber-900">{preview.blockers.map((blocker) => <p key={blocker}>{blocker}</p>)}</div>}
+          {!storePurge && <><StaffWorkChecklist review={preview.work} /><button className={button} disabled={busy} onClick={refreshAgentPurge}>Refresh review</button></>}
           <Section title="What will be deleted"><ul className="list-disc space-y-1 pl-5 text-sm text-slate-600">{preview.removes.map((item) => <li key={item}>{item}</li>)}</ul><p className="text-xs text-slate-500">Kept: {preview.preserves.join("; ")}.</p></Section>
         </> : <>
           <p className="text-sm text-slate-600"><strong>{preview.store.storeName}</strong> · {preview.store.consumerId}<br />Responsible agent: {preview.store.currentAgentId} · Created by: {preview.store.registeredBy}</p>
@@ -126,9 +154,22 @@ export default function AgentAdministration({ agents, agent, onClose, onChanged 
         <nav aria-label="Agent management sections" className="flex gap-1 overflow-x-auto rounded-xl bg-slate-100 p-1">{[["account", "Account access"], ["stores", "Stores"], ...(canTransfer ? [["transfer", "Transfer stores"]] : []), ["history", "History"]].map(([key, label]) => <button key={key} aria-current={tab === key ? "page" : undefined} className={`whitespace-nowrap rounded-lg px-3 py-2 text-sm font-medium ${tab === key ? "bg-white text-blue-700 shadow-sm" : "text-slate-600 hover:bg-white/60"}`} disabled={busy} onClick={() => setTab(key)}>{label}</button>)}</nav>
         {tab === "account" && (activeAgent ? <>
           <Section title={activeAgent.name} description={`${activeAgent.agentId} · Application: ${activeAgent.status} · Access: ${activeAgent.accessStatus || "ACTIVE"}`}><p className="text-sm text-slate-500">Blocking is temporary. Deactivate when someone leaves. Reactivate restores login through a fresh sign-in.</p><div className="flex flex-wrap gap-2">{["BLOCK", "DEACTIVATE", "REACTIVATE"].map((action) => <button key={action} className={button} disabled={busy || activeAgent.accessStatus === "DELETED" || (action === "REACTIVATE" && activeAgent.status !== "APPROVED")} onClick={() => chooseAction(action)}>{actions[action]}</button>)}</div></Section>
-          {accessAction && <Section title={actions[accessAction]} description={accessAction === "DELETE" ? "Retain identity and business history. Transfer or archive active stores first." : "Previous sessions will be revoked. Business records stay intact."}><label className="block text-sm text-slate-700">Reason<textarea maxLength={500} value={reason} disabled={busy} onChange={(e) => setReason(e.target.value)} className={`${input} mt-1`} /></label>{accessAction === "DELETE" && <label className="block text-sm">Type {source}<input className={`${input} mt-1`} disabled={busy} value={identifier} onChange={(e) => setIdentifier(e.target.value)} autoComplete="off" /></label>}<div className="flex flex-wrap justify-end gap-2"><button className={button} disabled={busy} onClick={() => setAccessAction("")}>Cancel</button><button className={primary} disabled={busy || !reason.trim() || (accessAction === "DELETE" && identifier !== source)} onClick={() => execute(() => changeAgentAccess(source, { action: accessAction, reason, requestId: operationId.current, confirmIdentifier: identifier }), finish)}>Confirm</button></div></Section>}
+          {accessAction && <Section title={actions[accessAction]} description={accessAction === "DELETE" ? "Retain identity and business history. Transfer or archive active stores first." : "Previous sessions will be revoked. Business records stay intact."}>
+            {needsAccessReview && <>
+              {accessReviewError && <p role="alert" className="text-sm text-rose-700">{accessReviewError}</p>}
+              {!accessReview && !accessReviewError && <p role="status" className="text-sm text-slate-500">Reviewing outstanding work…</p>}
+              <StaffWorkChecklist review={accessReview} busy={busy} onTransfer={canTransfer ? () => { setTab("transfer"); setAccessAction(""); } : undefined} />
+              <button className={button} disabled={busy} onClick={() => { operationId.current = crypto.randomUUID(); void reviewAccess(); }}>Refresh review</button>
+            </>}
+            <label className="block text-sm text-slate-700">Reason<textarea maxLength={500} value={reason} disabled={busy} onChange={(e) => setReason(e.target.value)} className={`${input} mt-1`} /></label>
+            {accessAction === "DELETE" && <label className="block text-sm">Type {source}<input className={`${input} mt-1`} disabled={busy} value={identifier} onChange={(e) => setIdentifier(e.target.value)} autoComplete="off" /></label>}
+            <div className="flex flex-wrap justify-end gap-2">
+              <button className={button} disabled={busy} onClick={() => setAccessAction("")}>Cancel</button>
+              <button className={primary} disabled={busy || !reason.trim() || (needsAccessReview && !accessReview?.allowed) || (accessAction === "DELETE" && identifier !== source)} onClick={() => execute(() => changeAgentAccess(source, { action: accessAction, reason, requestId: operationId.current, confirmIdentifier: identifier }), finish)}>Confirm</button>
+            </div>
+          </Section>}
           <Section title="Remove account, keep business records" description="For real agents whose financial and store history must remain."><button className={button} disabled={busy || activeAgent.accessStatus === "DELETED"} onClick={() => chooseAction("DELETE")}>Review account removal</button></Section>
-          <Section title="Permanently delete test agent and all data" destructive description="For fake/test accounts only. Deletes the account, its stores, orders, payment records, history and uploaded files. Block access first."><button className={danger} disabled={busy} onClick={() => execute(async () => { showPreview(await previewAgentDeletion(source), "PURGE"); return {}; })}>Review permanent deletion</button></Section>
+          <Section title="Permanently delete test agent and all data" destructive description="For fake/test accounts only. Deletes the account, its stores, orders, payment records, history and uploaded files. Block access first."><button className={danger} disabled={busy} onClick={refreshAgentPurge}>Review permanent deletion</button></Section>
           <details className="text-sm text-slate-600"><summary className="cursor-pointer">Application history · latest #{activeAgent.applicationVersion || 1}</summary><ul className="mt-2 space-y-2">{(activeAgent.applicationHistory || []).map((h, i) => <li key={i} className="rounded-lg bg-slate-50 p-3">#{h.version} · {h.status} · {h.decidedAt ? new Date(h.decidedAt).toLocaleString("en-IN") : "Earlier application"}<br />{h.reason}</li>)}</ul></details>
         </> : <p className="rounded-xl bg-slate-50 p-5 text-sm text-slate-500">Choose an agent above to manage access or delete a test account.</p>)}
         {tab === "stores" && <>

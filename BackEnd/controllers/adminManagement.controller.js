@@ -1,4 +1,7 @@
 import AdminAudit from "../models/AdminAudit.js";
+import Agent from "../models/Agent.js";
+import { staffRemovalReview, visibleRemovalReview } from "../services/staffRemovalReview.service.js";
+import { changePartnerAccess, releasePartnerOrder, reviewPartnerRemoval } from "../services/deliveryPartnerRemoval.service.js";
 import { readStoreDirectory } from "../services/storeDirectory.service.js";
 import { actorOf, changeAgentAccess, previewTransfer, transferStores, previewRemoval, removeStore } from "../services/adminManagement.service.js";
 import { previewAgentPurge, purgeAgent } from "../services/agentPurge.service.js";
@@ -14,6 +17,14 @@ const handle = (fn) => async (req, res) => {
   }
 };
 export const setAgentAccess = handle((req) => changeAgentAccess(req.params.agentId, req.body || {}, actorOf(req.user)));
+export const getAgentAccessReview = handle(async req => {
+  const id = req.params.agentId;
+  if (!await Agent.exists({ agentId: id })) throw Object.assign(new Error("Agent not found."), { status: 404 });
+  return visibleRemovalReview(await staffRemovalReview("AGENT", id, { includeStores: req.query.action === "DELETE" }), req.user);
+});
+export const getPartnerAccessReview = handle(async req => visibleRemovalReview(await reviewPartnerRemoval(req.params.partnerId), req.user));
+export const setPartnerAccess = handle(req => changePartnerAccess(req.params.partnerId, req.body || {}, req.user));
+export const unassignPartnerOrder = handle(req => releasePartnerOrder(req.params.partnerId, req.params.orderId, req.body?.requestId, req.user));
 export const getTransferPreview = handle(async (req) => {
   const { payload: _payload, ...data } = await previewTransfer(req.body || {});
   return { success: true, ...data };
@@ -24,11 +35,11 @@ export const getRemovalPreview = handle(async (req) => {
   return { success: true, ...data };
 });
 export const executeRemoval = handle((req) => removeStore(req.params.consumerId, req.body || {}, actorOf(req.user)));
-export const getAgentPurgePreview = handle((req) => previewAgentPurge(req.params.agentId));
+export const getAgentPurgePreview = handle(async req => visibleRemovalReview(await previewAgentPurge(req.params.agentId), req.user));
 export const executeAgentPurge = handle((req) => purgeAgent(req.params.agentId, req.body || {}, actorOf(req.user)));
 export const getStorePurgePreview = handle((req) => previewStorePurge(req.params.consumerId));
 export const executeStorePurge = handle((req) => purgeStore(req.params.consumerId, req.body || {}, actorOf(req.user)));
-export const getDeliveryPartnerPurgePreview = handle(req => previewDeliveryPartnerPurge(req.params.partnerId));
+export const getDeliveryPartnerPurgePreview = handle(async req => visibleRemovalReview(await previewDeliveryPartnerPurge(req.params.partnerId), req.user));
 export const executeDeliveryPartnerPurge = handle(req => purgeDeliveryPartner(req.params.partnerId, req.body || {}, actorOf(req.user)));
 const cleanupBatch = async (req, retry) => {
   const record = await AdminAudit.findOne({ requestId: req.params.requestId, action: { $in: ["PURGE_TEST_AGENT", "PURGE_TEST_STORE", "PURGE_TEST_DELIVERY_PARTNER", "REMOVE_STORE"] }, outcome: "COMPLETED" }).select("action result.unrecognizedFiles").lean();
@@ -44,7 +55,7 @@ export const getManagementAudit = handle(async (req) => {
   const filter = req.query.agentId ? { $or: [{ sourceAgentId: String(req.query.agentId) }, { destinationAgentId: String(req.query.agentId) }] } : {};
   if (req.user.role !== "ADMIN") filter.action = { $in: [
     ...(req.user.permissions?.canManageAgents === true ? ["AGENT_ACCESS", "TRANSFER_STORES", "REMOVE_STORE", "RESTORE_STORE", "PURGE_TEST_AGENT", "PURGE_TEST_STORE"] : []),
-    ...(req.user.permissions?.canManageDeliveryPartners === true ? ["PURGE_TEST_DELIVERY_PARTNER"] : []),
+    ...(req.user.permissions?.canManageDeliveryPartners === true ? ["PURGE_TEST_DELIVERY_PARTNER", "DELIVERY_PARTNER_ACCESS", "UNASSIGN_DELIVERY_PARTNER"] : []),
   ] };
   return { success: true, data: await AdminAudit.find(filter).sort({ createdAt: -1 }).limit(100).lean() };
 });

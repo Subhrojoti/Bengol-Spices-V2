@@ -37,6 +37,7 @@ const pointSchema = new mongoose.Schema(
 );
 
 export const DELIVERY_ACTIONS = [
+  "UNASSIGNED",
   "ASSIGNED", // the office gave the order to a partner
   "SHIPPED", // the partner collected it
   "OUT_FOR_DELIVERY",

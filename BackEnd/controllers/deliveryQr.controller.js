@@ -1,4 +1,5 @@
 import Order from "../models/Order.js";
+import mongoose from "mongoose";
 import DeliveryPartner from "../models/DeliveryPartner.js";
 import Payment from "../models/Payment.js";
 import GatewayPayment from "../models/GatewayPayment.js";
@@ -57,20 +58,26 @@ export const createDeliveryQr = handle(async (req, res) => {
   const amount = Math.round(Number(raw) * 100) / 100;
   if (!Number.isFinite(order.dueAmount) || !Number.isFinite(amount) || amount < 1 || amount > order.dueAmount + 0.005) fail(400, "QR payments must be at least ₹1 and cannot exceed the outstanding balance");
   const locked = await withLock(`delivery-qr:${order.orderId}`, async () => {
-  const pending = await findUnresolvedDueQr(order.orderId);
-  if (pending) {
-    if (pending.collectedBy?.role !== "DELIVERY_PARTNER" || pending.collectedBy.id !== String(req.user.id)) fail(409, "Another collector has an unresolved QR for this order. Ask the office to close or resolve it first.");
-    return { ...publicQr(pending), reused: true };
-  }
-  const qr = await razorpayInstance.qrCode.create({ type: "upi_qr", usage: "single_use", fixed_amount: true,
-    name: `Delivery payment ${order.orderId}`.slice(0, 80), payment_amount: Math.round(amount * 100),
-    description: `Payment for ${order.orderId}`, close_by: Math.floor(Date.now() / 1000) + 20 * 60,
-    notes: { purpose: "delivery_due_payment", orderId: order.orderId, agentId: order.agentId, collectorId: String(req.user.id), collectorRole: "DELIVERY_PARTNER" },
-  });
-  try {
-    await GatewayPayment.create({ key: `qr:${qr.id}`, purpose: "ORDER_DUE", status: "QR_OPEN", agentId: order.agentId, orderId: order.orderId, amount, qrCodeId: qr.id, qrImageUrl: qr.image_url, qrCloseBy: qr.close_by, collectedBy: { id: String(req.user.id), role: "DELIVERY_PARTNER" } });
-  } catch (error) { await razorpayInstance.qrCode.close(qr.id).catch(() => {}); throw error; }
-  return { qrCodeId: qr.id, imageUrl: qr.image_url, amount, closeBy: qr.close_by };
+    const pending = await findUnresolvedDueQr(order.orderId);
+    if (pending) {
+      if (pending.collectedBy?.role !== "DELIVERY_PARTNER" || pending.collectedBy.id !== String(req.user.id)) fail(409, "Another collector has an unresolved QR for this order. Ask the office to close or resolve it first.");
+      return { ...publicQr(pending), reused: true };
+    }
+    const qr = await razorpayInstance.qrCode.create({ type: "upi_qr", usage: "single_use", fixed_amount: true,
+      name: `Delivery payment ${order.orderId}`.slice(0, 80), payment_amount: Math.round(amount * 100),
+      description: `Payment for ${order.orderId}`, close_by: Math.floor(Date.now() / 1000) + 20 * 60,
+      notes: { purpose: "delivery_due_payment", orderId: order.orderId, agentId: order.agentId, collectorId: String(req.user.id), collectorRole: "DELIVERY_PARTNER" },
+    });
+    try {
+      await mongoose.connection.transaction(async session => {
+        const partner = await DeliveryPartner.updateOne({ _id: req.user.id, status: "ACTIVE", sessionVersion: req.user.sessionVersion ?? { $in: [null, 0] } },
+          { $inc: { activityVersion: 1 } }, { session, timestamps: false });
+        if (!partner.matchedCount) fail(409, "Your account access changed. Sign in again before collecting payment.");
+        await GatewayPayment.create([{ key: `qr:${qr.id}`, purpose: "ORDER_DUE", status: "QR_OPEN", agentId: order.agentId, orderId: order.orderId,
+          amount, qrCodeId: qr.id, qrImageUrl: qr.image_url, qrCloseBy: qr.close_by, collectedBy: { id: String(req.user.id), role: "DELIVERY_PARTNER" } }], { session });
+      });
+    } catch (error) { await razorpayInstance.qrCode.close(qr.id).catch(() => {}); throw error; }
+    return { qrCodeId: qr.id, imageUrl: qr.image_url, amount, closeBy: qr.close_by };
   });
   if (locked.busy) fail(409, "A QR is being prepared for this order. Wait briefly and retry.");
   res.json({ success: true, ...locked.value });

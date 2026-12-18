@@ -38,6 +38,11 @@ const STEP = {
     tone: "info",
     title: (e) => `Assigned to ${e.partnerName || "a delivery partner"}`,
   },
+  UNASSIGNED: {
+    icon: UserRound,
+    tone: "info",
+    title: (e) => e.partnerName ? `Unassigned from ${e.partnerName}` : "Delivery partner unassigned",
+  },
   SHIPPED: { icon: Truck, tone: "info", title: () => "Collected by the partner (shipped)" },
   OUT_FOR_DELIVERY: { icon: Truck, tone: "info", title: () => "Out for delivery" },
   DELIVERED: {
