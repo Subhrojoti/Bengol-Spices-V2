@@ -1,5 +1,7 @@
 import AdminAudit from "../models/AdminAudit.js";
 import Agent from "../models/Agent.js";
+import Order from "../models/Order.js";
+import { officeOrderScope } from "../services/warehouseAccess.service.js";
 import { staffRemovalReview, visibleRemovalReview } from "../services/staffRemovalReview.service.js";
 import { changePartnerAccess, releasePartnerOrder, reviewPartnerRemoval } from "../services/deliveryPartnerRemoval.service.js";
 import { readStoreDirectory } from "../services/storeDirectory.service.js";
@@ -57,5 +59,12 @@ export const getManagementAudit = handle(async (req) => {
     ...(req.user.permissions?.canManageAgents === true ? ["AGENT_ACCESS", "TRANSFER_STORES", "REMOVE_STORE", "RESTORE_STORE", "PURGE_TEST_AGENT", "PURGE_TEST_STORE"] : []),
     ...(req.user.permissions?.canManageDeliveryPartners === true ? ["PURGE_TEST_DELIVERY_PARTNER", "DELIVERY_PARTNER_ACCESS", "UNASSIGN_DELIVERY_PARTNER"] : []),
   ] };
-  return { success: true, data: await AdminAudit.find(filter).sort({ createdAt: -1 }).limit(100).lean() };
+  const records = await AdminAudit.find(filter).sort({ createdAt: -1 }).limit(100).lean();
+  const release = row => row.action === "UNASSIGN_DELIVERY_PARTNER";
+  if (req.user.role === "ADMIN" || !records.some(release)) return { success: true, data: records };
+  const scope = await officeOrderScope(req.user, "canGetAllOrders");
+  const visible = new Set(await Order.distinct("orderId", {
+    ...scope, orderId: { $in: records.filter(release).map(row => row.details?.orderId).filter(Boolean) },
+  }));
+  return { success: true, data: records.filter(row => !release(row) || visible.has(row.details?.orderId)) };
 });

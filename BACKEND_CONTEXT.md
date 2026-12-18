@@ -1350,6 +1350,16 @@ These changes supersede the corresponding original-review descriptions below:
   Agent cleanup preserves named warehouse orders to avoid restoring stock
   to Main. Offline receipts and new returns recheck active collector or
   initiator access in the write transaction.
+- Staff removal follow-up (19 December 2026, local). Agent access actions
+  require a string. Deactivation and account removal share the registration
+  lock so a store upload cannot finish after its owner was removed. Partner
+  reviews flag orders with an unresolved partner payment before unassignment.
+  Confirmed-date reports use the original confirmation when a release sends
+  an order back to dispatch. Partner history uses saved names and retained
+  account-deletion receipts. Employee performance totals, orders and collections
+  require delivery-report access for the saved workspace. Unassignment audit
+  entries require order access there. Admin retains the cross-workspace report.
+  No migration or mobile build is required.
 - Store `registeredBy` remains the original creator; `currentAgentId` is the
   responsible agent, falling back to registeredBy for legacy stores. Shared
   storeAccess.service.js governs agent operational/history access. Original

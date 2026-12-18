@@ -47,6 +47,7 @@ export default function DeliveryPartnerAccess({ partner, initialOrder = null, on
       const { data } = await api.post(target ? `${path}/orders/${encodeURIComponent(target.orderId)}/unassign` : `${path}/access`,
         { requestId: crypto.randomUUID(), action, reason, confirmIdentifier: identifier, testDataConfirmed: testAccount });
       setMessage(data.message);
+      if (target) window.dispatchEvent(new Event("admin:management-changed"));
       if (!target) {
         onChanged(data.status);
         chooseAction("");
@@ -55,6 +56,7 @@ export default function DeliveryPartnerAccess({ partner, initialOrder = null, on
       await load();
     } catch (failure) {
       setError(failure.response?.data?.message || "Could not update the account or assignment. Refresh before retrying.");
+      chooseAction("");
       await load();
     } finally {
       running.current = false;

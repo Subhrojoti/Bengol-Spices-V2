@@ -18,6 +18,7 @@ import { mediaAssetOf, processMediaCleanup, getMediaCleanup } from "./mediaClean
 import { assignmentFilter, managerOf } from "./storeAccess.service.js";
 import { agentMaySignIn } from "../utils/agentAccess.js";
 import { withStoreLocks } from "./storeOperation.service.js";
+import { withLock } from "./payment.service.js";
 import { storeDirectoryFilter } from "./storeDirectory.service.js";
 import { storeCoverage } from "./storeCoverage.service.js";
 import { staffRemovalReview, removalBlockers } from "./staffRemovalReview.service.js";
@@ -211,9 +212,9 @@ export const removeStore = async (consumerId, body, actor) => {
 
 export const changeAgentAccess = async (agentId, body, actor) => {
   const mapping = { BLOCK: "BLOCKED", DEACTIVATE: "DEACTIVATED", REACTIVATE: "ACTIVE", DELETE: "DELETED" };
-  if (!Object.hasOwn(mapping, body.action)) refuse("Choose block, deactivate, reactivate or delete");
+  if (typeof body.action !== "string" || !Object.hasOwn(mapping, body.action)) refuse("Choose block, deactivate, reactivate or delete");
   const reason = text(body.reason, "Reason");
-  return runAdminOperation({ requestId: body.requestId, input: { agentId, action: body.action, reason }, action: "AGENT_ACCESS", actor,
+  const apply = () => runAdminOperation({ requestId: body.requestId, input: { agentId, action: body.action, reason }, action: "AGENT_ACCESS", actor,
     context: { sourceAgentId: agentId, details: { requestedAction: body.action, requestedReason: reason } },
     work: async (session) => {
       const agent = await Agent.findOne({ agentId }).session(session).lean();
@@ -230,4 +231,10 @@ export const changeAgentAccess = async (agentId, body, actor) => {
       await Agent.updateOne({ _id: agent._id }, { $set: { accessStatus: mapping[body.action], accessReason: reason, accessChangedAt: new Date() }, $inc: { sessionVersion: 1 }, $unset: { passwordResetToken: "", passwordResetExpires: "" } }, { session });
       return { sourceAgentId: agentId, details: { from: agent.accessStatus || "ACTIVE", to: mapping[body.action], reason, retention: "Account and all business records retained" }, result: { success: true, accessStatus: mapping[body.action], message: "Agent access updated. Previous sessions are revoked." } };
     } });
+  // Store registration holds this lock from authorization through photo
+  // upload and insert. A removal must not pass while a store is being added.
+  if (!["DELETE", "DEACTIVATE"].includes(body.action)) return apply();
+  const locked = await withLock(`agent-management:${agentId}`, apply, { leaseMs: 10 * 60 * 1000 });
+  if (locked.busy) refuse("Store registration or another account update is in progress. Refresh the review and retry shortly.", 409);
+  return locked.value;
 };

@@ -12,7 +12,19 @@ export const orderDateFilter = ({ dateBasis = "PLACED", from, to }) => {
   if (!from && !to) return {};
   const range = { ...(from && { $gte: dayRange(from).start }), ...(to && { $lt: dayRange(to).end }) };
   if (dateBasis === "PLACED") return { createdAt: range };
-  if (dateBasis === "CONFIRMED") return { statusHistory: { $elemMatch: { status: "CONFIRMED", changedAt: range } } };
+  if (dateBasis === "CONFIRMED") {
+    // Releasing an assignment returns the order to CONFIRMED. Match only
+    // the first confirmation, just like orderDateOf, including older trails.
+    return {
+      statusHistory: { $elemMatch: { status: "CONFIRMED", changedAt: range } },
+      $expr: { $let: {
+        vars: { first: { $arrayElemAt: [{ $filter: {
+          input: { $ifNull: ["$statusHistory", []] }, as: "step", cond: { $eq: ["$$step.status", "CONFIRMED"] },
+        } }, 0] } },
+        in: { $and: Object.entries(range).map(([operator, date]) => ({ [operator]: ["$$first.changedAt", date] })) },
+      } },
+    };
+  }
   return { $or: [
     { "delivery.deliveredAt": range },
     { "delivery.deliveredAt": null, statusHistory: { $elemMatch: { status: "DELIVERED", changedAt: range } } },

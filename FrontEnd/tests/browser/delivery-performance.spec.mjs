@@ -7,7 +7,10 @@ const row = {
   deliveryAddress: { ...orders[0].deliveryAddress, storeName: "Delivered test store" }, createdAt: "2026-10-01T06:00:00Z", assignedAt: "2026-10-02T06:00:00Z", deliveredAt: "2026-10-03T06:00:00Z",
   currentPartner: { id: partner.partnerId, name: partner.name }, deliveredBy: { name: "Recorded handover partner", source: "DELIVERY_TRAIL" }, responsible: true,
   products: [{ name: "Lal Mirch Powder", quantity: 10, uom: "packet" }, { name: "Haldi Powder", quantity: 20, uom: "packet" }], failedAttempts: 0,
-  assignmentHistory: [{ previousPartner: { name: "Previous test partner" }, partner: { name: partner.name }, at: "2026-10-02T06:00:00Z", mode: "MANUAL", by: { name: "Authorised office staff" } }],
+  assignmentHistory: [
+    { previousPartner: { name: "Former courier" }, partner: null, at: "2026-10-01T07:00:00Z", mode: "MANUAL", by: { name: "Admin" } },
+    { previousPartner: { name: "Previous test partner" }, partner: { name: partner.name }, at: "2026-10-02T06:00:00Z", mode: "MANUAL", by: { name: "Authorised office staff" } },
+  ],
 };
 const response = (data, page = 1) => ({ success: true, total: 26, page, pages: 2, orders: [data] });
 const json = value => route => route.fulfill({ json: value });
@@ -26,6 +29,7 @@ for (const width of [390, 1440]) test(`partner orders show products, history, co
   await page.getByRole("button", { name: "Orders and items", exact: true }).click(); const dialog = page.getByRole("dialog");
   await expect(dialog.getByText("Lal Mirch Powder", { exact: true })).toBeVisible(); await expect(dialog.getByText("20 packets", { exact: true })).toBeVisible();
   await expect(dialog.getByText(/Recorded handover partner/)).toBeVisible(); await dialog.getByText("Assignment history", { exact: true }).click(); await expect(dialog.getByText(/Previous test partner → Test Partner/)).toBeVisible();
+  await expect(dialog.getByText(/Former courier → Unassigned/)).toBeVisible();
   const initial = network.requests.find(request => request.path === endpoint), query = new URLSearchParams(initial.query);
   expect(Object.fromEntries(["dateBasis", "from", "to", "scope"].map(key => [key, query.get(key)]))).toEqual({ dateBasis: "DELIVERED", from: "2026-10-01", to: "2026-10-31", scope: "DELIVERED" });
   expect(await dialog.evaluate(node => node.scrollWidth <= node.clientWidth + 1)).toBe(true);

@@ -17,6 +17,17 @@ export const warehouseError = (status, message) => Object.assign(new Error(messa
 export const warehouseFilter = warehouseId => ({ warehouseId: warehouseId ?? null });
 export const warehousePermission = (scope, permission) => scope.admin || scope.permissions?.[permission] === true;
 
+// Cross-workspace office reports use saved order ownership, including for
+// former staff. A Main permission alone never grants named warehouse access.
+export async function officeOrderScope(user, permission) {
+  if (user.role === "ADMIN") return {};
+  const ids = await WarehouseMembership.distinct("warehouseId", {
+    employee: user.id, active: true, warehouseId: warehouseIdPattern, [`permissions.${permission}`]: true,
+  });
+  if (user.permissions?.[permission] === true) ids.push(null);
+  return { warehouseId: { $in: ids } };
+}
+
 // Related records retain the scope of their saved order, even after staff or
 // stores transfer. Legacy unlinked records can be retained in office queues.
 export const scopedOrderLink = (warehouseId, retainUnlinked = false) => [

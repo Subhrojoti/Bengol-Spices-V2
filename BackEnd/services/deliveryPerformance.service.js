@@ -38,8 +38,8 @@ const removedPartnerReceipts = (ids) => AdminAudit.find({
   sourcePartnerId: { $in: ids }, action: "DELIVERY_PARTNER_ACCESS", outcome: "COMPLETED", "details.to": "DELETED",
 }).select("sourcePartnerId details.partner.name").lean();
 
-export async function deliveryPerformance(query) {
-  const filter = performanceDates(query);
+export async function deliveryPerformance(query, orderScope) {
+  const filter = { ...orderScope, ...performanceDates(query) };
   const [rows, receipts, partners, unassignedPending] = await Promise.all([
     Order.aggregate([
       { $match: filter },
@@ -86,11 +86,12 @@ export async function deliveryPerformance(query) {
   return { success: true, partners: output, unassignedPending, dateBasis: text(query, "dateBasis", 12) || "PLACED", calculation: "DELIVERY_RESPONSIBILITY_V2", definition: "Order-date cohort; each order counted once per known partner. Current responsibility is separate from historical assignments. Receipts follow the actual collector, not eligible-sales totals." };
 }
 
-export async function partnerOrders(partnerId, query) {
-  const filter = performanceDates(query), scope = text(query, "scope", 20) || "DELIVERED", search = text(query, "q");
+export async function partnerOrders(partnerId, query, orderScope) {
+  const filter = { ...orderScope, ...performanceDates(query) }, scope = text(query, "scope", 20) || "DELIVERED", search = text(query, "q");
   if (!["ALL", "DELIVERED", "PENDING", "FAILED", "CANCELLED", "REASSIGNED"].includes(scope)) bad("Invalid delivery scope");
   const rawPage = text(query, "page", 7) || "1";
   if (!/^\d+$/.test(rawPage) || Number(rawPage) < 1 || Number(rawPage) > 1000000) bad("Invalid page");
+  partnerId = String(partnerId).toLowerCase();
   let partner = await DeliveryPartner.findById(partnerId).select("name phone status").lean();
   if (!partner) {
     const [receipt] = await removedPartnerReceipts([partnerId]);
@@ -122,7 +123,14 @@ export async function partnerOrders(partnerId, query) {
     Agent.find({ agentId: { $in: [...new Set(rows.map(row => row.agentId))] } }).select("agentId name").lean(),
   ]);
   const partnerNames = new Map(names.map(p => [String(p._id), p.name])), agentNames = new Map(agents.map(a => [a.agentId, a.name]));
-  const label = (id, recorded) => id ? { id: String(id), name: recorded || partnerNames.get(String(id)) || "Former / unknown partner" } : null;
+  partnerNames.set(partnerId, partner.name);
+  const missingIds = ids.filter(id => !partnerNames.has(id));
+  if (missingIds.length) {
+    for (const receipt of await removedPartnerReceipts(missingIds)) {
+      partnerNames.set(receipt.sourcePartnerId, receipt.details.partner.name);
+    }
+  }
+  const label = (id, recorded) => id ? { id: String(id), name: recorded || partnerNames.get(String(id).toLowerCase()) || "Former / unknown partner" } : null;
   const orders = rows.map(row => {
     const handover = row.status === "DELIVERED" ? row.events.filter(e => e.action === "DELIVERED").at(-1) : null;
     return { orderId: row.orderId, consumerId: row.consumerId, agentId: row.agentId, agentName: agentNames.get(row.agentId) || null,
@@ -132,7 +140,9 @@ export async function partnerOrders(partnerId, query) {
       assignedAt: row.delivery?.assignedAt || null, deliveredAt: row.delivery?.deliveredAt || handover?.createdAt || orderDateOf(row, "DELIVERED"),
       deliveredBy: row.status === "DELIVERED" ? { ...label(handover?.partnerId || row.delivery?.partnerId, handover?.partnerName || handover?.by?.name), source: handover ? "DELIVERY_TRAIL" : "ORDER_RECORD" } : null,
       failure: row.delivery?.couldNotDeliver?.at ? row.delivery.couldNotDeliver : null,
-      assignmentHistory: (row.assignmentHistory || []).map(a => ({ partner: label(a.partnerId, a.partnerName), previousPartner: label(a.previousPartnerId), at: a.at, mode: a.mode, by: { id: a.by?.id, name: a.by?.name, role: a.by?.role } })),
+      assignmentHistory: (row.assignmentHistory || []).map(a => ({ partner: label(a.partnerId, a.partnerName),
+        previousPartner: label(a.previousPartnerId, !a.partnerId && a.partnerName), at: a.at, mode: a.mode,
+        by: { id: a.by?.id, name: a.by?.name, role: a.by?.role } })),
     };
   });
   return { success: true, partner: { partnerId: partner._id, name: partner.name, status: partner.status }, orders, total, page, pages, scope, dateBasis: text(query, "dateBasis", 12) || "PLACED" };

@@ -42,6 +42,7 @@ export default function StaffWorkChecklist({ review, partner = false, onUnassign
               {row.returnId && row.orderId ? ` · ${row.orderId}` : ""}
               {row.deliveryAddress?.storeName || row.storeName ? ` · ${row.deliveryAddress?.storeName || row.storeName}` : ""}
               {row.status || row.verification?.status ? ` · ${(row.status || row.verification.status).replaceAll("_", " ")}` : ""}
+              {key === "orders" && row.unassignBlocker && <span className="block text-xs text-amber-800">{row.unassignBlocker}</span>}
             </span>
             {key === "orders" && canViewOrders && <Link className={action} to={orderLink(row)}>Open order</Link>}
             {key === "orders" && partner && canAssign && row.canUnassign !== false && onUnassign && ["ASSIGNED", "CONFIRMED"].includes(row.status) &&

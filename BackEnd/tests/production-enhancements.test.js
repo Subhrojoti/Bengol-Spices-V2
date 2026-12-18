@@ -62,7 +62,7 @@ import productRoutes from "../routes/product.routes.js";
 import notificationRoutes from "../routes/notification.routes.js";
 import { applyAgent } from "../controllers/agent.controller.js";
 import { agentLogin } from "../controllers/auth.controller.js";
-import { applyDuePayment } from "../services/payment.service.js";
+import { applyDuePayment, withLock } from "../services/payment.service.js";
 import { getSalesOverview, salesRanges } from "../services/dashboardSales.service.js";
 import { dashboardActivityRange, getDashboardActivity } from "../services/dashboardActivity.service.js";
 import { productSales } from "../services/sales.service.js";
@@ -1961,6 +1961,12 @@ test("order date basis uses actual transitions with India boundaries, including 
   const a = await person("A"), s = await shop("S", a);
   const createdAt = new Date("2026-10-25T00:00:00Z");
   await rawOrder("CONF", s, a, { createdAt, status: "CONFIRMED", statusHistory: [{ status: "PLACED", changedAt: createdAt }, { status: "CONFIRMED", changedAt: new Date("2026-10-28T18:30:00Z") }] });
+  // Returning to dispatch on the 29th is not another sale confirmation.
+  await rawOrder("RELEASED", s, a, { createdAt, status: "CONFIRMED", statusHistory: [
+    { status: "CONFIRMED", changedAt: createdAt }, { status: "ASSIGNED", changedAt: createdAt },
+    { status: "CONFIRMED", changedAt: new Date("2026-10-29T09:30:00Z") },
+  ] });
+  assert.deepEqual((await call("/admin/order-workspace?dateBasis=CONFIRMED&from=2026-10-25&to=2026-10-25", admin())).data.orders.map(o => o.orderId), ["RELEASED"]);
   await rawOrder("DEL", s, a, { createdAt, delivery: { deliveredAt: new Date("2026-10-29T18:29:59Z") } });
   await rawOrder("LEGACY", s, a, { createdAt, statusHistory: [{ status: "DELIVERED", changedAt: new Date("2026-10-29T00:00:00Z") }] });
   await rawOrder("OUTSIDE", s, a, { createdAt, delivery: { deliveredAt: new Date("2026-10-29T18:30:00Z") } });
@@ -3155,6 +3161,13 @@ test("partner access review lists active work and safely releases a pre-dispatch
   assert.equal((await release()).status, 409);
   await Order.updateOne({ orderId: order.orderId }, { status: "ASSIGNED" });
   await GatewayPayment.create({ key: "qr:access123", purpose: "ORDER_DUE", status: "QR_OPEN", orderId: order.orderId, collectedBy: { role: "DELIVERY_PARTNER", id: String(p._id) } });
+  const qrReview = await call(`${url}/access-review`, admin());
+  assert.equal(qrReview.data.orders.rows[0].canUnassign, false);
+  assert.match(qrReview.data.orders.rows[0].unassignBlocker, /QR/);
+  const qrLimited = await call(`${url}/access-review`, credential);
+  assert.equal(qrLimited.data.orders.rows[0].canUnassign, false);
+  assert.equal(qrLimited.data.payments.rows.length, 0);
+  assert.doesNotMatch(qrLimited.data.orders.rows[0].unassignBlocker, /QR/);
   assert.equal((await release()).status, 409);
   await GatewayPayment.updateOne({ key: "qr:access123" }, { status: "QR_CLOSED" });
   const releaseId = id();
@@ -3186,7 +3199,52 @@ test("partner access review lists active work and safely releases a pre-dispatch
   const performance = await call("/admin/delivery-performance", admin());
   assert.equal(performance.data.partners.find(row => row.partnerId === String(p._id)).status, "DELETED");
   const history = await call(`/admin/delivery-performance/${p._id}/orders?scope=ALL`, admin());
-  assert(history.data.orders.some(row => row.orderId === order.orderId));
+  const released = history.data.orders.find(row => row.orderId === order.orderId);
+  assert.equal(released.assignmentHistory.at(-1).previousPartner.name, p.name);
+  assert.equal(released.assignmentHistory.at(-1).partner, null);
+  assert.equal(history.data.orders.find(row => row.orderId === delivered.orderId).deliveredBy.name, p.name);
+  assert.equal((await call(`/admin/delivery-performance/${String(p._id).toUpperCase()}/orders`, admin())).status, 200);
+});
+
+test("partner removal and performance respect workspace access after account deletion", async () => {
+  const a = await person("SCOPE-OWNER"), s = await shop("SCOPE-STORE", a), p = await partner("SCOPE-DRIVER");
+  const warehouseId = "WH-0000000000000099";
+  await Warehouse.create({ warehouseId, name: "Restricted dispatch" });
+  const staff = await Employee.create({ employeeId: "SCOPE-STAFF", name: "Scoped", email: "scoped@test.invalid", password: "hash",
+    permissions: { canGetAllDeliveryPartners: true, canManageDeliveryPartners: true } });
+  const auth = jwt.sign({ id: String(staff._id), role: "EMPLOYEE" }, process.env.JWT_SECRET);
+  const url = `/admin/delivery-partners/${p._id}`;
+  const report = `/admin/delivery-performance/${p._id}`;
+  const order = await rawOrder("RESTRICTED-DISPATCH", s, a, { warehouseId, status: "ASSIGNED", delivery: { partnerId: p._id } });
+  await rawOrder("MAIN-DISPATCH", s, a, { delivery: { partnerId: p._id } });
+  await Payment.create({ orderId: order.orderId, consumerId: s.consumerId, agentId: a.agentId, amount: 10, method: "CASH",
+    collectedBy: { role: "DELIVERY_PARTNER", id: String(p._id) }, verification: { status: "APPROVED" } });
+  assert.equal((await call(`${url}/orders/${order.orderId}/unassign`, admin(), "POST", { requestId: id() })).status, 200);
+  assert.equal((await call(`${url}/access`, admin(), "POST", { requestId: id(), action: "DELETE_TEST_ACCOUNT", reason: "Test",
+    confirmIdentifier: String(p._id), testDataConfirmed: true })).status, 200);
+  const audit = await call("/admin/management-audit", auth);
+  assert(!JSON.stringify(audit.data).includes(order.orderId));
+  const stats = (await call("/admin/delivery-performance", auth)).data;
+  assert.equal(stats.unassignedPending, 0);
+  assert.equal(stats.partners.find(row => row.partnerId === String(p._id)).historicalOrders, 1);
+  assert.equal(stats.partners.find(row => row.partnerId === String(p._id)).recordedAmount, 0);
+  assert.deepEqual((await call(`${report}/orders?scope=ALL`, auth)).data.orders.map(row => row.orderId), ["MAIN-DISPATCH"]);
+  assert.equal((await call(`${report}/collections`, auth)).data.total, 0);
+  await WarehouseMembership.create({ warehouseId, employee: staff._id, active: true, permissions: { canGetAllDeliveryPartners: true } });
+  assert.equal((await call(`${report}/orders?scope=ALL`, auth)).data.total, 2);
+  assert.equal((await call(`${report}/collections`, auth)).data.total, 1);
+});
+
+test("agent account removal cannot race store registration", async () => {
+  const a = await person("REGISTERING-AGENT");
+  const remove = () => call(`/admin/agents/${a.agentId}/access`, admin(), "POST", {
+    action: "DELETE", confirmIdentifier: a.agentId, reason: "Review", requestId: id(),
+  });
+  const locked = await withLock(`agent-management:${a.agentId}`, remove);
+  assert.equal(locked.value.status, 409);
+  assert.match(locked.value.data.message, /registration/);
+  assert.equal((await Agent.findById(a._id)).accessStatus, "ACTIVE");
+  assert.equal((await remove()).data.accessStatus, "DELETED");
 });
 
 test("agent access review blocks removal for outstanding work and lists stores for account deletion", async () => {
@@ -3201,6 +3259,8 @@ test("agent access review blocks removal for outstanding work and lists stores f
   assert.equal(review.data.orders.rows[0].orderId, order.orderId);
   assert.equal(review.data.stores.rows[0].consumerId, s.consumerId);
   assert.equal(review.data.cash.rows[0].orderId, order.orderId);
+  assert.equal((await access(["DELETE"])).status, 400);
+  assert.equal((await Agent.findById(a._id)).accessStatus, "ACTIVE");
   assert.equal((await access("DEACTIVATE")).status, 409);
   await Order.updateOne({ orderId: order.orderId }, { status: "DELIVERED" });
   assert.equal((await access("DEACTIVATE")).status, 409);

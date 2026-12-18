@@ -33,7 +33,10 @@ export async function visibleRemovalReview(result, user) {
     group.rows = rows;
   }
   for (const order of review.orders.rows) {
-    if (order.warehouseId) order.canUnassign = visible(order, "canAssignDelivery");
+    if (order.warehouseId) order.canUnassign = order.canUnassign !== false && visible(order, "canAssignDelivery");
+    if (order.unassignBlocker && !visible(order, "canSeePaymentInfo")) {
+      order.unassignBlocker = "Ask Admin to review this order before unassigning.";
+    }
   }
   if (Array.isArray(result.orders)) {
     if (result.orders.some(order => order.warehouseId)) {
@@ -62,6 +65,17 @@ export async function staffRemovalReview(role, id, { includeStores = false, sess
   const returns = await query(Return, { ...returnScope, status: { $in: returnsOpen } }, "returnId orderId status");
   const cash = await query(Payment, { ...paymentScope, "verification.status": "PENDING" }, "orderId verification.status");
   const payments = await query(GatewayPayment, { ...paymentScope, status: unresolvedGateway }, "orderId key status");
+  if (partner && payments.rows.length && orders.rows.length) {
+    const blockedIds = payments.more
+      ? await GatewayPayment.distinct("orderId", { ...collector, status: unresolvedGateway, orderId: { $in: orders.rows.map(row => row.orderId) } }).session(session)
+      : payments.rows.map(row => row.orderId);
+    for (const order of orders.rows) {
+      if (blockedIds.includes(order.orderId)) {
+        order.canUnassign = false;
+        order.unassignBlocker = "Resolve this partner's open payment or QR before unassigning.";
+      }
+    }
+  }
   const stores = !partner && includeStores
     ? await query(Store, { ...assignmentFilter(id), status: "ACTIVE" }, "consumerId storeName")
     : { rows: [], more: false };

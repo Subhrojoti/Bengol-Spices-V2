@@ -83,6 +83,31 @@ test("partner cleanup can release a pending assignment and deactivate access fro
   expect(network.unknown).toEqual([]);
 });
 
+test("a stale deactivation clears the previous choice and explains an order blocked by an open QR", async ({ context, page }) => {
+  let changed = false;
+  const order = { _id: "blocked", orderId: "QR-ORDER", status: "ASSIGNED", canUnassign: false,
+    unassignBlocker: "Resolve this partner's open payment or QR before unassigning." };
+  const network = await setup(context, {
+    [`${prefix}/access-review`]: route => route.fulfill({ json: { partner: { ...partner, status: changed ? "INACTIVE" : "ACTIVE" },
+      allowed: !changed, orders: { rows: changed ? [order] : [] } } }),
+    [`${prefix}/access`]: route => {
+      changed = true;
+      return route.fulfill({ status: 409, json: { message: "Account changed. Refresh the review." } });
+    },
+  });
+  await page.goto("/admin/delivery?tab=approval");
+  await page.getByRole("button", { name: "Manage access", exact: true }).click();
+  const choice = page.getByLabel("Action", { exact: true });
+  await choice.selectOption("DEACTIVATE");
+  await page.getByLabel("Reason", { exact: true }).fill("Test review");
+  await page.getByRole("button", { name: "Deactivate", exact: true }).click();
+  await expect(page.getByText(order.unassignBlocker)).toBeVisible();
+  await expect(choice).toHaveValue("");
+  await expect(page.getByRole("button", { name: "Unassign", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Deactivate", exact: true })).toHaveCount(0);
+  expect(network.unknown).toEqual([]);
+});
+
 test("a rejected cleanup keeps its request ID for a safe retry and the review fits a phone", async ({ context, page }) => {
   const commands = [];
   await setup(context, { [`${prefix}/purge`]: route => { commands.push(route.request().postDataJSON()); return route.fulfill({ status: 409, json: { message: "Partner data changed. Review a fresh deletion preview." } }); } });
