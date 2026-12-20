@@ -118,7 +118,7 @@ function WarehouseWorkspace({ id, section }) {
     ...((admin || permissions.canViewStores) && { stores: "Stores" }), ...((admin || permissions.canGetAllOrders) && { orders: "Orders" }),
     ...((admin || permissions.canViewBills) && { bills: "Bills" }),
     ...((admin || permissions.canViewWarehouseReports) && { "product-sales": "Product Sales" }),
-    ...((admin || permissions.canViewAgentAttendance) && { "agent-duty": "Attendance & Live Tracking" }),
+    ...((admin || permissions.canViewAgentAttendance || permissions.canViewDeliveryAttendance) && { "agent-duty": "Attendance & Live Tracking" }),
     ...((admin || permissions.canViewWarehouseInventory || permissions.canManageWarehouseInventory) && { inventory: "Inventory" }), ...(admin && { staff: "Staff" }) };
   const href = `${base}/${id}`;
   const canViewCodes = tabs.orders && (admin || permissions.canViewDeliveryCodes);
@@ -144,7 +144,7 @@ function WarehouseWorkspace({ id, section }) {
       <ProductSales warehouseId={id} warehouseName={warehouse.name} />
     </Suspense>}
     {section === "agent-duty" && tabs["agent-duty"] && <Suspense fallback={<p role="status" className="text-sm text-slate-600">Loading attendance…</p>}>
-      <AgentDuty warehouseId={id} warehouseName={warehouse.name} />
+      <AgentDuty permissions={admin ? null : permissions} warehouseId={id} warehouseName={warehouse.name} />
     </Suspense>}
     {section === "staff" && admin && <WarehouseStaff id={id} permissionKeys={permissionKeys} />}
     {showCodes && <ActiveDeliveryCodes views={orderViews} warehouseId={id} warehousePermissions={permissions} />}

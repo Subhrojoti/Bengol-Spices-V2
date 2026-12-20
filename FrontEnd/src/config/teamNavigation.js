@@ -22,6 +22,7 @@ const sections = [
   ["leaderboard", "Leaderboard", "Overview", "canViewDashboardSummary", LeaderboardOutlinedIcon],
   ["orders", "Orders", "Operations", "canGetAllOrders", ListAltIcon],
   ["deliveries", "Deliveries", "Operations", "canGetAllOrders", LocalShippingOutlinedIcon],
+  ["agent-mapping", "Agent mapping", "Operations", "canAssignDelivery", LocalShippingOutlinedIcon],
   ["delivery-codes", "Delivery Codes", "Operations", "canViewDeliveryCodes", PinOutlinedIcon],
   ["order-history", "Earlier orders", "Operations", "canViewTeamOrderHistory", HistoryIcon],
   ["stores", "Stores", "Operations", "canViewStores", StorefrontIcon],
@@ -34,9 +35,12 @@ const sections = [
   ["cash", "Cash Verification", "Operations", "canVerifyPayments", PaymentIcon],
   ["returns", "Returns", "Operations", null, AssignmentReturnIcon],
   ["staff", "Members", "People", "canViewTeamMembers", Groups3Icon],
+  ["attendance", "Delivery attendance", "People", "canViewDeliveryAttendance", MyLocationOutlinedIcon],
   ["locations", "Member Locations", "People", "canTrackAgentLocations", MyLocationOutlinedIcon],
   ["settings", "Team settings", "People", null, SettingsOutlinedIcon],
 ].map(([path, label, group, grant, icon]) => ({ path, label, group, grant, icon }));
 
 export const teamSections = scope => sections.filter(({ path, grant }) => scope.admin ||
-  (grant && scope.permissions?.[grant] === true && (path !== "delivery-codes" || scope.permissions.canGetAllOrders === true)));
+  (path === "locations" && scope.permissions?.canTrackDeliveryLocations === true) ||
+  (scope.viewer && ["catalogue", "targets", "cash", "returns"].includes(path)) ||
+  (grant && scope.permissions?.[grant] === true && (!["agent-mapping", "delivery-codes"].includes(path) || scope.permissions.canGetAllOrders === true)));

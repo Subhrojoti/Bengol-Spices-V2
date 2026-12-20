@@ -25,6 +25,7 @@ const Warehouses = lazy(() => import("../pages/Admin/Tabs/Warehouses/Warehouses"
 const Teams = lazy(() => import("../pages/Admin/Tabs/Warehouses/Teams"));
 const EmpCreation = lazy(() => import("../pages/Admin/Tabs/EmpCreation/EmpCreation"));
 const ProductCreation = lazy(() => import("../pages/Admin/Tabs/ProductCreation/ProductCreation"));
+const Manufacturing = lazy(() => import("../pages/Admin/Tabs/Manufacturing/Manufacturing"));
 const AllProducts = lazy(() => import("../pages/Admin/Tabs/AllProducts/AllProducts"));
 const CataloguePreview = lazy(() => import("../pages/Admin/Tabs/CataloguePreview"));
 const AggregateOrderMinimum = lazy(() => import("../pages/Admin/Tabs/AggregateOrderMinimum"));
@@ -48,6 +49,7 @@ export const adminRoutes = [
     component: AdminDashboard,
   },
   { label: "Warehouses", path: "warehouses/*", navigationPath: "warehouses", group: "Operations", icon: Inventory2Icon, component: Warehouses },
+  { label: "Manufacturing", path: "manufacturing", group: "Operations", icon: Inventory2Icon, component: Manufacturing },
   { label: "Teams", path: "teams/*", navigationPath: "teams", group: "Operations", icon: Inventory2Icon, component: Teams },
   { label: "Attendance & Live Tracking", path: "agent-duty", group: "People", icon: Groups3Icon, component: AgentDuty },
   {

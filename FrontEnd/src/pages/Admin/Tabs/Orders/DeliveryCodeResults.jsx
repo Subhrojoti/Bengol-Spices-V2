@@ -77,7 +77,8 @@ export default function DeliveryCodeResults({ filtersKey, warehouseId, page, onP
       return;
     }
     void run(orderId, async (signal, current) => {
-      const data = await revealActiveOrderDeliveryCode(orderId, { signal }, warehouseId);
+      const { view } = JSON.parse(filtersKey);
+      const data = await revealActiveOrderDeliveryCode(orderId, { signal, ...(view && { params: { view } }) }, warehouseId);
       if (!validCode(data.deliveryCode)) throw new Error("Invalid delivery code");
       if (current()) {
         setIndividual(previous => ({ page, codes: new Map(previous?.page === page ? previous.codes : []).set(orderId, data.deliveryCode) }));

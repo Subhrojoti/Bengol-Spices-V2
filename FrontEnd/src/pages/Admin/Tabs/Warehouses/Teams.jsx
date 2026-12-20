@@ -12,8 +12,10 @@ import WarehouseStaff from "./WarehouseStaff";
 import WarehouseReadState from "./WarehouseReadState";
 import useWarehouseData, { warehouseMessage } from "./useWarehouseData";
 import { teamSections } from "../../../../config/teamNavigation";
+import DispatchMappings from "../Delivery/tabs/DispatchMappings";
 import TeamFilters from "./TeamFilters";
 import ActiveDeliveryCodes from "../Orders/ActiveDeliveryCodes";
+import AgentDuty from "../Agent/AgentDuty";
 import TeamLocations from "./TeamLocations";
 import TeamCatalogue from "./TeamCatalogue";
 
@@ -29,8 +31,10 @@ const leaderGrants = {
   canViewDeliveryCodes: "View and reveal individual team delivery codes",
   canBulkRevealDeliveryCodes: "Reveal team delivery codes in bulk",
   canExportUnmaskedDeliveryCodes: "Export unmasked team delivery codes",
+  canViewDeliveryAttendance: "View team Delivery Partner attendance",
+  canTrackDeliveryLocations: "View team Delivery Partner duty locations",
   canTrackAgentLocations: "View team Agent duty locations",
-  canViewTeamOrderHistory: "View earlier orders of current members, including previous teams",
+  canViewTeamOrderHistory: "View current members’ earlier orders, sales, delivery codes and cash history",
   canConfirmOrders: "Confirm team orders",
   canCancelOrders: "Cancel team orders",
   canAssignDelivery: "Assign team deliveries",
@@ -41,7 +45,7 @@ const leaderGrants = {
   canManageTeamTargets: "Manage team targets",
   canViewWarehouseInventory: "View team stock",
 };
-const sensitiveGrants = new Set(["canViewDeliveryCodes", "canBulkRevealDeliveryCodes", "canExportUnmaskedDeliveryCodes", "canTrackAgentLocations"]);
+const sensitiveGrants = new Set(["canViewDeliveryCodes", "canBulkRevealDeliveryCodes", "canExportUnmaskedDeliveryCodes", "canTrackAgentLocations", "canViewDeliveryAttendance", "canTrackDeliveryLocations", "canViewTeamOrderHistory"]);
 const filterKeys = { agentId: "teamAgent", partnerId: "teamPartner", from: "teamFrom", to: "teamTo" };
 const teamFilterFields = {
   dashboard: { agent: true, paired: true, dateBasis: "Orders by placement date. Payment cards use the selected period. Staffing and stock show current counts." },
@@ -105,14 +109,30 @@ function SaveForm({ label, save, saved, onCancel, children }) {
 }
 
 function TeamIndex() {
-  const request = useWarehouseData(null, "teams");
+  const request = useWarehouseData(null, "teams", { summary: "1" });
+  const [selected, setSelected] = useState("");
   if (!request.data) return <WarehouseReadState request={request} />;
-  const { admin, warehouses, employees } = request.data;
+  const { admin, warehouses, employees, viewer } = request.data;
+  const visible = warehouses.filter(row => !selected || row.warehouseId === selected);
+  const sum = key => visible.reduce((total, row) => total + (row.summary?.[key] || 0), 0);
   return <section className="space-y-4">
     <h1 className="text-xl font-semibold text-slate-900">Teams</h1>
+    {(admin || viewer) && <div className={card}>
+      <div className="flex flex-wrap items-end gap-3">
+        <label className="min-w-0 grow text-sm">Team<select className={field} value={selected} onChange={e => setSelected(e.target.value)}>
+          <option value="">All teams</option>
+          {warehouses.map(team => <option value={team.warehouseId} key={team.warehouseId}>{team.name}</option>)}
+        </select></label>
+        <button type="button" className={button} onClick={request.refresh}>Refresh</button>
+      </div>
+      <p className="text-sm text-slate-500">All time, excluding cancelled orders. Open a team below to view its records.</p>
+      <div className="grid gap-3 sm:grid-cols-4">{[["Orders", sum("orders")], ["Delivered", sum("delivered")], ["Order value", rupees.format(sum("value"))], ["Due", rupees.format(sum("due"))]].map(([key, value]) =>
+        <div key={key} className="min-w-0"><p className="text-sm text-slate-500">{key}</p><strong className="break-words text-lg">{value}</strong></div>)}</div>
+    </div>}
     {admin && <TeamForm employees={employees} saved={request.refresh} />}
-    <div className="grid gap-3 sm:grid-cols-2">{warehouses.map(team => <Link className={card} key={team.warehouseId} to={`${team.warehouseId}/dashboard`}>
+    <div className="grid gap-3 sm:grid-cols-2">{visible.map(team => <Link className={card} key={team.warehouseId} to={`${team.warehouseId}/dashboard`}>
       <strong>{team.name}</strong>
+      {team.summary && <p className="text-sm">{team.summary.orders} orders | {rupees.format(team.summary.value)} | {rupees.format(team.summary.due)} due</p>}
       {admin && <p>{employees.find(employee => employee._id === team.teamLeader)?.name || "Leader inactive"}</p>}
     </Link>)}</div>
     {!warehouses.length && <p>No teams available.</p>}
@@ -211,7 +231,7 @@ function TeamTargetGoal({ type, value }) {
   </label>;
 }
 
-function TeamTargets({ id, filters }) {
+function TeamTargets({ id, filters, readOnly }) {
   const [page, setPage] = useState(1);
   const request = useWarehouseData(id, "targets", { ...filters, page });
   const [type, setType] = useState("ORDER");
@@ -231,7 +251,7 @@ function TeamTargets({ id, filters }) {
   };
   if (!request.data) return <WarehouseReadState request={request} />;
   return <section className="space-y-3">
-    <SaveForm label="Create target" saved={request.refresh} save={(requestId, form) =>
+    {!readOnly && <SaveForm label="Create target" saved={request.refresh} save={(requestId, form) =>
       axios.post(targetsPath, { ...Object.fromEntries(form), targetValue: Number(form.get("targetValue")), requestId })}>
       <label>Target name<input name="name" className={field} required maxLength={120} /></label>
       <label>Metric<select name="type" className={field} value={type} onChange={event => setType(event.target.value)}>{Object.entries(targetTypes).map(([key, value]) => <option key={key} value={key}>{value}</option>)}</select></label>
@@ -241,7 +261,7 @@ function TeamTargets({ id, filters }) {
         {request.data.agents.map(agent => <option key={agent.agentId} value={agent.agentId}>{agent.name}</option>)}
       </select></label>
       {type === "SALES" && <p className="sm:col-span-2 text-sm text-slate-600">Counts verified sales from team orders placed in the target period. Each assigned agent has their own goal.</p>}
-    </SaveForm>
+    </SaveForm>}
     <div className="flex flex-wrap items-center justify-between gap-2">
       <h2 className="font-semibold text-slate-900">Assigned targets</h2>
       <button type="button" className={button} onClick={request.refresh}>Refresh</button>
@@ -254,10 +274,10 @@ function TeamTargets({ id, filters }) {
           <p className="text-sm text-slate-600">{targetTypes[target.type]} · {target.type === "SALES" ? rupees.format(target.targetValue) : target.targetValue} per agent · {(target.period || "DAILY").toLowerCase()}</p>
           <p className="text-sm text-slate-600">{filters?.agentId ? "1 selected agent" : `${target.assignedAgentIds.length} assigned`} · {target.editable ? "Active" : "Ended"} · {target.completedAgents} reached their goal</p>
         </div>
-        <div className="flex gap-2">
+        {!readOnly && <div className="flex gap-2">
           {target.editable && editing !== target._id && <button type="button" className={button} onClick={() => setEditing(target._id)}>Edit target</button>}
           <button type="button" className={`${button} text-rose-700`} disabled={editing === target._id} onClick={() => { setError(""); setRemoval({ target, requestId: crypto.randomUUID() }); }}>Delete target</button>
-        </div>
+        </div>}
       </div>
       <TeamTargetProgress target={target} />
       {editing === target._id && target.editable && <SaveForm label="Save changes" onCancel={() => setEditing(null)} saved={() => { setEditing(null); request.refresh(); }}
@@ -278,9 +298,9 @@ function TeamTargets({ id, filters }) {
   </section>;
 }
 
-function TeamReturns({ id }) {
+function TeamReturns({ id, readOnly }) {
   const request = useWarehouseData(id, "returns");
-  const partners = useWarehouseData(id, "delivery-partners");
+  const partners = useWarehouseData(id, "delivery-partners", null, !readOnly);
   const [selected, setSelected] = useState("");
   if (!request.data) return <WarehouseReadState request={request} />;
   return <section className="space-y-3">
@@ -288,7 +308,7 @@ function TeamReturns({ id }) {
     {request.data.data.map(row => <article className={card} key={row.returnId}>
       <h2 className="font-semibold">{row.returnId} · {row.orderId}</h2>
       <p>{row.status.replaceAll("_", " ")}{row.pickup?.partnerId?.name && ` · ${row.pickup.partnerId.name}`}</p>
-      {row.status === "INITIATED" && <button className={button} onClick={() => setSelected(selected === row.returnId ? "" : row.returnId)}>Review pickup assignment</button>}
+      {!readOnly && row.status === "INITIATED" && <button className={button} onClick={() => setSelected(selected === row.returnId ? "" : row.returnId)}>Review pickup assignment</button>}
       {selected === row.returnId && (partners.data ? <SaveForm label="Assign pickup" saved={() => { setSelected(""); request.refresh(); }}
         save={(_, form) => axios.put(`${path(id)}/returns/${encodeURIComponent(row.returnId)}/assign-pickup`, { partnerId: form.get("partnerId") })}>
         <label>Delivery partner<select required name="partnerId" className={field}><option value="">Choose a team delivery partner</option>
@@ -351,8 +371,10 @@ function TeamWorkspace() {
     return next;
   }, { replace: true });
   if (!request.data) return <WarehouseReadState request={request} />;
-  const { admin, warehouse, permissions } = request.data;
+  const { admin, warehouse, permissions, viewer } = request.data;
   const allowed = key => admin || permissions?.[key] === true;
+  const showHistorySwitch = ["cash", "delivery-codes"].includes(section) && allowed("canViewTeamOrderHistory");
+  const historyView = showHistorySwitch && params.get(section === "cash" ? "cashView" : "codeView") === "MEMBER_HISTORY";
   if (section === "dashboard" && !current && sections.length) return <Navigate to={`../${id}/${sections[0].path}`} replace />;
   return <section className="space-y-4">
     {leaderRequest ? <header className="rounded-xl border border-slate-200 border-l-4 border-l-violet-500 bg-white px-4 py-4 sm:px-6">
@@ -366,25 +388,40 @@ function TeamWorkspace() {
     {!current ? <p>This section is unavailable for your account.</p> : <>
       {fields && <TeamFilters key={`${id}:${section}:${filterKey}:${pickerStatus}:${Boolean(options.data)}`} fields={fields} options={options}
         filters={filters} onApply={applyFilters} initialAgentStatus={pickerStatus} />}
+      {showHistorySwitch && <label className="inline-flex flex-wrap items-center gap-2 text-sm text-slate-700">Data scope
+        <select className={field} value={historyView ? "MEMBER_HISTORY" : "WORKSPACE"} onChange={event => {
+          const next = new URLSearchParams(params);
+          const name = section === "cash" ? "cashView" : "codeView";
+          if (event.target.value === "MEMBER_HISTORY") next.set(name, event.target.value);
+          else next.delete(name);
+          if (section === "delivery-codes") { next.delete("codeStore"); next.delete("codePage"); }
+          setParams(next, { replace: true });
+        }}>
+          <option value="WORKSPACE">Current team</option>
+          <option value="MEMBER_HISTORY">Current members · including earlier records</option>
+        </select>
+      </label>}
       {section === "dashboard" && <>
-        {allowed("canManageTeamRates") && <Link className={`${button} inline-block`} to={`../${id}/catalogue`}>Open team catalogue</Link>}
+        {(viewer || allowed("canManageTeamRates")) && <Link className={`${button} inline-block`} to={`../${id}/catalogue`}>Open team catalogue</Link>}
         <WarehouseDashboard key={id} id={id} teamLeader={Boolean(leaderRequest)} filters={filters} />
       </>}
       {section === "leaderboard" && <TeamLeaderboard key={id} id={id} filters={filters} />}
       {section === "order-history" && <p className="text-sm text-slate-600">Earlier orders from current members. Manage them in their original workspace.</p>}
       {section === "product-sales" && <ProductSales key={id} warehouseId={id} warehouseName={warehouse.name}
         canViewMemberHistory={allowed("canViewTeamOrderHistory")} teamFiltersOnly={!admin} />}
-      {section === "cash" && <CashVerification key={`${id}:${filterKey}`} workspaceId={id} agentsOnly={!admin} teamFilters={filters} />}
-      {section === "delivery-codes" && <ActiveDeliveryCodes key={id} warehouseId={id} warehousePermissions={permissions} teamFilters={filters} />}
+      {section === "cash" && <CashVerification key={`${id}:${filterKey}:${historyView}`} workspaceId={id} agentsOnly={!admin && !viewer} readOnly={viewer} teamFilters={filters} memberHistory={historyView} />}
+      {section === "agent-mapping" && <DispatchMappings key={id} teamId={id} />}
+      {section === "delivery-codes" && <ActiveDeliveryCodes key={id} warehouseId={id} warehousePermissions={permissions} teamFilters={filters} memberHistory={historyView} />}
       {["orders", "order-history", "stores", "bills", "deliveries"].includes(section) && <WarehouseRecords key={`${id}:${section}:${filterKey}`} section={section} id={id} warehouseName={warehouse.name} team filters={filters}
         canConfirm={allowed("canConfirmOrders")} canCancel={allowed("canCancelOrders")} canAssignDelivery={allowed("canAssignDelivery")} canViewBills={allowed("canViewBills")} />}
       {section === "inventory" && <WarehouseInventory key={id} id={id} admin={admin} canManage={admin} team />}
-      {section === "returns" && <TeamReturns key={id} id={id} />}
+      {section === "returns" && <TeamReturns readOnly={viewer} key={id} id={id} />}
       {section === "staff" && <WarehouseStaff key={`${id}:${admin}`} id={id} team readOnly={!admin} />}
+      {section === "attendance" && <AgentDuty key={id} warehouseId={id} warehouseName={warehouse.name} permissions={{ canViewDeliveryAttendance: true }} />}
       {section === "locations" && <TeamLocations key={id} id={id} />}
       {section === "rates" && <TeamRates key={id} id={id} />}
-      {section === "catalogue" && <TeamCatalogue key={id} id={id} />}
-      {section === "targets" && <TeamTargets key={`${id}:${filterKey}`} id={id} filters={filters} />}
+      {section === "catalogue" && <TeamCatalogue readOnly={viewer} key={id} id={id} />}
+      {section === "targets" && <TeamTargets readOnly={viewer} key={`${id}:${filterKey}`} id={id} filters={filters} />}
       {section === "settings" && (roster.data ? <TeamForm key={`${id}:${warehouse.revision}`} team={warehouse} employees={roster.data.employees} saved={request.refresh} />
         : <WarehouseReadState request={roster} />)}
     </>}

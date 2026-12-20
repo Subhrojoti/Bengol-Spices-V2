@@ -188,7 +188,6 @@ const EDITABLE_FIELDS = [
   "distributorPrice",
   "horecaPrice",
   "gstPercentage",
-  "stock",
   "minOrderQty",
   "status",
 ];
@@ -215,7 +214,6 @@ export const createProduct = async (req, res) => {
       price,
       discountPrice,
       gstPercentage,
-      stock,
       minOrderQty,
       certificates,
       // ✅ NEW: Tiered pricing fields (all optional)
@@ -228,6 +226,10 @@ export const createProduct = async (req, res) => {
     // Taken first, so an upload of only one image is still cleaned up below
     frontPublicId = req.files?.frontImage?.[0]?.filename ?? null;
     backPublicId = req.files?.backImage?.[0]?.filename ?? null;
+
+    if (req.body.stock !== undefined && ![0, "0"].includes(req.body.stock)) {
+      refuse("Record new stock in Manufacturing.");
+    }
 
     if (!frontPublicId || !backPublicId) {
       throw new Error("Both front and back images are required");
@@ -257,7 +259,7 @@ export const createProduct = async (req, res) => {
       price,
       discountPrice,
       gstPercentage,
-      stock,
+      stock: 0,
       minOrderQty,
       certificates: certificates ? certificates.split(",") : [],
 
@@ -437,13 +439,16 @@ export const updateProduct = async (req, res) => {
   try {
     const { productId } = req.params;
 
+    if (req.body.stock !== undefined || req.body.previousStock !== undefined) {
+      refuse("Record new stock in Manufacturing.");
+    }
     const persist = async (session = null) => {
       const product = await Product.findById(productId).session(session);
       if (!product) {
         throw new Error("Product not found");
       }
       const savedUnit = product.uom;
-      const dimensionalFields = ["stock", "minOrderQty", ...Object.values(CATEGORY_MINIMUM_FIELDS), ...CHAIN_PRICE_FIELDS];
+      const dimensionalFields = ["minOrderQty", ...Object.values(CATEGORY_MINIMUM_FIELDS), ...CHAIN_PRICE_FIELDS];
       if ((req.body.previousUom !== undefined && normalizeUnit(req.body.previousUom) !== normalizeUnit(savedUnit))
         || (product.packetToChainConvertedAt && req.body.previousUom !== "chain" && dimensionalFields.some(field => req.body[field] !== undefined))) {
         throw new Error("The product unit changed or needs confirmation. Refresh the product before editing quantities or prices.");
@@ -511,32 +516,11 @@ export const updateProduct = async (req, res) => {
         "distributorPrice",
         "horecaPrice",
         "gstPercentage",
-        "stock",
         "minOrderQty",
       ];
 
-      /* 🔥 FIX: stock sent with an edit was written as an absolute number. The
-         edit form sends the stock it showed when it was opened, so saving any
-         change (a new description, a price) put back units that orders had
-         taken in the meantime, and those units were sold twice. When the form
-         also sends previousStock, the difference is applied to the current
-         stock instead, and an unchanged stock is left alone. */
-      let stockAdjustment = null;
-
-      if (req.body.stock !== undefined && req.body.previousStock !== undefined) {
-        const next = Number(req.body.stock);
-        const previous = Number(req.body.previousStock);
-
-        if (!Number.isFinite(next) || !Number.isFinite(previous) || next < 0) {
-          throw new Error("Stock must be a number of 0 or more");
-        }
-
-        stockAdjustment = next - previous;
-      }
-
       EDITABLE_FIELDS.forEach((key) => {
         if (req.body[key] === undefined) return;
-        if (key === "stock" && stockAdjustment !== null) return; // applied below
 
         if (numericFields.includes(key)) {
           // ✅ Safely parse numeric fields — avoids string storage from multipart
@@ -561,9 +545,6 @@ export const updateProduct = async (req, res) => {
       if (product.variantGroupId) {
         if (req.body.packSize !== undefined) Object.assign(product, readPackSize(req.body.packSize));
         if (req.body.price !== undefined && !(product.price > 0)) throw new Error("Enter a positive base price for the variant.");
-        if (req.body.stock !== undefined && product.uom === "packet" && !Number.isSafeInteger(Number(req.body.stock))) {
-          throw new Error("Packet stock must be a whole number.");
-        }
       }
       const shared = product.variantGroupId && Object.fromEntries(["name", "category"].filter(key => product.isModified(key))
         .map(key => [key, product[key]]));
@@ -572,21 +553,6 @@ export const updateProduct = async (req, res) => {
       if (shared && Object.keys(shared).length) await Product.updateMany({ variantGroupId: product.variantGroupId, _id: { $ne: product._id } }, { $set: shared }, { session });
       if (ratesChanged) await notifyAgentRates(productPackName(product) + ": prices have changed. Open your catalogue for the current rates.", session);
       if (!session) imagesCommitted = true;
-
-      if (stockAdjustment) {
-        const adjusted = await Product.updateOne(
-          { _id: product._id, uom: product.uom },
-          { $inc: { stock: stockAdjustment } },
-          { session },
-        );
-        if (!adjusted.matchedCount) throw new Error("The product unit changed. Refresh before changing stock.");
-        // Orders may have taken more than the reduction left; never below zero
-        await Product.updateOne(
-          { _id: product._id, uom: product.uom, stock: { $lt: 0 } },
-          { $set: { stock: 0 } },
-          { session },
-        );
-      }
 
     };
     if ([...CHAIN_PRICE_FIELDS, "packetsPerChain", "uom", "pricingUnit", "name", "category", "packSize"].some(key => req.body[key] !== undefined)) {

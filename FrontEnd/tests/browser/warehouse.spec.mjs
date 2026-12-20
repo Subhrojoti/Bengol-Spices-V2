@@ -145,6 +145,14 @@ test("Team Leader navigation stays inside the team and hides cash without permis
     [prefix + "/orders"]: route => route.fulfill({ json: { orders: [{ orderId: "EAST-ORDER", storeName: "Synthetic team store", status: "CONFIRMED", totalAmount: 10, dueAmount: 10 }], pages: 1 } }),
     [prefix + "/dashboard"]: route => route.fulfill({ json: { staff: { agents: 1, deliveryPartners: 1, employees: 0 },
       stores: 1, orders: [], sales: { orderValue: 125, collected: 0, outstanding: 125, awaitingVerification: 0 }, returns: 0, lowStock: 0 } }),
+    [prefix + "/dispatch-mappings"]: route => {
+      if (route.request().method() === "PUT") {
+        expect(route.request().postDataJSON()).toEqual({ agentId: "east-a", partnerId: "east-driver", enabled: true, expectedUpdatedAt: null });
+        return route.fulfill({ json: { success: true } });
+      }
+      return route.fulfill({ json: { agents: [{ agentId: "east-a", name: "East agent" }], mappings: [],
+        partners: [{ _id: "east-driver", name: "East driver", status: "ACTIVE" }] } });
+    },
     [prefix + "/delivery-partners"]: route => route.fulfill({ json: { partners: [{ _id: "east-driver", name: "East delivery partner" }] } }),
     [prefix + "/orders/EAST-ORDER/assign"]: async route => {
       expect(route.request().postDataJSON()).toEqual({ partnerId: "east-driver" });
@@ -167,6 +175,12 @@ test("Team Leader navigation stays inside the team and hides cash without permis
   const assigned = page.waitForResponse(response => response.url().endsWith("/orders/EAST-ORDER/assign") && response.status() === 200);
   await page.getByRole("button", { name: "Confirm assignment" }).click();
   await assigned;
+  await navigation.getByRole("link", { name: "Agent mapping" }).click();
+  await page.getByRole("combobox", { name: "Sales agent" }).selectOption("east-a");
+  await page.getByRole("combobox", { name: "Delivery partner" }).selectOption("east-driver");
+  const mapped = page.waitForResponse(response => response.url().endsWith(prefix + "/dispatch-mappings") && response.request().method() === "PUT");
+  await page.getByRole("button", { name: "Save mapping" }).click();
+  expect((await mapped).status()).toBe(200);
   await navigation.getByRole("link", { name: "Rates" }).click();
   await expect(page).toHaveURL("/employee/teams/" + team.warehouseId + "/rates");
   await expect(page.getByLabel("Rates for")).toBeVisible();
@@ -337,12 +351,15 @@ test("Team cash filters omit a former member while keeping the saved team receip
   const prefix = `${path}/${team.warehouseId}`;
   const receipt = { ...cash[0], orderId: "TEAM-CASH-RECEIPT", agentId: "TEAM-FORMER", agentName: "Former sales agent",
     collector: { role: "AGENT", id: "TEAM-FORMER", name: "Former sales agent" } };
+  const earlier = { ...receipt, orderId: "EARLIER-CASH", agentId: "TEAM-CURRENT", agentName: "Current sales agent",
+    collector: { role: "AGENT", id: "TEAM-CURRENT", name: "Current sales agent" }, status: "PENDING" };
   await installFixtures(context, { role: "EMPLOYEE", overrides: {
     "/employee/profile": route => route.fulfill({ json: { teamWorkspaceId: team.warehouseId, employee: { ...employees[0], permissions: {} } } }),
     [`${path}/teams`]: route => route.fulfill({ json: { admin: false, warehouses: [team] } }),
-    [prefix]: route => route.fulfill({ json: { team: true, warehouse: team, admin: false, permissions: { canVerifyPayments: true } } }),
+    [prefix]: route => route.fulfill({ json: { team: true, warehouse: team, admin: false, permissions: { canVerifyPayments: true, canViewTeamOrderHistory: true } } }),
     [`${prefix}/team-filter-options`]: route => route.fulfill({ json: { agents: [{ agentId: "TEAM-CURRENT", name: "Current sales agent" }], partners: [] } }),
-    [`${prefix}/cash-payments`]: route => route.fulfill({ json: { ...fixtureResponse("/admin/cash-payments"), data: [receipt],
+    [`${prefix}/cash-payments`]: (route, entry) => route.fulfill({ json: { ...fixtureResponse("/admin/cash-payments"),
+      data: [new URLSearchParams(entry.query).get("view") === "MEMBER_HISTORY" ? earlier : receipt],
       agentOptions: [{ agentId: "TEAM-CURRENT", name: "Current sales agent" }] } }),
   } });
   await page.goto(`/employee/teams/${team.warehouseId}/cash`);
@@ -355,6 +372,12 @@ test("Team cash filters omit a former member while keeping the saved team receip
   await expect(page.getByText("TEAM-CASH-RECEIPT", { exact: true })).toHaveCount(0);
   await search.fill("TEAM-CASH-RECEIPT");
   await expect(page.getByText("TEAM-CASH-RECEIPT", { exact: true })).toBeVisible();
+  const scope = page.getByRole("combobox", { name: "Data scope" });
+  await expect(scope).toHaveValue("WORKSPACE");
+  await scope.selectOption("MEMBER_HISTORY");
+  await expect(page.getByText("EARLIER-CASH", { exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Approve", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Reject", exact: true })).toHaveCount(0);
 });
 
 test("Team Leaders create, edit and confirm deletion of a team sales target", async ({ context, page }) => {
@@ -502,22 +525,27 @@ test("Team Delivery Codes shows India placement dates and exports only the appli
   const row = { orderId: "TEAM-CODE-A", agentId: agent.agentId, agentName: agent.name, storeName: "Code test store",
     consumerId: "TEAM-CODE-STORE", createdAt: "2026-11-11T18:30:00.000Z", status: "ASSIGNED" };
   const other = { ...row, orderId: "TEAM-CODE-B", agentId: "CODE-B", agentName: "Second code agent" };
+  const historical = { ...row, orderId: "TEAM-CODE-EARLIER" };
   let exported;
   await installFixtures(context, { role: "EMPLOYEE", overrides: {
     "/employee/profile": route => route.fulfill({ json: { teamWorkspaceId: team.warehouseId, employee: { ...employees[0], permissions: {} } } }),
     [`${path}/teams`]: route => route.fulfill({ json: { admin: false, warehouses: [team] } }),
     [prefix]: route => route.fulfill({ json: { team: true, warehouse: team, admin: false,
-      permissions: { canGetAllOrders: true, canViewDeliveryCodes: true } } }),
+      permissions: { canGetAllOrders: true, canViewDeliveryCodes: true, canViewTeamOrderHistory: true } } }),
     [`${prefix}/team-filter-options`]: route => route.fulfill({ json: {
       agents: [agent, { agentId: other.agentId, name: other.agentName }], partners: [],
     } }),
     [routePath]: (route, entry) => {
       const query = new URLSearchParams(entry.query);
       const filtered = query.get("agentId") === agent.agentId && query.get("from") === "2026-11-12" && query.get("to") === "2026-11-12";
-      const orders = filtered ? [row] : [row, other];
+      const orders = query.get("view") === "MEMBER_HISTORY" ? [historical] : filtered ? [row] : [row, other];
       return route.fulfill({ json: { orders, total: orders.length, page: 1, pages: 1, pageSize: 25 } });
     },
     [`${routePath}/${row.orderId}/reveal`]: route => route.fulfill({ json: { deliveryCode: "012345" } }),
+    [`${routePath}/${historical.orderId}/reveal`]: (route, entry) => {
+      expect(new URLSearchParams(entry.query).get("view")).toBe("MEMBER_HISTORY");
+      return route.fulfill({ json: { deliveryCode: "098765" } });
+    },
     [`${routePath}/export`]: (route, entry) => {
       exported = JSON.parse(entry.body);
       return route.fulfill({ body: "%PDF-1.7", contentType: "application/pdf", headers: {
@@ -552,6 +580,15 @@ test("Team Delivery Codes shows India placement dates and exports only the appli
   await page.getByRole("button", { name: "Reset filters" }).click();
   await expect(second).toBeVisible();
   await expect(page.getByLabel("Sales Agent")).toHaveValue("");
+  const scope = page.getByRole("combobox", { name: "Data scope" });
+  await expect(scope).toHaveValue("WORKSPACE");
+  await scope.selectOption("MEMBER_HISTORY");
+  const earlier = page.getByRole("row", { name: `Delivery code for ${historical.orderId}` });
+  await expect(earlier.getByLabel("Code masked")).toBeVisible();
+  await earlier.getByRole("button", { name: "Reveal delivery code" }).click();
+  await expect(earlier.getByText("098765")).toBeVisible();
+  await scope.selectOption("WORKSPACE");
+  await expect(earlier).toHaveCount(0);
 });
 
 test("Team locations distinguishes live and last-known GPS and clears protected readings on denial", async ({ context, page }) => {
@@ -600,4 +637,55 @@ test("Admin saves explicit grants in Team settings", async ({ context, page }) =
   await page.getByRole("button", { name: "Save team settings" }).click();
   await expect.poll(() => saved?.teamGrants).toMatchObject({ canCancelOrders: false, canViewTeamMembers: true });
   await expect(cancel).not.toBeChecked();
+});
+
+test("Team details viewer switches between summaries and reads a team without management actions", async ({ context, page }) => {
+  const team = { warehouseId: "TM-0000000000000491", name: "River team", summary: { orders: 12, delivered: 8, value: 500, due: 22 } };
+  const second = { ...team, warehouseId: "TM-0000000000000492", name: "Hill team" };
+  const prefix = path + "/" + team.warehouseId;
+  await installFixtures(context, { role: "EMPLOYEE", overrides: {
+    "/employee/profile": route => route.fulfill({ json: { employee: { ...employees[0], status: "ACTIVE", permissions: { canViewTeamDetails: true } } } }),
+    [path + "/teams"]: route => route.fulfill({ json: { viewer: true, warehouses: [team, second] } }),
+    [prefix]: route => route.fulfill({ json: { team: true, viewer: true, warehouse: team, admin: false,
+      permissions: { canViewTeamDetails: true, canViewDashboardSummary: true, canGetAllOrders: true } } }),
+    [prefix + "/team-filter-options"]: route => route.fulfill({ json: { agents: [], partners: [] } }),
+    [prefix + "/dashboard"]: route => route.fulfill({ json: { staff: { agents: 1, deliveryPartners: 1, employees: 0 },
+      stores: 1, orders: [], sales: { orderValue: 125, collected: 0, outstanding: 125, awaitingVerification: 0 }, returns: 0, lowStock: 0 } }),
+    [prefix + "/targets"]: route => route.fulfill({ json: { agents: [], targets: [] } }),
+  } });
+  await page.goto("/employee/teams");
+  await expect(page.getByRole("button", { name: "Team details" }).first()).toBeVisible();
+  await expect(page.getByText("24", { exact: true })).toBeVisible();
+  await page.getByRole("combobox", { name: "Team", exact: true }).selectOption(team.warehouseId);
+  await expect(page.getByRole("link", { name: /Hill team/ })).toHaveCount(0);
+  await expect(page.getByText("12", { exact: true })).toBeVisible();
+  await page.getByRole("link", { name: /River team/ }).click();
+  await expect(page.getByText("Verified collections", { exact: true })).toBeVisible();
+  await expect(page.getByRole("link", { name: /Team settings|Agent mapping|Delivery Codes/ })).toHaveCount(0);
+  await page.getByRole("link", { name: "Targets", exact: true }).click();
+  await expect(page.getByText("No team targets yet.")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Create target" })).toHaveCount(0);
+});
+
+test("Attendance switches from agents to delivery partners with scoped activity", async ({ context, page }) => {
+  await installFixtures(context, { overrides: {
+    "/admin/agent-duty": route => route.fulfill({ json: { shifts: [], agents: [], total: 0, pages: 1 } }),
+    "/admin/delivery-duty": route => route.fulfill({ json: { shifts: [{ id: "test", agentId: "DP:1", name: "River driver",
+      startedAt: new Date().toISOString(), open: true, activity: { orders: 4, collections: 2 } }], agents: [], total: 1, pages: 1 } }),
+  } });
+  await page.goto("/admin/agent-duty");
+  await page.getByRole("combobox", { name: "Staff type" }).selectOption("delivery");
+  await expect(page.getByText("River driver")).toBeVisible();
+  await expect(page.getByText("4 deliveries completed")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Show live map" })).toHaveCount(0);
+});
+
+test("ordinary employees cannot open team details by URL", async ({ context, page }) => {
+  const network = await installFixtures(context, { role: "EMPLOYEE", overrides: {
+    "/employee/profile": route => route.fulfill({ json: { employee: { ...employees[0], status: "ACTIVE", permissions: {} } } }),
+  } });
+  await page.goto("/employee/teams");
+  await expect(page).toHaveURL(/\/employee\/?$/);
+  await expect(page.getByRole("button", { name: "Team details" })).toHaveCount(0);
+  expect(network.requests.some(request => request.path.startsWith(path + "/teams"))).toBe(false);
 });

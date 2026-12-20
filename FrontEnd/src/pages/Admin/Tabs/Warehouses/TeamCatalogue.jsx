@@ -9,7 +9,7 @@ import { warehouseMessage } from "./useWarehouseData";
 
 const REFRESH_INTERVAL_MS = 30_000;
 
-export default function TeamCatalogue({ id }) {
+export default function TeamCatalogue({ id, readOnly }) {
   const [draft, setDraft] = useState("");
   const [q, setSearch] = useState("");
   const [page, setPage] = useState(1);
@@ -67,7 +67,7 @@ export default function TeamCatalogue({ id }) {
       </div>
       <div className="flex flex-wrap gap-2">
         <button type="button" className={button} onClick={refresh}>Refresh catalogue</button>
-        <Link className={button} to={`../${id}/rates`}>Manage rates</Link>
+        {!readOnly && <Link className={button} to={`../${id}/rates`}>Manage rates</Link>}
       </div>
     </header>
     <form className="grid gap-3 rounded-xl border border-slate-200 bg-white p-4 lg:grid-cols-[1fr_1fr_auto] lg:items-end" onSubmit={search}>

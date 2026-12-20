@@ -170,7 +170,7 @@ const whoDecided = (row) =>
 
 /* ------------------------------------------------------------------ */
 
-export default function CashVerification({ workspaceId, agentsOnly = false, teamFilters }) {
+export default function CashVerification({ workspaceId, agentsOnly = false, teamFilters, memberHistory = false, readOnly = false }) {
   const beginRequest = useLatestRequest();
   const [loadedQuery, setLoadedQuery] = useState(null);
   const [rows, setRows] = useState([]);
@@ -179,7 +179,7 @@ export default function CashVerification({ workspaceId, agentsOnly = false, team
   const [phase, setPhase] = useState("loading");
   const [refreshing, setRefreshing] = useState(false);
 
-  const [status, setStatus] = useState("PENDING");
+  const [status, setStatus] = useState(memberHistory ? "ALL" : "PENDING");
   const [collectorRole, setCollectorRole] = useState("ALL");
   const [localFrom, setFrom] = useState("");
   const [localTo, setTo] = useState("");
@@ -209,6 +209,7 @@ export default function CashVerification({ workspaceId, agentsOnly = false, team
       try {
         const res = await getCashPayments({
           status,
+          ...(memberHistory && { view: "MEMBER_HISTORY" }),
           ...(collectorRole !== "ALL" ? { collectorRole } : {}),
           ...(from ? { from } : {}),
           ...(to ? { to } : {}),
@@ -238,7 +239,7 @@ export default function CashVerification({ workspaceId, agentsOnly = false, team
         if (request.current()) setRefreshing(false);
       }
     },
-    [status, from, to, collectorRole, beginRequest, workspaceId, agentsOnly, scopedAgent],
+    [status, from, to, collectorRole, beginRequest, workspaceId, agentsOnly, scopedAgent, memberHistory],
   );
   const staleRows = loadedQuery !== `${status}|${from}|${to}|${collectorRole}|${scopedAgent || ""}`;
 
@@ -288,7 +289,7 @@ export default function CashVerification({ workspaceId, agentsOnly = false, team
     [visible, selected],
   );
   const chosenTotal = chosen.reduce((sum, row) => sum + n(row.amount), 0);
-  const pagePending = pager.pageItems.filter((row) => row.status === "PENDING");
+  const pagePending = memberHistory || readOnly ? [] : pager.pageItems.filter((row) => row.status === "PENDING");
   const pageAllChosen =
     pagePending.length > 0 && pagePending.every((row) => selected.has(row.id));
 
@@ -543,7 +544,7 @@ export default function CashVerification({ workspaceId, agentsOnly = false, team
         <p className="flex items-start gap-2 border-b border-slate-100 bg-slate-50/60 px-5 py-2.5 text-[12.5px] leading-relaxed text-slate-500">
           <Info size={13} className="mt-0.5 shrink-0 text-slate-400" />
           <span>
-            Offline payments recorded by agents or delivery partners do not count toward sales, targets or
+            {readOnly ? "Read-only team collections. An authorised reviewer must verify these payments." : memberHistory ? "Cash history is read-only in this view. Open the order’s original workspace to make verification decisions." : <>Offline payments recorded by agents or delivery partners do not count toward sales, targets or
             incentives until it is approved here. Approve a payment once the
             money has reached the company; it then counts for the month it was
             collected in. Cash collected on an earlier month&apos;s order is
@@ -551,7 +552,7 @@ export default function CashVerification({ workspaceId, agentsOnly = false, team
             is told why, and it can still be approved once it is put right. The
             order&apos;s paid and due amounts are not changed either way.
             Online and QR payments are confirmed by Razorpay and never appear
-            here.
+            here.</>}
           </span>
         </p>
 
@@ -622,7 +623,7 @@ export default function CashVerification({ workspaceId, agentsOnly = false, team
                     key={row.id}
                     className="border-b border-slate-100 align-top last:border-0 hover:bg-slate-50/60">
                     <td className="py-3.5 pl-5">
-                      {pending && (
+                      {pending && !readOnly && !memberHistory && (
                         <input
                           type="checkbox"
                           checked={selected.has(row.id)}
@@ -733,7 +734,7 @@ export default function CashVerification({ workspaceId, agentsOnly = false, team
 
                     <td className="px-5 py-3.5">
                       <div className="flex justify-end gap-1.5">
-                        {(pending || row.status === "REJECTED") && (
+                        {!readOnly && !memberHistory && (pending || row.status === "REJECTED") && (
                           <button
                             type="button"
                             onClick={() => open("approve", row)}
@@ -742,7 +743,7 @@ export default function CashVerification({ workspaceId, agentsOnly = false, team
                             Approve
                           </button>
                         )}
-                        {pending && (
+                        {pending && !readOnly && !memberHistory && (
                           <button
                             type="button"
                             onClick={() => open("reject", row)}

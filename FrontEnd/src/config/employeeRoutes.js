@@ -96,8 +96,8 @@ export const employeeRoutes = [
   },
   { label: "Stores", path: "stores", group: "Operations", icon: StorefrontIcon, permission: ["canViewStores", "canReviewStoreChanges"], component: StoreManagement },
   { label: "Warehouses", path: "warehouses/*", navigationPath: "warehouses", group: "Operations", icon: Inventory2Icon, component: Warehouses, warehouseMembership: true },
-  { label: "My team", path: "teams/*", navigationPath: "teams", group: "Operations", icon: Inventory2Icon, component: Teams, teamOnly: true },
-  { label: "Attendance & Live Tracking", path: "agent-duty", group: "People", icon: Groups3Icon, component: AgentDuty, permission: "canViewAgentAttendance", mainOnly: true },
+  { label: "Team details", path: "teams/*", navigationPath: "teams", group: "Operations", icon: Inventory2Icon, component: Teams, teamOnly: true, mainOnly: true },
+  { label: "Attendance & Live Tracking", path: "agent-duty", group: "People", icon: Groups3Icon, component: AgentDuty, permission: ["canViewAgentAttendance", "canViewDeliveryAttendance"], mainOnly: true },
   { label: "Bills", path: "bills", group: "Operations", icon: ListAltIcon, permission: "canViewBills", component: Bills },
   {
     label: "Returns",

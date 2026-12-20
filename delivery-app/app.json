@@ -26,7 +26,8 @@
       "softwareKeyboardLayoutMode": "resize",
       "permissions": [
         "android.permission.ACCESS_COARSE_LOCATION",
-        "android.permission.ACCESS_FINE_LOCATION"
+        "android.permission.ACCESS_FINE_LOCATION",
+        "android.permission.RECEIVE_BOOT_COMPLETED"
       ]
     },
     "web": {
@@ -40,7 +41,10 @@
       [
         "expo-location",
         {
-          "locationWhenInUsePermission": "Bengol Delivery reads your location when you update a delivery, to confirm you are at the store.",
+          "locationWhenInUsePermission": "Bengol Delivery uses location to confirm deliveries and share your location with authorised staff while on duty.",
+          "locationAlwaysAndWhenInUsePermission": "Share location with authorised office staff during active duty, including when the app is in the background.",
+          "isIosBackgroundLocationEnabled": true,
+          "isAndroidForegroundServiceEnabled": true,
           "isAndroidBackgroundLocationEnabled": false
         }
       ],

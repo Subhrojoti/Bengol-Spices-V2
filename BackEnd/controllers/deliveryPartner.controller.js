@@ -1,3 +1,5 @@
+import { AgentDutyLogin, deliveryDutyId } from "../models/AgentDuty.js";
+import { dateKeyOf as dutyDate } from "../utils/salesTarget.js";
 import bcrypt from "bcryptjs";
 import DeliveryPartner from "../models/DeliveryPartner.js";
 import cloudinary from "../config/cloudinary.js";
@@ -200,7 +202,7 @@ export const loginDeliveryPartner = async (req, res) => {
     }
 
     const partner = await DeliveryPartner.findOne({ phone: phone.trim() })
-      .select("password status name role sessionVersion").lean();
+      .select("password status name role sessionVersion +warehouseId").lean();
     // Keep approval status private until the submitted credentials are checked.
     const dummyHash = "$2b$10$T73UknC5svP/XseMHtJ6CO4OhRvgUy9IhDJevHMjH3giH1L2uTIWG";
     const isMatch = await bcrypt.compare(password, partner?.password || dummyHash);
@@ -242,6 +244,14 @@ export const loginDeliveryPartner = async (req, res) => {
 
     // 🔑 TOKEN
     const token = signDeliverySession(partner);
+    if (req.body.client === "delivery-app") {
+      const at = new Date();
+      const day = { agentId: deliveryDutyId(partner._id), warehouseId: partner.warehouseId ?? null, date: dutyDate(at) };
+      const update = { $min: { firstAt: at }, $max: { lastAt: at }, $setOnInsert: { expiresAt: new Date(+at + 365 * 86_400_000) } };
+      void AgentDutyLogin.updateOne(day, update, { upsert: true })
+        .catch(error => error.code === 11000 ? AgentDutyLogin.updateOne(day, update) : Promise.reject(error))
+        .catch(() => console.warn("Delivery attendance login could not be recorded"));
+    }
 
     return res.json({
       success: true,

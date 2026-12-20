@@ -15,7 +15,7 @@ const card = "rounded-2xl border border-slate-200 bg-white shadow-sm";
 const field = "mt-1 block h-10 w-full min-w-0 rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-700";
 const button = "inline-flex items-center justify-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-700 disabled:opacity-50";
 
-export default function ActiveDeliveryCodes({ views, warehouseId, warehousePermissions, teamFilters }) {
+export default function ActiveDeliveryCodes({ views, warehouseId, warehousePermissions, teamFilters, memberHistory = false }) {
   const [params, setParams] = useSearchParams();
   const admin = usePanelBasePath() === "/admin";
   const bulkPermission = usePanelPermission("canBulkRevealDeliveryCodes");
@@ -29,14 +29,16 @@ export default function ActiveDeliveryCodes({ views, warehouseId, warehousePermi
   const readSession = useCallback(() => admin ? JSON.stringify(adminRequestSession()) : localStorage.getItem("employeeToken"), [admin]);
   const session = readSession();
   const currentSession = useCallback(() => readSession() === session, [readSession, session]);
-  const loadOptions = useCallback((query, options) => getDeliveryCodeOptions(query, options, warehouseId), [warehouseId]);
+  const loadOptions = useCallback((query, options) => getDeliveryCodeOptions({
+    ...query, ...(memberHistory && { view: "MEMBER_HISTORY" }),
+  }, options, warehouseId), [warehouseId, memberHistory]);
   const update = useCallback((patch, resetPage = true, replace = false) => setParams(current => {
     const next = new URLSearchParams(current);
     for (const [key, value] of Object.entries(patch)) { if (!value || value === "ALL") next.delete(key); else next.set(key, String(value)); }
     if (resetPage) next.delete("codePage");
     return next;
   }, { replace }), [setParams]);
-  const filtersKey = JSON.stringify({ ...teamFilters, q: search, agentId, consumerId, status });
+  const filtersKey = JSON.stringify({ ...teamFilters, q: search, agentId, consumerId, status, ...(memberHistory && { view: "MEMBER_HISTORY" }) });
   const refresh = useCallback(() => setRevision(value => value + 1), []);
   useEffect(() => {
     const events = ["focus", "live:order-placed", "live:delivery-alert", "admin:session-changed", "employee:session-changed"];

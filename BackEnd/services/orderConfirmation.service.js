@@ -2,7 +2,7 @@ import mongoose from "mongoose";
 import Order from "../models/Order.js";
 import DeliveryPartner from "../models/DeliveryPartner.js";
 import DispatchMapping from "../models/DispatchMapping.js";
-import { guardPartnerAssignment } from "./deliveryPartnerActivity.service.js";
+import { assignmentPartnerScope, guardPartnerAssignment } from "./deliveryPartnerActivity.service.js";
 import { actorOf, recordDeliveryEvent } from "./deliveryTrail.service.js";
 import { createInvoiceFromOrder, regenerateInvoicePDF } from "./invoice.service.js";
 import { createNotification } from "./notification.service.js";
@@ -21,16 +21,20 @@ export async function confirmPlacedOrder({ orderId, user, expectedRevision, ware
     throw stop(409, "The order changed after it was reviewed. Review it again before confirming.", true);
   }
 
-  const [actor, mapping] = await Promise.all([actorOf(user), DispatchMapping.findOne({ agentId: order.agentId }).lean()]);
-  const eligiblePartner = id => id ? DeliveryPartner.findOne({ _id: id, status: "ACTIVE", ...scope }).select("name").lean() : null;
-  const existingPartner = await eligiblePartner(order.delivery?.partnerId);
-  const partner = existingPartner || (mapping?.enabled !== false ? await eligiblePartner(mapping?.partnerId) : null);
+  const actor = await actorOf(user);
   const now = new Date();
-  const assignment = { assigned: Boolean(partner), partnerId: partner?._id || null,
-    warning: partner ? null : "Order confirmed without a delivery partner. Assign an active partner in Dispatch." };
-  const { confirmed, invoice } = await mongoose.connection.transaction(async session => {
+  const { confirmed, invoice, assignment, partner, existingPartner } = await mongoose.connection.transaction(async session => {
     await guardTeam(warehouseId, user, session, ["canGetAllOrders", "canConfirmOrders"]);
-    if (partner) await guardPartnerAssignment(partner._id, session, warehouseId);
+    // Re-read rules on transaction retries after a team or roster change.
+    const eligiblePartner = id => id ? DeliveryPartner.findOne({ _id: id, status: "ACTIVE", ...assignmentPartnerScope(warehouseId) })
+      .select("name").session(session).lean() : null;
+    const existingPartner = await eligiblePartner(order.delivery?.partnerId);
+    const mapping = !existingPartner && await DispatchMapping.findOne({ agentId: order.agentId, ...scope, enabled: { $ne: false } })
+      .select("partnerId").session(session).lean();
+    const partner = existingPartner || await eligiblePartner(mapping?.partnerId);
+    const assignment = { assigned: Boolean(partner), partnerId: partner?._id || null,
+      warning: partner ? null : "Order confirmed without a delivery partner. Assign an active partner in Dispatch." };
+    if (partner) await guardPartnerAssignment(partner._id, session, warehouseId, { allowTeamForMain: true });
     const confirmed = await Order.findOneAndUpdate({ _id: order._id, ...scope, status: "PLACED",
       ...(expectedRevision !== undefined && { revision: expectedRevision === 0 ? { $in: [0, null] } : expectedRevision }),
     }, {
@@ -49,7 +53,7 @@ export async function confirmPlacedOrder({ orderId, user, expectedRevision, ware
     const invoice = confirmed.invoicePolicy === "ON_CONFIRMATION"
       ? await createInvoiceFromOrder(confirmed, { session, generatePdf: false, throwOnError: true }) : null;
     if (saveResult) await saveResult(session, assignment);
-    return { confirmed, invoice };
+    return { confirmed, invoice, assignment, partner, existingPartner };
   });
 
   if (invoice && !invoice.pdfUrl) await regenerateInvoicePDF(invoice, confirmed, { uploadTimeout });

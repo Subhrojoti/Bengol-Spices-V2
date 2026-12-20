@@ -13,7 +13,6 @@ export function variantErrors(row) {
   const errors = { ...categoryMinimumErrors(row), ...chainErrors(row) };
   if (!row.packSize.trim()) errors.packSize = "Enter a pack size";
   if (!row.sku.trim()) errors.sku = "Enter a unique SKU";
-  if (row.stock === "" || !Number.isSafeInteger(Number(row.stock)) || Number(row.stock) < 0) errors.stock = "Enter a non-negative whole number";
   if (!(Number(row.price) > 0)) errors.price = "Enter a positive price";
   if (row.discountPrice !== "" && Number(row.discountPrice) > Number(row.price)) errors.discountPrice = "Cannot exceed the base price";
   if (row.minOrderQty !== "" && (!Number.isSafeInteger(Number(row.minOrderQty)) || Number(row.minOrderQty) < 1)) errors.minOrderQty = "Enter a positive whole number";

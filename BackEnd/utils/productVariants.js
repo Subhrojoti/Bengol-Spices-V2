@@ -24,10 +24,9 @@ export function readVariant(body, user) {
   const { packSize, variantSizeKey } = readPackSize(body.packSize);
   const sku = typeof body.sku === "string" ? body.sku.trim() : "";
   const uom = normalizeUnit(body.uom);
-  const stock = number(body.stock);
   if (!sku || sku.length > 100) throw new Error(`${packSize}: enter a SKU of up to 100 characters.`);
   if (!["packet", "chain"].includes(uom)) throw new Error(`${packSize}: choose Packet or Chain.`);
-  if (!Number.isSafeInteger(stock) || stock < 0) throw new Error(`${packSize}: stock must be a non-negative whole number.`);
+  if (present(body.stock) && number(body.stock) !== 0) throw new Error(`${packSize}: record new stock in Manufacturing.`);
   const prices = {};
   for (const field of CHAIN_PRICE_FIELDS) {
     if (field !== "price" && !present(body[field])) continue;
@@ -45,7 +44,7 @@ export function readVariant(body, user) {
   }
   const minOrderQty = present(body.minOrderQty) ? number(body.minOrderQty) : 1;
   if (!Number.isSafeInteger(minOrderQty) || minOrderQty < 1) throw new Error(`${packSize}: enter a positive whole minimum quantity.`);
-  return { packSize, variantSizeKey, sku, uom, stock, ...prices, gstPercentage, minOrderQty,
+  return { packSize, variantSizeKey, sku, uom, stock: 0, ...prices, gstPercentage, minOrderQty,
     ...readChainProduct(body), ...parseCategoryMinimums(body), ...productRestrictions({ body, user }) };
 }
 

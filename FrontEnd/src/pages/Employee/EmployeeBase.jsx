@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { Box, CircularProgress } from "@mui/material";
-import { useLocation, useNavigate } from "react-router-dom";
+import { Navigate, useLocation, useNavigate } from "react-router-dom";
 import PanelLayout from "../../components/layout/PanelLayout";
 import NotificationBell from "../../components/notifications/NotificationBell";
 import { employeeRoutes } from "../../config/employeeRoutes";
@@ -147,8 +147,13 @@ const EmployeeBase = () => {
     return <TeamLeaderLayout teamWorkspaceId={teamWorkspaceId} profile={profile} accent={EMPLOYEE_ACCENT} onLogout={handleLogout} bell={bell} />;
   }
 
+  const canBrowseTeams = !hasWarehouses && profile?.permissions?.canViewTeamDetails === true;
+  if (!canBrowseTeams && /^\/employee\/teams(?:\/|$)/.test(pathname)) {
+    return <Navigate replace to={hasWarehouses ? "/employee/warehouses" : "/employee"} />;
+  }
+
   const visibleItems = employeeRoutes.filter(
-    (route) => route.path !== "profile" && !route.teamOnly &&
+    (route) => route.path !== "profile" && (!route.teamOnly || canBrowseTeams) &&
       (!route.warehouseMembership || hasWarehouses) && (!route.mainOnly || !hasWarehouses) && canAccessRoute(route),
   ).map(item => item.navigationPath ? { ...item, path: item.navigationPath } : item);
 

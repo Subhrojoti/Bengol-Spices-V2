@@ -27,7 +27,7 @@ export interface ResetPasswordInput {
 
 export const authApi = {
   login: (phone: string, password: string) =>
-    api.post<{ success: true; token: string }>("/delivery-partner/login", { phone, password }, { headers: { Authorization: false } }).then((r) => r.data),
+    api.post<{ success: true; token: string }>("/delivery-partner/login", { phone, password, client: "delivery-app" }, { headers: { Authorization: false } }).then((r) => r.data),
 
   /** Tells the server this session is over. The token is passed in, because
    * by the time this is sent it has already been removed from the phone. */

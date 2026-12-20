@@ -1,3 +1,4 @@
+import { canBrowseTeams } from "../services/warehouseAccess.service.js";
 import crypto from "node:crypto";
 import mongoose from "mongoose";
 import Agent from "../models/Agent.js";
@@ -9,7 +10,7 @@ import TeamRate from "../models/TeamRate.js";
 import Warehouse from "../models/Warehouse.js";
 import Order from "../models/Order.js";
 import { actorOf, refuse, runAdminOperation } from "../services/adminManagement.service.js";
-import { defaultTeamGrants, guardTeam, partnerWorkScope, restrictTeamFilters, teamAgentRoster } from "../services/teamScope.service.js";
+import { teamIdPattern, defaultTeamGrants, guardTeam, partnerWorkScope, restrictTeamFilters, teamAgentRoster } from "../services/teamScope.service.js";
 import { listWorkspaceOrders } from "../services/orderWorkspace.service.js";
 import { agentChoice } from "../services/agentSelection.service.js";
 import { leaderboardRange, rankLeaderboard } from "../services/leaderboard.service.js";
@@ -25,12 +26,26 @@ import { readTeamCatalogue } from "../services/teamCatalogue.service.js";
 
 export const listTeamCatalogue = warehouseHandler(({ warehouseScope, query }) => readTeamCatalogue(warehouseScope.warehouseId, query));
 
-export const listTeams = warehouseHandler(async ({ user }) => {
+export const listTeams = warehouseHandler(async ({ user, query }) => {
   const admin = user.role === "ADMIN";
-  const warehouses = await Warehouse.find(admin ? { teamLeader: { $exists: true } } : { teamLeader: user.id, status: "ACTIVE" })
-    .select("warehouseId name status teamLeader teamCashVerification revision").sort("name").lean();
+  const viewer = await canBrowseTeams(user);
+  if (!admin && !viewer && !user.teamWorkspaceId) refuse("You do not have access to team details.", 403);
+  const criteria = admin || viewer ? { teamLeader: { $exists: true } } : { teamLeader: user.id, status: "ACTIVE" };
+  const warehouses = await Warehouse.find({ warehouseId: teamIdPattern, ...criteria })
+    .select(viewer ? "warehouseId name status revision -_id" : "warehouseId name status teamLeader teamCashVerification revision")
+    .sort("name").lean();
   const employees = admin ? await Employee.find({ status: "ACTIVE" }).select("name employeeId").sort("name").lean() : undefined;
-  return { success: true, admin, warehouses, employees };
+  if ((admin || viewer) && query.summary === "1") {
+    const ids = warehouses.map(item => item.warehouseId);
+    const counts = await Order.aggregate([
+      { $match: { warehouseId: { $in: ids }, status: { $ne: "CANCELLED" } } },
+      { $group: { _id: "$warehouseId", orders: { $sum: 1 }, value: { $sum: "$totalAmount" },
+        due: { $sum: "$dueAmount" }, delivered: { $sum: { $cond: [{ $eq: ["$status", "DELIVERED"] }, 1, 0] } } } },
+    ]);
+    const byTeam = new Map(counts.map(row => [row._id, row]));
+    for (const team of warehouses) team.summary = byTeam.get(team.warehouseId) || { orders: 0, value: 0, due: 0, delivered: 0 };
+  }
+  return { success: true, admin, viewer, warehouses, employees };
 });
 
 export const saveTeam = warehouseHandler(req => {
@@ -76,12 +91,10 @@ export const teamFilterOptions = warehouseHandler(async ({ warehouseScope: { war
 
 export const teamOrderHistory = warehouseHandler(async ({ warehouseScope, query }) => {
   const { warehouseId } = warehouseScope;
-  const [agents, partners] = await Promise.all([
-    Agent.distinct("agentId", { warehouseId }), DeliveryPartner.distinct("_id", { warehouseId }),
-  ]);
+  const agents = (await teamAgentRoster(warehouseId)).map(agent => agent.agentId);
   return listWorkspaceOrders(query, { warehouseId, rosterOnly: restrictTeamFilters(warehouseScope), historyScope: {
+    agentId: { $in: agents },
     $and: [partnerWorkScope(warehouseId), { warehouseId: { $ne: warehouseId } }],
-    $or: [{ agentId: { $in: agents } }, { "delivery.partnerId": { $in: partners } }],
   } });
 });
 

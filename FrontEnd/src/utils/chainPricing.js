@@ -10,7 +10,6 @@ export function chainErrors(form) {
     errors.packetsPerChain = "Enter a whole number of packets per chain";
   }
   if (!["chain", "packet"].includes(form.pricingUnit)) errors.pricingUnit = "Select a pricing unit";
-  if (!Number.isSafeInteger(Number(form.stock))) errors.stock = "Enter stock in whole chains";
   if (form.minOrderQty && !Number.isSafeInteger(Number(form.minOrderQty))) errors.minOrderQty = "Enter a whole number of chains";
   for (const field of CHAIN_PRICE_FIELDS) {
     const value = form[field];

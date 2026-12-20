@@ -64,3 +64,19 @@ test("Attendance fits the workspace with inset content and responsive filters", 
     }).toPass({ timeout: 3000 });
   }
 });
+
+test("Attendance drops an open track after a roster or permission change", async ({ context, page }) => {
+  let assigned = true;
+  await installFixtures(context, { overrides: {
+    "/admin/agent-duty": route => route.fulfill({ json: assigned ? response(true) : { ...response(true), shifts: [], agents: [], total: 0 } }),
+    "/admin/agent-duty/test-shift/track": route => route.fulfill({ json: { points: [location], segments: [[0]], metres: 0 } }),
+  } });
+  await page.goto("/admin/agent-duty");
+  await page.getByRole("button", { name: "View track" }).click();
+  await expect(page.getByRole("heading", { name: /Movement history/ })).toBeVisible();
+  assigned = false;
+  await page.getByRole("button", { name: "Refresh", exact: true }).click();
+  await expect(page.getByText("No duty shifts match these filters.")).toBeVisible();
+  await expect(page.getByRole("heading", { name: /Movement history/ })).toHaveCount(0);
+  await expect(page.getByRole("region", { name: "Agent location map" })).toHaveCount(0);
+});

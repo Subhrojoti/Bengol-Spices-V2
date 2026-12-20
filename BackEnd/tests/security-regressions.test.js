@@ -410,17 +410,18 @@ test("early form refusals remove already-uploaded store/product files without le
   } finally { cloudinary.uploader.destroy = original; }
 });
 
-test("a product photo saved successfully is retained if a subsequent stock adjustment fails", async () => {
+test("a rejected direct stock edit preserves the previous product photo and stock", async () => {
   const product = await Product.create({ name: "Spice", title: "Spice", category: "Spice", sku: "PHOTO", uom: "packet", price: 100, stock: 10,
     images: { front: { url: "https://example.invalid/old-front", publicId: "old-front" }, back: { url: "https://example.invalid/old-back", publicId: "old-back" } } });
-  const originalUpdate = Product.updateOne, originalDestroy = cloudinary.uploader.destroy; const removed = [];
-  Product.updateOne = async () => { throw new Error("Injected stock adjustment failure"); };
+  const originalDestroy = cloudinary.uploader.destroy; const removed = [];
   cloudinary.uploader.destroy = async (id) => { removed.push(id); return { result: "ok" }; };
   try {
     const res = { status(code) { this.code = code; return this; }, json(data) { this.data = data; return this; } };
     await updateProduct({ params: { productId: String(product._id) }, body: { stock: 12, previousStock: 10 }, files: { frontImage: [{ filename: "new-front", path: "https://example.invalid/new-front" }] } }, res);
     assert.equal(res.code, 400);
-    assert.equal((await Product.findById(product._id)).images.front.publicId, "new-front");
-    assert(!removed.includes("new-front"));
-  } finally { Product.updateOne = originalUpdate; cloudinary.uploader.destroy = originalDestroy; }
+    const saved = await Product.findById(product._id);
+    assert.equal(saved.stock, 10);
+    assert.equal(saved.images.front.publicId, "old-front");
+    assert.deepEqual(removed, ["new-front"]);
+  } finally { cloudinary.uploader.destroy = originalDestroy; }
 });

@@ -43,9 +43,10 @@ export const revealFilteredDeliveryCodes = async (body, options, warehouseId) =>
 export const exportActiveDeliveryCodes = (body, options, warehouseId) =>
   axiosInstance.post(`${deliveryCodePath(warehouseId)}/export`, body, { ...options, responseType: "blob", timeout: 90_000 });
 export const extendOrderDueDate = async (orderId, body) => (await axiosInstance.put(`/agent/orders/${encodeURIComponent(orderId)}/due-date`, body)).data;
-export const getDispatchMappings = async (options) => (await get("/admin/dispatch-mappings", options)).data;
-export const saveDispatchMapping = async (body) => (await axiosInstance.put("/admin/dispatch-mappings", body)).data;
-export const revokeDispatchMapping = async (agentId, body) => (await axiosInstance.delete(`/admin/dispatch-mappings/${encodeURIComponent(agentId)}`, { data: body })).data;
+const dispatchPath = teamId => teamId ? `/api/warehouses/${encodeURIComponent(teamId)}/dispatch-mappings` : "/admin/dispatch-mappings";
+export const getDispatchMappings = async (options, teamId) => (await get(dispatchPath(teamId), options)).data;
+export const saveDispatchMapping = async (body, teamId) => (await axiosInstance.put(dispatchPath(teamId), body)).data;
+export const revokeDispatchMapping = async (agentId, body, teamId) => (await axiosInstance.delete(`${dispatchPath(teamId)}/${encodeURIComponent(agentId)}`, { data: body })).data;
 export const getDeliveryPerformance = async (params, options = {}) => (await get("/admin/delivery-performance", { ...options, params })).data;
 export const getPartnerOrders = async (partnerId, params, options = {}) => (await get(`/admin/delivery-performance/${encodeURIComponent(partnerId)}/orders`, { ...options, params })).data;
 export const getPartnerCollections = async (partnerId, params, options = {}) => (await get(`/admin/delivery-performance/${encodeURIComponent(partnerId)}/collections`, { ...options, params })).data;

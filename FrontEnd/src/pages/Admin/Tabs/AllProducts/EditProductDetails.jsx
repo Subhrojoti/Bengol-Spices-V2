@@ -51,7 +51,6 @@ const REQUIRED = [
   ["sku", "SKU"],
   ["uom", "Unit of measure"],
   ["price", "Price"],
-  ["stock", "Stock"],
 ];
 
 const n = (v) => Number(v || 0);
@@ -185,7 +184,6 @@ const EditProductDetails = ({ product: initialProduct, variants = [], onClose, o
       price: product?.price ?? "",
       discountPrice: product?.discountPrice ?? "",
       gstPercentage: product?.gstPercentage ?? "",
-      stock: product?.stock ?? "",
       minOrderQty: product?.minOrderQty ?? "",
       ...Object.fromEntries(CATEGORY_MINIMUMS.map(([key]) => [key, product?.[key] ?? ""])),
       retailerPrice: product?.retailerPrice ?? "",
@@ -242,8 +240,6 @@ const EditProductDetails = ({ product: initialProduct, variants = [], onClose, o
 
     if (form.price !== "" && n(form.price) < 0)
       found.price = "Price cannot be negative";
-    if (form.stock !== "" && n(form.stock) < 0)
-      found.stock = "Stock cannot be negative";
 
     if (
       form.discountPrice !== "" &&
@@ -318,10 +314,7 @@ const EditProductDetails = ({ product: initialProduct, variants = [], onClose, o
 
     const data = new FormData();
 
-    /* Only what was changed. Sending every field wrote back the stock shown
-       when this form opened, undoing any orders placed in the meantime. A
-       changed stock goes with the value it was changed from, and the server
-       applies the difference to the current stock. */
+    // Send only changed fields.
     Object.entries(form).forEach(([key, value]) => {
       const next = String(value ?? "").trim();
       const original = form.uom === "chain" && CHAIN_PRICE_FIELDS.includes(key)
@@ -329,9 +322,6 @@ const EditProductDetails = ({ product: initialProduct, variants = [], onClose, o
       if (next === String(original ?? "").trim()) return;
 
       data.append(key, next);
-      if (key === "stock") {
-        data.append("previousStock", String(initial.stock ?? "").trim());
-      }
     });
     if (form.uom === "chain") data.set("pricingUnit", form.pricingUnit);
     data.set("previousUom", initial.uom);
@@ -628,15 +618,7 @@ const EditProductDetails = ({ product: initialProduct, variants = [], onClose, o
                 />
               </Field>
 
-              <Field label="Stock" required error={show("stock")}>
-                <input aria-label="Stock"
-                  type="number"
-                  min="0"
-                  value={form.stock}
-                  onChange={set("stock")}
-                  className={inputClass(show("stock"))}
-                />
-              </Field>
+              <p className="self-end text-sm text-slate-500">{product.stock} {product.uom} in stock. Record new stock in Manufacturing.</p>
             </div>
 
             <CategoryMinimums form={form} onChange={set} errors={touched ? errors : {}} />

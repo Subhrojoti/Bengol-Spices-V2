@@ -3,6 +3,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { authApi } from "@/api/auth.api";
 import { setUnauthorizedHandler } from "@/api/client";
 import { subscribeMobilePush } from "@/utils/mobilePush";
+import { dutyAvailable, endDuty } from "@/utils/dutyTracking";
 import { tokenStorage } from "@/utils/tokenStorage";
 
 interface AuthContextValue {
@@ -24,6 +25,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const endSession = useCallback(async (token: string | null, notifyServer: boolean) => {
     if (!token) return;
     if (await tokenStorage.clear(token)) {
+      if (!notifyServer) void dutyAvailable().then(async available => {
+        if (available) await endDuty(token, false);
+      }).catch(() => {});
       queryClient.clear();
       setIsAuthenticated(false);
     }
@@ -31,7 +35,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [queryClient]);
 
   const logout = useCallback(async () => {
-    await endSession(await tokenStorage.get(), true);
+    const token = await tokenStorage.get();
+    if (token && await dutyAvailable().catch(() => false)) await endDuty(token).catch(() => {});
+    await endSession(token, true);
   }, [endSession]);
 
   useEffect(() => {

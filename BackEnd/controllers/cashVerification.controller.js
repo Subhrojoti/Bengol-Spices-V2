@@ -8,13 +8,20 @@ import {
   rejectCashPayment,
   verificationSummary,
 } from "../services/cashVerification.service.js";
-import { restrictTeamFilters, teamAgentRoster, validateTeamAgentFilters } from "../services/teamScope.service.js";
+import { restrictTeamFilters, teamAgentRoster, teamHistoryView, validateTeamAgentFilters } from "../services/teamScope.service.js";
 
 const refuse = (res, message, status = 400) =>
   res.status(status).json({ success: false, message });
 const accessOf = req => req.warehouseScope?.team
-  ? { warehouseId: req.warehouseScope.warehouseId, agentsOnly: req.user.role === "EMPLOYEE", user: req.user }
+  ? { warehouseId: req.warehouseScope.warehouseId, agentsOnly: req.user.role === "EMPLOYEE" && !req.warehouseScope.viewer, user: req.user }
   : undefined;
+const readAccess = async req => {
+  const history = teamHistoryView(req.warehouseScope, req.query.view);
+  const roster = history || restrictTeamFilters(req.warehouseScope) ? await teamAgentRoster(req.warehouseScope.warehouseId) : null;
+  const access = accessOf(req);
+  if (history) access.memberHistoryIds = roster.map(agent => agent.agentId);
+  return { access, roster };
+};
 
 /* Who is deciding, for the payment's history. Taken from the login, never
    from the request, so a decision cannot be signed with someone else's
@@ -32,8 +39,7 @@ const actorOf = (req) => ({
 export const getCashPayments = async (req, res) => {
   res.setHeader("Cache-Control", "private, no-store");
   try {
-    const access = accessOf(req);
-    const roster = restrictTeamFilters(req.warehouseScope) ? await teamAgentRoster(req.warehouseScope.warehouseId) : null;
+    const { access, roster } = await readAccess(req);
     validateTeamAgentFilters(roster, req.query.agentId);
     const list = await listCashPayments({
       status: req.query.status,
@@ -55,7 +61,7 @@ export const getCashPayments = async (req, res) => {
       data: list.rows,
     });
   } catch (error) {
-    if (error.status === 400) return refuse(res, error.message);
+    if (error.status) return refuse(res, error.message, error.status);
     console.error("CASH PAYMENTS ERROR:", error);
     return refuse(res, "Failed to load cash payments", 500);
   }
@@ -66,11 +72,13 @@ export const getCashPayments = async (req, res) => {
 ===================================================== */
 export const getCashPaymentDetail = async (req, res) => {
   try {
-    const data = await getCashPayment(req.params.paymentId, accessOf(req));
+    const { access } = await readAccess(req);
+    const data = await getCashPayment(req.params.paymentId, access);
     if (!data) return refuse(res, "Payment not found", 404);
 
     return res.json({ success: true, data });
   } catch (error) {
+    if (error.status) return refuse(res, error.message, error.status);
     console.error("CASH PAYMENT DETAIL ERROR:", error);
     return refuse(res, "Failed to load this payment", 500);
   }

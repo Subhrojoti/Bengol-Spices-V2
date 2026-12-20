@@ -67,7 +67,10 @@ const employeeSchema = new mongoose.Schema(
       // Approve or reject the cash agents record, before it counts as a sale
       canVerifyPayments: { type: Boolean, default: false },
       canViewStoreReports: { type: Boolean, default: false },
+      canViewTeamDetails: { type: Boolean, default: false },
       canViewAgentAttendance: { type: Boolean, default: false },
+      canViewDeliveryAttendance: { type: Boolean, default: false },
+      canTrackDeliveryLocations: { type: Boolean, default: false },
       canTrackAgentLocations: { type: Boolean, default: false },
       canViewStores: { type: Boolean, default: false },
       canEditStores: { type: Boolean, default: false },

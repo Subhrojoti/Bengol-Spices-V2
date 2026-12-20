@@ -17,6 +17,7 @@ import {
   Manrope_800ExtraBold,
 } from "@expo-google-fonts/manrope";
 import { queryClient } from "@/api/queryClient";
+import { DutyLifecycle } from "@/components/duty/DeliveryDutyCard";
 import { AuthProvider, useAuth } from "@/context/AuthContext";
 import { toastConfig } from "@/theme/toastConfig";
 import { useReactQueryAppStateFocus } from "@/hooks/useReactQueryAppStateFocus";
@@ -51,6 +52,7 @@ export default function RootLayout() {
     <GestureHandlerRootView style={{ flex: 1 }}>
       <QueryClientProvider client={queryClient}>
         <AuthProvider>
+          <DutyLifecycle />
           <StatusBar style="dark" />
           <RootNavigator />
           <BootSplash />

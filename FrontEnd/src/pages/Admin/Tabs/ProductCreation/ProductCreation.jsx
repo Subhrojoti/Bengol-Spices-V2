@@ -41,7 +41,7 @@ const ALLOWED_TYPES = ["image/jpeg", "image/png"];
 
 /* Matches what the Product schema actually marks required. The old form had
    this inverted: it required the three optional tier prices and let category,
-   SKU, price and stock through empty, so the server rejected the submission
+   SKU and price through empty, so the server rejected the submission
    after both images had already uploaded. */
 const REQUIRED = [
   ["name", "Product name"],
@@ -50,7 +50,6 @@ const REQUIRED = [
   ["sku", "SKU"],
   ["uom", "Unit of measure"],
   ["price", "Price"],
-  ["stock", "Stock"],
 ];
 
 const EMPTY = {
@@ -67,7 +66,6 @@ const EMPTY = {
   price: "",
   discountPrice: "",
   gstPercentage: "",
-  stock: "",
   minOrderQty: "",
   ...Object.fromEntries(CATEGORY_MINIMUMS.map(([key]) => [key, ""])),
   retailerPrice: "",
@@ -217,7 +215,6 @@ export default function ProductCreation() {
     });
 
     if (form.price && n(form.price) < 0) found.price = "Price cannot be negative";
-    if (form.stock && n(form.stock) < 0) found.stock = "Stock cannot be negative";
 
     if (form.discountPrice && form.price && n(form.discountPrice) > n(form.price)) {
       found.discountPrice = "Discount price cannot exceed the price";
@@ -233,7 +230,6 @@ export default function ProductCreation() {
     if (variants.length) {
       if (!form.packSize.trim()) found.packSize = "Enter the first pack size";
       if (!["packet", "chain"].includes(form.uom)) found.uom = "Choose Packet or Chain for the first size";
-      if (!Number.isSafeInteger(n(form.stock))) found.stock = "Enter stock as a whole number";
       if (n(form.price) <= 0) found.price = "Enter a positive price";
     }
 
@@ -486,16 +482,7 @@ export default function ProductCreation() {
                 />
               </Field>
 
-              <Field label="Stock" required error={show("stock")}>
-                <input aria-label="Stock"
-                  type="number"
-                  min="0"
-                  value={form.stock}
-                  onChange={set("stock")}
-                  placeholder="0"
-                  className={inputClass(show("stock"))}
-                />
-              </Field>
+              <p className="self-end text-sm text-slate-500">Record opening stock in Manufacturing after creating the product.</p>
             </div>
 
             <CategoryMinimums form={form} onChange={set} errors={touched ? errors : {}} />
@@ -690,7 +677,7 @@ export default function ProductCreation() {
                   </div>
 
                   <p className="mt-1 text-[12.5px] text-slate-400">
-                    {form.stock ? `${n(form.stock)} in stock` : "Stock not set"}
+                    0 in stock
                     {form.gstPercentage ? ` · ${n(form.gstPercentage)}% GST` : ""}
                   </p>
 

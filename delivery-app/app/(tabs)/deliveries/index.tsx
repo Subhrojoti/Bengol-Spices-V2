@@ -12,7 +12,9 @@ import { colors } from "@/theme/colors";
 import type { AssignedOrder } from "@/types/api";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Button } from "@/components/ui/Button";
+import { Input } from "@/components/ui/Input";
 import { assignedAgents, deliveryLoad } from "@/utils/deliveryPlan";
+import { deliveryAreaOptions, filterDeliveryAreas } from "@/utils/deliveryAreas";
 import { deliveryDestinations } from "@/utils/deliveryView";
 import type { Point } from "@/utils/deliveryView";
 import { nearestDeliveries } from "@/utils/nearestDeliveries";
@@ -29,33 +31,46 @@ const STATUS_OPTIONS = [
 ] as const;
 type StatusFilter = (typeof STATUS_OPTIONS)[number][0];
 const rankedSearchFields = ({ order }: { order: AssignedOrder }) => orderSearchFields(order);
+const toggleChoice = (values: string[], value: string) =>
+  values.includes(value) ? values.filter(existing => existing !== value) : [...values, value];
 
 export default function DeliveriesScreen() {
   const router = useRouter();
   const { data, isLoading, isError, refetch, error } = useAssignedOrders();
   const { pulling, onPull } = usePullToRefresh(refetch);
   const [selected, setSelected] = useState<string[]>([]);
+  const [roads, setRoads] = useState<string[]>([]);
+  const [pincodes, setPincodes] = useState<string[]>([]);
+  const [areaSearch, setAreaSearch] = useState("");
   const [status, setStatus] = useState<StatusFilter>("ALL");
   const [search, setSearch] = useState("");
-  const [sheet, setSheet] = useState<"agents" | "load" | "sort" | null>(null);
+  const [sheet, setSheet] = useState<"filters" | "roads" | "pincodes" | "load" | "sort" | null>(null);
   const [sort, setSort] = useState<"status" | "date" | "nearest">("status");
   const [origin, setOrigin] = useState<{ point: Point; name: string } | null>(null);
   const { getLocation, locating, locationError, clearLocationError } = usePlanningLocation();
   const agents = useMemo(() => assignedAgents(data ?? []), [data]);
-  const sorted = useMemo(() => (data ?? []).filter(order => !selected.length || selected.includes(order.agentId || ""))
+  const areas = useMemo(() => deliveryAreaOptions(data ?? []), [data]);
+  const sorted = useMemo(() => filterDeliveryAreas(data ?? [], roads, pincodes)
+    .filter(order => !selected.length || selected.includes(order.agentId || ""))
     .sort((a, b) => sort === "date" ? (Date.parse(b.createdAt) || 0) - (Date.parse(a.createdAt) || 0)
-      : (STATUS_ORDER[a.status] ?? 9) - (STATUS_ORDER[b.status] ?? 9)), [data, selected, sort]);
+      : (STATUS_ORDER[a.status] ?? 9) - (STATUS_ORDER[b.status] ?? 9)), [data, selected, roads, pincodes, sort]);
   const destinations = useMemo(() => deliveryDestinations(sorted, true), [sorted]);
   const ranked = useMemo(() => sort === "nearest" && origin ? nearestDeliveries(sorted, destinations, origin.point)
     : sorted.map(order => ({ order, distanceKm: null })), [sorted, destinations, sort, origin]);
   const statusRows = useMemo(() => status === "ALL" ? ranked : ranked.filter(item => item.order.status === status), [ranked, status]);
   const results = useDeliverySearch(statusRows, rankedSearchFields, search);
   const firstMissing = sort === "nearest" ? results.findIndex(item => item.distanceKm === null) : -1;
-  const filterCount = selected.length + Number(status !== "ALL");
+  const filterCount = selected.length + roads.length + pincodes.length + Number(status !== "ALL");
   const filtered = filterCount > 0 || hasDeliverySearch(search);
   const load = useMemo(() => sheet === "load" ? deliveryLoad(sorted) : [], [sheet, sorted]);
   const nearest = (point: Point, name: string) => { setOrigin({ point, name }); setSort("nearest"); setSheet(null); };
   const locate = async () => { const point = await getLocation(); if (point) nearest(point, "your location"); };
+  const areaSheet = sheet === "roads" || sheet === "pincodes" ? sheet : null;
+  const areaName = areaSheet === "roads" ? "roads" : "PIN codes";
+  const areaValues = areaSheet === "roads" ? roads : pincodes;
+  const setAreaValues = areaSheet === "roads" ? setRoads : setPincodes;
+  const closeSheet = () => { if (!locating) setSheet(areaSheet ? "filters" : null); };
+  const openArea = (area: "roads" | "pincodes") => { setAreaSearch(""); setSheet(area); };
 
   return (
     <SafeAreaView className="flex-1 bg-cream" edges={["top"]}>
@@ -63,7 +78,7 @@ export default function DeliveriesScreen() {
       <DeliverySearchField label="Search deliveries" value={search} onChange={setSearch} />
       <View className="px-5 pb-3"><Pressable accessibilityRole="button" onPress={() => router.push("/delivery-map")} className="flex-row items-center gap-3 rounded-2xl border border-cardamom-100 bg-cardamom-100 p-4 active:opacity-80"><View className="h-10 w-10 items-center justify-center rounded-xl bg-white"><MapPin size={21} color={colors.cardamom[700]} /></View><View className="flex-1"><Text className="font-sans-bold text-sm text-cardamom-700">Map and plan stops</Text><Text className="mt-1 font-sans text-xs text-ink-700">View destinations and arrange your delivery stops</Text></View><ChevronRight size={18} color={colors.cardamom[700]} /></Pressable></View>
       {!!(filterCount || data?.length) && <View className="flex-row flex-wrap gap-2 px-5 pb-3">
-        <Button label={filterCount ? `Filters (${filterCount})` : "Filters"} variant="outline" size="sm" icon={<Filter size={14} />} onPress={() => setSheet("agents")} />
+        <Button label={filterCount ? `Filters (${filterCount})` : "Filters"} variant="outline" size="sm" icon={<Filter size={14} />} onPress={() => setSheet("filters")} />
         <Button label="Delivery quantities" variant="outline" size="sm" icon={<Package size={14} />} disabled={!sorted.length} onPress={() => setSheet("load")} />
         <Button label={sort === "nearest" ? "Sort: Nearest" : sort === "date" ? "Sort: Newest" : "Sort deliveries"} variant="outline" size="sm" icon={<MapPin size={14} />} onPress={() => { clearLocationError(); setSheet("sort"); }} />
       </View>}
@@ -98,16 +113,37 @@ export default function DeliveriesScreen() {
           </View>}
         />
       )}
-      <Modal visible={sheet !== null} animationType="slide" onRequestClose={() => { if (!locating) setSheet(null); }}>
+      <Modal visible={sheet !== null} animationType="slide" onRequestClose={closeSheet}>
         <SafeAreaView className="flex-1 bg-cream px-5" edges={["top", "bottom"]}>
           <View className="flex-row flex-wrap items-center justify-between gap-2 py-4">
-            <Text className="font-display-bold text-xl text-ink">{sheet === "agents" ? "Filter deliveries" : sheet === "sort" ? "Sort deliveries" : "Delivery quantities"}</Text>
-            <Button label="Done" variant="outline" size="sm" disabled={locating} onPress={() => setSheet(null)} />
+            <Text className="font-display-bold text-xl text-ink">{areaSheet ? `Filter by ${areaName}` : sheet === "filters" ? "Filter deliveries" : sheet === "sort" ? "Sort deliveries" : "Delivery quantities"}</Text>
+            <Button label={areaSheet ? "Back to filters" : "Done"} variant="outline" size="sm" disabled={locating} onPress={closeSheet} />
           </View>
-          {sheet === "agents" ? <FlatList
+          {areaSheet ? <>
+            <Input accessibilityLabel={`Search ${areaName}`} placeholder={`Search ${areaName}`} value={areaSearch} onChangeText={setAreaSearch}
+              keyboardType={areaSheet === "pincodes" ? "number-pad" : "default"} autoCorrect={false} />
+            <View className="mb-2 flex-row items-center justify-between gap-2">
+              <Text className="font-sans text-sm text-ink-700">{areaValues.length ? `${areaValues.length} selected` : `All ${areaName}`}</Text>
+              <Button label={`Clear ${areaName}`} variant="ghost" size="sm" disabled={!areaValues.length} onPress={() => setAreaValues([])} />
+            </View>
+            <FlatList key={areaSheet} data={areas[areaSheet].filter(item => item.label.toLowerCase().includes(areaSearch.trim().toLowerCase()))}
+              keyExtractor={item => item.value} extraData={areaValues} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag"
+              ListEmptyComponent={<Text className="py-3 font-sans text-sm text-ink-500">
+                {areaSearch.trim() ? `No matching ${areaName}.` : `No ${areaName} on your assigned deliveries.`}
+              </Text>}
+              renderItem={({ item }) => <FilterChoice label={item.label} checked={areaValues.includes(item.value)}
+                onPress={() => setAreaValues(old => toggleChoice(old, item.value))} />} />
+          </> : sheet === "filters" ? <FlatList
             data={agents}
             keyExtractor={item => item.id}
+            extraData={selected}
             ListHeaderComponent={<View className="gap-2">
+              <View className="flex-row flex-wrap gap-2">
+                <Button label={roads.length ? `By road (${roads.length})` : "By road"} variant="outline" size="sm" onPress={() => openArea("roads")} />
+                <Button label={pincodes.length ? `By PIN code (${pincodes.length})` : "By PIN code"} variant="outline" size="sm" onPress={() => openArea("pincodes")} />
+              </View>
+              {!!filterCount && <Button label="Clear all filters" variant="ghost" size="sm"
+                onPress={() => { setRoads([]); setPincodes([]); setSelected([]); setStatus("ALL"); }} />}
               <Text className="font-sans-bold text-sm text-ink">Delivery status</Text>
               <View className="flex-row flex-wrap gap-2 pb-2">
                 {STATUS_OPTIONS.map(([value, label]) => <Pressable key={value} accessibilityRole="button" accessibilityState={{ selected: status === value }}
@@ -119,14 +155,8 @@ export default function DeliveriesScreen() {
               <Text className="font-sans-bold text-sm text-ink">Filter by agent</Text>
               <Button label="Show all agents" variant="ghost" disabled={!selected.length} onPress={() => setSelected([])} />
             </View>}
-            renderItem={({ item }) => {
-              const checked = selected.includes(item.id);
-              return <Pressable accessibilityRole="checkbox" accessibilityState={{ checked }} className={`my-1 rounded-xl border border-sand p-3 ${checked ? "bg-cardamom-100" : "bg-white"}`}
-                onPress={() => setSelected(old => old.includes(item.id) ? old.filter(id => id !== item.id) : [...old, item.id])}>
-                <Text className="font-sans-bold text-sm text-ink">{item.name}{checked ? " ✓" : ""}</Text>
-                {item.id !== item.name && <Text className="font-sans text-xs text-ink-500">{item.id}</Text>}
-              </Pressable>;
-            }}
+            renderItem={({ item }) => <FilterChoice label={item.name} detail={item.id !== item.name ? item.id : undefined} checked={selected.includes(item.id)}
+              onPress={() => setSelected(old => toggleChoice(old, item.id))} />}
           /> : sheet === "sort" ? <View className="gap-3">
             <Button label="Delivery status" variant="outline" disabled={locating} onPress={() => { setSort("status"); setOrigin(null); setSheet(null); }} />
             <Button label="Newest orders" variant="outline" disabled={locating} onPress={() => { setSort("date"); setOrigin(null); setSheet(null); }} />
@@ -139,7 +169,10 @@ export default function DeliveriesScreen() {
           </View> : <FlatList
             data={load}
             keyExtractor={item => item.key}
-            ListHeaderComponent={<Text className="mb-3 font-sans text-sm text-ink-500">{sorted.length} pending orders · {selected.length ? `${selected.length} selected agents` : "All agents"}</Text>}
+            ListHeaderComponent={<Text className="mb-3 font-sans text-sm text-ink-500">{[
+              `${sorted.length} pending orders`, selected.length ? `${selected.length} selected agents` : "All agents",
+              roads.length ? `${roads.length} selected roads` : "", pincodes.length ? `${pincodes.length} selected PIN codes` : "",
+            ].filter(Boolean).join(" · ")}</Text>}
             ListEmptyComponent={<Text className="font-sans text-sm text-ink-500">No items remaining to deliver.</Text>}
             renderItem={({ item }) => <View className="my-1 flex-row items-center justify-between gap-3 rounded-xl border border-sand bg-white p-3">
               <View className="flex-1"><Text className="font-sans-bold text-sm text-ink">{item.name}</Text>{item.sku && <Text className="font-sans text-xs text-ink-500">{item.sku}</Text>}</View>
@@ -150,6 +183,14 @@ export default function DeliveriesScreen() {
       </Modal>
     </SafeAreaView>
   );
+}
+
+function FilterChoice({ label, detail, checked, onPress }: { label: string; detail?: string; checked: boolean; onPress: () => void }) {
+  return <Pressable accessibilityRole="checkbox" accessibilityLabel={detail ? `${label}, ${detail}` : label}
+    accessibilityState={{ checked }} onPress={onPress} className={`my-1 rounded-xl border border-sand p-3 ${checked ? "bg-cardamom-100" : "bg-white"}`}>
+    <Text className="font-sans-bold text-sm text-ink">{label}{checked ? " ✓" : ""}</Text>
+    {!!detail && <Text className="font-sans text-xs text-ink-500">{detail}</Text>}
+  </Pressable>;
 }
 
 function DeliveryRow({ order, distanceKm }: { order: AssignedOrder; distanceKm: number | null }) {
@@ -174,7 +215,7 @@ function DeliveryRow({ order, distanceKm }: { order: AssignedOrder; distanceKm: 
       <View className="mt-2 flex-row items-center gap-1.5">
         <MapPin size={12} color={colors.ink[500]} />
         <Text className="flex-1 font-sans text-xs text-ink-500" numberOfLines={2}>
-          {order.deliveryAddress.street}, {order.deliveryAddress.city}
+          {[order.deliveryAddress.street, order.deliveryAddress.city, order.deliveryAddress.pincode].filter(Boolean).join(", ")}
         </Text>
       </View>
       <View className="mt-1 flex-row items-center gap-1.5">

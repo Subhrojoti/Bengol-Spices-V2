@@ -7,7 +7,7 @@ import { variantErrors, variantRates } from "../../../../utils/productVariants";
 
 const MAX_ADDITIONS = 19;
 const input = "mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900";
-const empty = () => ({ key: crypto.randomUUID(), packSize: "", sku: "", stock: "", price: "", uom: "packet", packetsPerChain: "",
+const empty = () => ({ key: crypto.randomUUID(), packSize: "", sku: "", price: "", uom: "packet", packetsPerChain: "",
   pricingUnit: "chain", gstPercentage: "", minOrderQty: "", blockedStoreTypes: "[]",
   ...Object.fromEntries([...variantRates, ...CATEGORY_MINIMUMS].map(([field]) => [field, ""])) });
 
@@ -28,7 +28,6 @@ function VariantRow({ row, position, set, remove, validate }) {
       <label className="text-sm font-medium text-slate-700">Unit of measure<select className={input} value={row.uom} onChange={change("uom")}>
         <option value="packet">Packet</option><option value="chain">Chain</option>
       </select></label>
-      {box("stock", "Stock", { type: "number", min: 0, step: 1 })}
       {row.uom === "chain" && <>
         {box("packetsPerChain", "Packets per chain", { type: "number", min: 1, step: 1 })}
         <label className="text-sm font-medium text-slate-700">Prices entered per<select className={input} value={row.pricingUnit} onChange={change("pricingUnit")}>

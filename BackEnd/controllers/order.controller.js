@@ -1,5 +1,5 @@
 import crypto from "crypto";
-import { guardPartnerAssignment } from "../services/deliveryPartnerActivity.service.js";
+import { assignmentPartnerScope, guardPartnerAssignment } from "../services/deliveryPartnerActivity.service.js";
 import { warehouseFilter } from "../services/warehouseAccess.service.js";
 import WarehouseStock from "../models/WarehouseStock.js";
 import { guardTeam, isTeam, partnerWorkScope, teamStock } from "../services/teamScope.service.js";
@@ -1273,7 +1273,7 @@ export const assignDeliveryPartner = async (req, res) => {
 
     // A malformed id used to reach the database and answer 500
     const partner = mongoose.isValidObjectId(partnerId)
-      ? await DeliveryPartner.findOne({ _id: partnerId, ...warehouseFilter(warehouseId) })
+      ? await DeliveryPartner.findOne({ _id: partnerId, ...assignmentPartnerScope(warehouseId) })
       : null;
 
     if (!partner || partner.status !== "ACTIVE") {
@@ -1300,7 +1300,7 @@ export const assignDeliveryPartner = async (req, res) => {
 
     const assigned = await mongoose.connection.transaction(async session => {
       await guardTeam(warehouseId, req.user, session, ["canGetAllOrders", "canAssignDelivery"]);
-      await guardPartnerAssignment(partner._id, session, warehouseId);
+      await guardPartnerAssignment(partner._id, session, warehouseId, { allowTeamForMain: true });
       return Order.findOneAndUpdate(
       afterFailedAttempt
         ? {

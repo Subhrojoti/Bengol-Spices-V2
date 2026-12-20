@@ -1,5 +1,10 @@
 import mongoose from "mongoose";
 
+// The existing unique open-shift index is shared. Agent codes are generated
+// by the server; delivery identities use a separate, reserved namespace.
+export const deliveryDutyId = id => "DP:" + String(id);
+export const dutyOwnerId = user => user.role === "DELIVERY_PARTNER" ? deliveryDutyId(user.id) : user.agentId;
+
 const shiftSchema = new mongoose.Schema({
   agentId: { type: String, required: true },
   warehouseId: { type: String, default: null },

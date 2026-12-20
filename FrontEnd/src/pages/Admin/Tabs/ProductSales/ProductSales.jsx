@@ -684,8 +684,8 @@ export default function ProductSales({ warehouseId, warehouseName, canViewMember
           {/* ===== THE THREE FIGURES ===== */}
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
             <Stat
-              label="Order value"
-              value={inr(reconciliation?.orderValue ?? data.totals.orderValue)}
+              label={memberHistory ? "Net sales value" : "Order value"}
+              value={inr((memberHistory ? reconciliation?.netOrderValue : reconciliation?.orderValue) ?? data.totals.orderValue)}
               hint={reconciliation ? <>
                 <span className="block">{inr(reconciliation.delivered)} delivered · {inr(reconciliation.undelivered)} pending delivery</span>
                 {reconciliation.handoverReturns > 0 && <span className="block">{inr(reconciliation.handoverReturns)} returned at delivery</span>}

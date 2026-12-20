@@ -7,7 +7,7 @@ import useLatestRequest from "../../../../../hooks/useLatestRequest";
 import Pagination from "../../../../../components/common/Pagination";
 import usePagination from "../../../../../hooks/usePagination";
 
-export default function DispatchMappings() {
+export default function DispatchMappings({ teamId }) {
   const [data, setData] = useState(null), [error, setError] = useState(""), [busy, setBusy] = useState(false);
   const [agentId, setAgentId] = useState(""), [partnerId, setPartnerId] = useState(""), [enabled, setEnabled] = useState(true);
   const begin = useLatestRequest();
@@ -20,23 +20,33 @@ export default function DispatchMappings() {
   }, [data, search, agentNames, partnerNames]);
   const [pager, pagerTop] = usePagination(visibleMappings, { resetKey: search, panelScroll: true });
   const [revokeTarget, setRevokeTarget] = useState(null);
+  const handleFailure = async (error, fallback) => {
+    const status = error.response?.status;
+    if ([401, 403, 404, 409].includes(status)) {
+      setAgentId(""); setPartnerId(""); setEnabled(true); setRevokeTarget(null); setData(null);
+      if (status === 409) await load();
+      else setError("Delivery mappings are unavailable for this account.");
+    }
+    toast.error(error.response?.data?.message || fallback);
+  };
   const revoke = async () => {
     if (busy || !revokeTarget) return; setBusy(true);
-    try { await revokeDispatchMapping(revokeTarget.agentId, { partnerId: revokeTarget.partnerId, updatedAt: revokeTarget.updatedAt }); toast.success("Mapping revoked. Existing orders are unchanged."); if (agentId === revokeTarget.agentId) { setPartnerId(""); setEnabled(true); } setRevokeTarget(null); await load(); }
-    catch (error) { toast.error(error.response?.data?.message || "Could not revoke mapping"); }
+    try { await revokeDispatchMapping(revokeTarget.agentId, { partnerId: revokeTarget.partnerId, updatedAt: revokeTarget.updatedAt }, teamId); toast.success("Mapping revoked. Existing orders are unchanged."); if (agentId === revokeTarget.agentId) { setPartnerId(""); setEnabled(true); } setRevokeTarget(null); await load(); }
+    catch (error) { await handleFailure(error, "Could not revoke mapping"); }
     finally { setBusy(false); }
   };
   const load = useCallback(async () => {
     const request = begin(); setError("");
-    try { const result = await getDispatchMappings({ signal: request.signal }); if (request.current()) setData(result); }
-    catch (e) { if (request.current()) setError(e.response?.data?.message || "Could not load mappings"); }
-  }, [begin]);
+    try { const result = await getDispatchMappings({ signal: request.signal }, teamId); if (request.current()) setData(result); }
+    catch (e) { if (request.current()) { setData(null); setError(e.response?.data?.message || "Could not load mappings"); } }
+  }, [begin, teamId]);
   useEffect(() => { load(); }, [load]);
-  const select = id => { setAgentId(id); const mapping = data?.mappings.find(m => m.agentId === id); setPartnerId(mapping?.partnerId || ""); setEnabled(mapping?.enabled !== false); };
+  const select = id => { setAgentId(id); const mapping = data?.mappings.find(m => m.agentId === id); setPartnerId(data?.partners.some(p => p._id === mapping?.partnerId && p.status === "ACTIVE") ? mapping.partnerId : ""); setEnabled(mapping?.enabled !== false); };
   const save = async () => {
     if (busy || !agentId || !partnerId) return; setBusy(true);
-    try { await saveDispatchMapping({ agentId, partnerId, enabled }); toast.success("Delivery mapping saved"); await load(); }
-    catch (e) { toast.error(e.response?.data?.message || "Could not save mapping"); }
+    const expectedUpdatedAt = data.mappings.find(row => row.agentId === agentId)?.updatedAt ?? null;
+    try { await saveDispatchMapping({ agentId, partnerId, enabled, expectedUpdatedAt }, teamId); toast.success("Delivery mapping saved"); await load(); }
+    catch (e) { await handleFailure(e, "Could not save mapping"); }
     finally { setBusy(false); }
   };
   const field = "mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-800";

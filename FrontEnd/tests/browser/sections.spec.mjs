@@ -70,7 +70,7 @@ test("Admin creates a Chain variant with a chosen number of packets and packet p
   await page.getByLabel("Packets per chain", { exact: true }).fill("12");
   await page.getByRole("combobox", { name: "Enter prices per" }).selectOption("packet");
   await page.getByLabel("Price", { exact: true }).fill("4.25");
-  await page.getByLabel("Stock", { exact: true }).fill("10");
+  await expect(page.getByLabel("Stock", { exact: true })).toHaveCount(0);
   const png = { name: "synthetic.png", mimeType: "image/png", buffer: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64") };
   const files = page.locator('main input[type="file"]');
   await files.nth(0).setInputFiles(png);
@@ -78,7 +78,7 @@ test("Admin creates a Chain variant with a chosen number of packets and packet p
   await page.getByRole("button", { name: "Create Product", exact: true }).click();
   await expect(page.getByText("Chain Spice added to the catalog", { exact: true })).toBeVisible();
   const sent = network.requests.find(entry => entry.path === "/products/create");
-  for (const [key, value] of Object.entries({ category: "Whole Spices", blockedStoreTypes: '["DISTRIBUTOR","HORECA"]', uom: "chain", packetsPerChain: "12", pricingUnit: "packet", price: "4.25", stock: "10" })) {
+  for (const [key, value] of Object.entries({ category: "Whole Spices", blockedStoreTypes: '["DISTRIBUTOR","HORECA"]', uom: "chain", packetsPerChain: "12", pricingUnit: "packet", price: "4.25" })) {
     expect(sent.body).toContain(`name="${key}"\r\n\r\n${value}`);
   }
 });
@@ -260,7 +260,7 @@ test("Product Creation saves multiple pack sizes in one submission, including a 
   await page.getByLabel("SKU", { exact: true }).fill("TUR-50");
   await page.getByLabel("Unit of measure", { exact: true }).selectOption("packet");
   await page.getByLabel("Price", { exact: true }).fill("10");
-  await page.getByLabel("Stock", { exact: true }).fill("20");
+  await expect(page.getByLabel("Stock", { exact: true })).toHaveCount(0);
   const photo = { name: "pack.png", mimeType: "image/png", buffer: Buffer.from("preview") };
   await page.locator('input[type="file"]').nth(0).setInputFiles(photo);
   await page.locator('input[type="file"]').nth(1).setInputFiles(photo);
@@ -270,10 +270,9 @@ test("Product Creation saves multiple pack sizes in one submission, including a 
   const third = page.getByRole("group", { name: "Additional size 2" });
   await page.getByRole("button", { name: "Create Product" }).click();
   await expect(second.getByText("Enter a pack size", { exact: true })).toBeVisible();
-  for (const [group, size, sku, stock, price] of [[second, "250 g", "TUR-250", "30", "35"], [third, "Special 1.25 kg", "TUR-1250", "8", "120"]]) {
+  for (const [group, size, sku, price] of [[second, "250 g", "TUR-250", "35"], [third, "Special 1.25 kg", "TUR-1250", "120"]]) {
     await group.getByLabel("Pack size").fill(size);
     await group.getByLabel("SKU").fill(sku);
-    await group.getByLabel("Stock").fill(stock);
     await group.getByLabel("Price (₹)", { exact: true }).fill(price);
   }
   await third.getByLabel("Unit of measure").selectOption("chain");
@@ -327,7 +326,6 @@ test("Edit Product switches, adds, blocks and unblocks only the selected pack si
   const additional = page.getByRole("group", { name: "Additional size 1" });
   await additional.getByLabel("Pack size").fill("300 g");
   await additional.getByLabel("SKU").fill("TUR-300");
-  await additional.getByLabel("Stock").fill("15");
   await additional.getByLabel("Price (₹)", { exact: true }).fill("45");
   await page.getByRole("button", { name: "Save new pack sizes" }).click();
   await expect(page.getByText("Turmeric Powder · 300 g", { exact: true })).toBeVisible();

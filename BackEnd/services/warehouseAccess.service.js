@@ -6,7 +6,7 @@ export const warehouseManagementEnabled = () => process.env.WAREHOUSE_MANAGEMENT
 export const warehouseIdPattern = /^WH-[A-F0-9]{16}$/;
 export const warehousePermissionKeys = Object.freeze([
   "canViewDashboardSummary", "canViewStores", "canEditStores", "canChangeStoreType", "canReviewStoreChanges", "canTransferStores",
-  "canViewAgentAttendance", "canTrackAgentLocations",
+  "canViewAgentAttendance", "canTrackAgentLocations", "canViewDeliveryAttendance", "canTrackDeliveryLocations",
   "canGetAllOrders", "canConfirmOrders", "canCancelOrders", "canAssignDelivery", "canViewDeliveryCodes", "canGetAllDeliveryPartners",
   "canBulkRevealDeliveryCodes", "canExportUnmaskedDeliveryCodes",
   "canViewWarehouseInventory", "canManageWarehouseInventory", "canViewBills", "canSeePaymentInfo", "canVerifyPayments",
@@ -38,12 +38,28 @@ export const scopedOrderLink = (warehouseId, retainUnlinked = false) => [
 ];
 export const mainOrderLink = ({ retainUnlinked = !warehouseManagementEnabled() } = {}) => scopedOrderLink(null, retainUnlinked);
 
+// Team leaders and named warehouse employees retain their own narrower scopes.
+export async function canBrowseTeams(user, session = null) {
+  return user.role === "EMPLOYEE" && !user.teamWorkspaceId && user.permissions?.canViewTeamDetails === true &&
+    !await WarehouseMembership.exists({ employee: user.id, active: true }).session(session);
+}
+const viewerPermissions = Object.freeze({
+  canViewTeamDetails: true, canViewDashboardSummary: true, canViewTeamMembers: true,
+  canGetAllOrders: true, canViewStores: true, canViewBills: true,
+  canViewWarehouseReports: true, canViewWarehouseInventory: true,
+});
+
 export async function resolveWarehouseScope(user, warehouseId, session = null) {
   if (!warehouseIdPattern.test(warehouseId) && !isTeam(warehouseId)) throw warehouseError(404, "Warehouse not found.");
   const admin = user.role === "ADMIN";
   if (isTeam(warehouseId)) {
-    const warehouse = await Warehouse.findOne({ warehouseId, ...(admin ? {} : { teamLeader: user.id, status: "ACTIVE" }) }).session(session).lean();
+    const viewer = await canBrowseTeams(user, session);
+    const criteria = admin ? {} : viewer ? { teamLeader: { $exists: true } } : { teamLeader: user.id, status: "ACTIVE" };
+    const lookup = Warehouse.findOne({ warehouseId, ...criteria });
+    if (viewer) lookup.select("warehouseId name status revision -_id");
+    const warehouse = await lookup.session(session).lean();
     if (!warehouse) throw warehouseError(404, "Team not found.");
+    if (viewer) return { admin: false, team: true, viewer, warehouseId, warehouse, permissions: viewerPermissions };
     return { admin, warehouse, warehouseId, team: true, permissions: teamPermissions(warehouse) };
   }
   if (user.teamWorkspaceId) throw warehouseError(403, "Use your team workspace.");

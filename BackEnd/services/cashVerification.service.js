@@ -8,7 +8,7 @@ import { syncAfterVerification } from "./salesTarget.service.js";
 import { publish } from "./liveEvents.js";
 import { historyConsumerIds } from "./storeAccess.service.js";
 import { mainOrderLink, scopedOrderLink } from "./warehouseAccess.service.js";
-import { guardTeam } from "./teamScope.service.js";
+import { guardTeam, partnerWorkScope } from "./teamScope.service.js";
 import { withStoreLocks } from "./storeOperation.service.js";
 import { dateKeyOf, dayRange, isDateKey, monthKeyOf, monthRange } from "../utils/salesTarget.js";
 
@@ -150,9 +150,16 @@ const collectorFilter = (role = "ALL") => {
     ...(role === "AGENT" ? { "collectedBy.role": { $in: ["AGENT", null] } } : { "collectedBy.role": role }) };
 };
 
-const cashScope = ({ warehouseId, agentsOnly } = {}) => warehouseId
-  ? [...(agentsOnly ? [{ $match: { method: "CASH", ...collectorFilter("AGENT") } }] : []), ...scopedOrderLink(warehouseId)]
-  : mainOrderLink();
+const cashScope = ({ warehouseId, agentsOnly, memberHistoryIds } = {}) => {
+  if (!warehouseId) return mainOrderLink();
+  const collectors = agentsOnly ? [{ $match: { method: "CASH", ...collectorFilter("AGENT") } }] : [];
+  if (!memberHistoryIds) return [...collectors, ...scopedOrderLink(warehouseId)];
+  return [...collectors,
+    { $lookup: { from: Order.collection.name, localField: "orderId", foreignField: "orderId",
+      pipeline: [{ $match: { ...partnerWorkScope(warehouseId), agentId: { $in: memberHistoryIds } } }, { $project: { _id: 1 } }], as: "linkedOrder" } },
+    { $unwind: "$linkedOrder" },
+  ];
+};
 
 export const verificationSummary = async (now = new Date(), collectorRole = "ALL", access, { agentId, from, to } = {}) => {
   const { start, end } = monthRange(monthKeyOf(now));

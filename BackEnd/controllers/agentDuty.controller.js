@@ -1,6 +1,7 @@
 import mongoose from "mongoose";
+import DeliveryPartner from "../models/DeliveryPartner.js";
 import Agent from "../models/Agent.js";
-import { AgentDuty, AgentDutyLogin, AgentDutyPosition } from "../models/AgentDuty.js";
+import { deliveryDutyId, dutyOwnerId, AgentDuty, AgentDutyLogin, AgentDutyPosition } from "../models/AgentDuty.js";
 import WarehouseMembership from "../models/WarehouseMembership.js";
 import { agentMaySignIn } from "../utils/agentAccess.js";
 import { distanceInMetres, toPoint } from "../utils/geo.js";
@@ -55,10 +56,10 @@ const currentShift = agentId => AgentDuty.findOne({ agentId, open: true }).selec
 
 export const getAgentDuty = handle(async req => {
   const deviceId = deviceOf(req);
-  const shift = await currentShift(req.user.agentId);
+  const shift = await currentShift(dutyOwnerId(req.user));
   const last = shift && await AgentDutyPosition.findOne({ shiftId: shift._id, capturedAt: { $gte: retentionStart() }, expiresAt: { $gt: new Date() } })
     .sort({ capturedAt: -1 }).lean();
-  return { agentId: req.user.agentId, shift: publicShift(shift, deviceId), lastLocation: position(last), intervalSeconds: sampleSeconds(),
+  return { agentId: dutyOwnerId(req.user), shift: publicShift(shift, deviceId), lastLocation: position(last), intervalSeconds: sampleSeconds(),
     warehouseChanged: Boolean(shift && (shift.warehouseId ?? null) !== (req.user.warehouseId ?? null)) };
 });
 
@@ -67,7 +68,7 @@ export const startAgentDuty = handle(async req => {
   const fix = readFix(req.body?.location);
   if (!fix || +fix.capturedAt < Date.now() - 90_000) fail(400, "A fresh GPS fix within 75 metres is required to start duty.");
   await Promise.all([AgentDuty.init(), AgentDutyPosition.init()]);
-  const agentId = req.user.agentId;
+  const agentId = dutyOwnerId(req.user);
   const result = await mongoose.connection.transaction(async session => {
     const active = await AgentDuty.findOne({ agentId, open: true }).select("+deviceId").session(session).lean();
     if (active) return active;
@@ -80,12 +81,13 @@ export const startAgentDuty = handle(async req => {
     throw error;
   });
   if (!result || result.deviceId !== deviceId) fail(409, "Duty is already active on another device.");
+  if ((result.warehouseId ?? null) !== (req.user.warehouseId ?? null)) fail(409, "Your assignment changed. End the previous shift first.");
   return { shift: publicShift(result, deviceId), intervalSeconds: sampleSeconds() };
 });
 
 const ownedShift = req => {
   if (!/^[0-9a-f]{24}$/i.test(req.params.shiftId || "")) fail(404, "Duty session not found.");
-  return { _id: req.params.shiftId, agentId: req.user.agentId, deviceId: deviceOf(req) };
+  return { _id: req.params.shiftId, agentId: dutyOwnerId(req.user), deviceId: deviceOf(req) };
 };
 
 export const recordAgentDutyLocations = handle(async req => {
@@ -100,7 +102,7 @@ export const recordAgentDutyLocations = handle(async req => {
   if (accepted.length) {
     // Serialise with clock-out. Only GPS captured up to the effective end is
     // retained, including valid queued points sent after connectivity returns.
-    await mongoose.connection.transaction(async session => {
+    return mongoose.connection.transaction(async session => {
       const fresh = await AgentDuty.findOne(key).session(session).lean();
       if (!fresh) fail(404, "Duty session not found.");
       const within = accepted.filter(fix => !fresh.endedAt || fix.capturedAt <= fresh.endedAt);
@@ -111,9 +113,11 @@ export const recordAgentDutyLocations = handle(async req => {
           filter: { shiftId: fresh._id, capturedAt: fix.capturedAt }, update: { $setOnInsert: pointRow(fix, fresh._id) }, upsert: true,
         } })), { session });
       }
+      // A concurrent clock-out may have committed since the initial read.
+      return { open: fresh.open };
     });
   }
-  return {};
+  return { open: shift.open };
 });
 
 export const endAgentDuty = handle(async req => {
@@ -133,7 +137,7 @@ export const endAgentDuty = handle(async req => {
       { $set: { endedAt, endRecordedAt: receivedAt, open: false } }, { session, new: true }).lean();
     await AgentDutyPosition.deleteMany({ shiftId: current._id, capturedAt: { $gt: endedAt } }).session(session);
     const fix = readFix(req.body?.location);
-    if (fix && fix.capturedAt >= current.startedAt && fix.capturedAt <= endedAt &&
+    if ((current.warehouseId ?? null) === (req.user.warehouseId ?? null) && fix && fix.capturedAt >= current.startedAt && fix.capturedAt <= endedAt &&
         +endedAt - +fix.capturedAt <= 90_000 && fix.capturedAt >= retentionStart()) {
       await AgentDutyPosition.updateOne({ shiftId: current._id, capturedAt: fix.capturedAt },
         { $setOnInsert: pointRow(fix, current._id) }, { session, upsert: true });
@@ -179,8 +183,8 @@ const rangeFilter = (range, status) => ({
 export const getAgentDutyHistory = handle(async req => {
   const range = reportRange(req.query);
   const [shifts, logins] = await Promise.all([
-    AgentDuty.find({ agentId: req.user.agentId, ...rangeFilter(range) }).sort({ startedAt: -1 }).limit(100).lean(),
-    AgentDutyLogin.find({ agentId: req.user.agentId, date: { $gte: dateKeyOf(range.start), $lt: dateKeyOf(range.end) } })
+    AgentDuty.find({ agentId: dutyOwnerId(req.user), ...rangeFilter(range) }).sort({ startedAt: -1 }).limit(100).lean(),
+    AgentDutyLogin.find({ agentId: dutyOwnerId(req.user), date: { $gte: dateKeyOf(range.start), $lt: dateKeyOf(range.end) } })
       .select("date firstAt lastAt -_id").sort({ date: -1 }).lean(),
   ]);
   return { shifts: shifts.map(shift => reportRow(shift, range)), logins };
@@ -192,8 +196,13 @@ const namesInScope = (req, filter = {}) => Agent.find({ ...filter, ...warehouseF
 export const getTeamMemberLocations = handle(async req => {
   const { warehouseId } = req.warehouseScope;
   const now = new Date();
-  const [agents, partners] = await Promise.all([namesInScope(req, { agentId: { $type: "string", $ne: "" } }), teamPartnerRoster(warehouseId)]);
+  const trackPartners = warehousePermission(req.warehouseScope, "canTrackDeliveryLocations");
+  const [agents, partners] = await Promise.all([
+    warehousePermission(req.warehouseScope, "canTrackAgentLocations") ? namesInScope(req, { agentId: { $type: "string", $ne: "" } }) : [],
+    teamPartnerRoster(warehouseId),
+  ]);
   const visible = agents.filter(agentMaySignIn).map(agent => agent.agentId);
+  if (trackPartners) visible.push(...partners.filter(p => p.status === "ACTIVE").map(p => deliveryDutyId(p._id)));
   const latest = await AgentDuty.aggregate([
     { $match: { warehouseId, agentId: { $in: visible } } },
     { $sort: { open: -1, startedAt: -1, _id: -1 } },
@@ -217,14 +226,29 @@ export const getTeamMemberLocations = handle(async req => {
       lastLocation };
   });
   for (const partner of partners) {
-    members.push({ id: String(partner._id), name: partner.name, role: "DELIVERY_PARTNER", lastLocation: null,
-      availability: partner.status === "ACTIVE" ? "ACTIVE_ACCOUNT" : "INACTIVE", locationState: "NOT_TRACKED" });
+    const shift = shifts.get(deliveryDutyId(partner._id));
+    const lastLocation = position(shift?.points[0]) || null;
+    members.push({ id: String(partner._id), name: partner.name, role: "DELIVERY_PARTNER", lastLocation,
+      availability: partner.status !== "ACTIVE" ? "INACTIVE" : !trackPartners ? "ACTIVE_ACCOUNT" : shift?.open ? "ON_DUTY" : "OFF_DUTY",
+      locationState: !trackPartners ? "NOT_TRACKED" : !lastLocation ? "UNAVAILABLE" :
+        shift.open && +lastLocation.capturedAt >= liveAfter ? "LIVE" : "LAST_KNOWN" });
   }
   return { members: members.sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id)), observedAt: now };
 });
-const canTrack = req => req.warehouseScope
-  ? warehousePermission(req.warehouseScope, "canTrackAgentLocations")
-  : req.user.role === "ADMIN" || req.user.permissions?.canTrackAgentLocations === true;
+export function deliveryAttendance(req, res, next) {
+  req.deliveryAttendance = true;
+  next();
+}
+const canTrack = req => {
+  const grant = req.deliveryAttendance ? "canTrackDeliveryLocations" : "canTrackAgentLocations";
+  return req.warehouseScope ? warehousePermission(req.warehouseScope, grant)
+    : req.user.role === "ADMIN" || req.user.permissions?.[grant] === true;
+};
+async function dutyRoster(req) {
+  if (!req.deliveryAttendance) return namesInScope(req, { agentId: { $type: "string", $not: /^DP:/ } });
+  const partners = await teamPartnerRoster(req.warehouseScope?.warehouseId ?? null);
+  return partners.map(row => ({ ...row, agentId: deliveryDutyId(row._id) }));
+}
 async function requireDutyScope(req) {
   if (!req.warehouseScope && req.user.role === "EMPLOYEE" &&
       await WarehouseMembership.exists({ employee: req.user.id, active: true })) {
@@ -232,17 +256,23 @@ async function requireDutyScope(req) {
   }
 }
 
-async function activitiesOf(shifts, range, warehouseId) {
+async function activitiesOf(shifts, range, warehouseId, delivery) {
   if (!shifts.length) return new Map();
   const scope = warehouseFilter(warehouseId);
   const duringShift = { $expr: { $and: [{ $gte: ["$createdAt", "$$from"] }, { $lt: ["$createdAt", "$$to"] }] } };
   const window = { from: { $max: ["$startedAt", range.start] }, to: { $min: [{ $ifNull: ["$endedAt", new Date()] }, range.end] } };
   const rows = await AgentDuty.aggregate([
     { $match: { _id: { $in: shifts.map(shift => shift._id) }, ...scope } },
+    ...(delivery ? [{ $set: { collectorId: { $substrBytes: ["$agentId", 3, 24] } } },
+      { $set: { partner: ["$collectorId", { $toObjectId: "$collectorId" }] } }] : []),
+    delivery ? { $lookup: { from: "orders", localField: "partner", foreignField: "delivery.partnerId", let: window,
+      pipeline: [{ $match: { ...scope, status: "DELIVERED", $expr: { $and: [
+        { $gte: ["$delivery.deliveredAt", "$$from"] }, { $lt: ["$delivery.deliveredAt", "$$to"] },
+      ] } } }, { $count: "count" }], as: "orders" } } :
     { $lookup: { from: "orders", localField: "agentId", foreignField: "agentId", let: window,
       pipeline: [{ $match: { ...scope, ...duringShift } }, { $count: "count" }], as: "orders" } },
-    { $lookup: { from: "payments", localField: "agentId", foreignField: "collectedBy.id", let: window, pipeline: [
-      { $match: { "collectedBy.role": "AGENT", ...COUNTS_AS_COLLECTED, ...duringShift } },
+    { $lookup: { from: "payments", localField: delivery ? "collectorId" : "agentId", foreignField: "collectedBy.id", let: window, pipeline: [
+      { $match: { "collectedBy.role": delivery ? "DELIVERY_PARTNER" : "AGENT", ...COUNTS_AS_COLLECTED, ...duringShift } },
       { $lookup: { from: "orders", localField: "orderId", foreignField: "orderId",
         pipeline: [{ $match: scope }, { $project: { _id: 1 } }], as: "parent" } },
       { $match: { "parent.0": { $exists: true } } },
@@ -263,21 +293,21 @@ export const getOfficeAgentDuty = handle(async req => {
   const rawPage = req.query.page ?? "1";
   if (typeof rawPage !== "string" || !/^[1-9]\d{0,4}$/.test(rawPage)) fail(400, "Invalid page.");
   const page = Number(rawPage), size = 30;
-  const agents = await namesInScope(req, agentId ? { agentId } : {});
+  const agents = await dutyRoster(req);
   const labels = new Map(agents.map(agent => [agent.agentId, agent]));
-  const filter = { ...warehouseFilter(req.warehouseScope?.warehouseId), agentId: { $in: [...labels.keys()] }, ...rangeFilter(range, status) };
+  const filter = { ...warehouseFilter(req.warehouseScope?.warehouseId), agentId: { $in: [...labels.keys()].filter(id => !agentId || agentId === id) }, ...rangeFilter(range, status) };
   const [shifts, total] = await Promise.all([
     AgentDuty.find(filter).sort({ open: -1, startedAt: -1, _id: -1 }).skip((page - 1) * size).limit(size).lean(),
     AgentDuty.countDocuments(filter),
   ]);
-  const visibleIds = shifts.filter(shift => agentMaySignIn(labels.get(shift.agentId))).map(shift => shift._id);
+  const visibleIds = shifts.filter(shift => req.deliveryAttendance ? labels.get(shift.agentId).status === "ACTIVE" : agentMaySignIn(labels.get(shift.agentId))).map(shift => shift._id);
   const recent = canTrack(req) ? await AgentDutyPosition.aggregate([
     { $match: { shiftId: { $in: visibleIds }, capturedAt: { $gte: retentionStart() }, expiresAt: { $gt: new Date() } } },
     { $sort: { shiftId: 1, capturedAt: -1 } },
     { $group: { _id: "$shiftId", last: { $first: "$$ROOT" } } },
   ]) : [];
   const locations = new Map(recent.map(item => [String(item._id), position(item.last)]));
-  const activity = await activitiesOf(shifts, range, req.warehouseScope?.warehouseId);
+  const activity = await activitiesOf(shifts, range, req.warehouseScope?.warehouseId, req.deliveryAttendance);
   const shiftAgents = [...new Set(shifts.map(shift => shift.agentId))];
   const logins = shiftAgents.length ? await AgentDutyLogin.find({ ...warehouseFilter(req.warehouseScope?.warehouseId),
     agentId: { $in: shiftAgents }, date: { $gte: dateKeyOf(range.start), $lt: dateKeyOf(range.end) },
@@ -296,7 +326,13 @@ export const getOfficeAgentDutyTrack = handle(async req => {
   if (!canTrack(req)) fail(403, "You do not have permission to view precise locations.");
   if (!/^[0-9a-f]{24}$/i.test(req.params.shiftId || "")) fail(404, "Duty session not found.");
   const shift = await AgentDuty.findOne({ _id: req.params.shiftId, ...warehouseFilter(req.warehouseScope?.warehouseId) }).lean();
-  if (!shift || !(await namesInScope(req, { agentId: shift.agentId })).length) fail(404, "Duty session not found.");
+  if (!shift) fail(404, "Duty session not found.");
+  const scope = warehouseFilter(req.warehouseScope?.warehouseId);
+  const partner = /^DP:([a-f0-9]{24})$/i.exec(shift.agentId);
+  const visible = req.deliveryAttendance
+    ? partner && await DeliveryPartner.exists({ ...scope, _id: partner[1], status: "ACTIVE" })
+    : !partner && agentMaySignIn(await Agent.findOne({ ...scope, agentId: shift.agentId }).select("status accessStatus").lean());
+  if (!visible) fail(404, "Duty session not found.");
   const rows = await AgentDutyPosition.find({ shiftId: shift._id, capturedAt: { $gte: retentionStart() }, expiresAt: { $gt: new Date() } })
     .sort({ capturedAt: -1 }).limit(1501).lean();
   const truncated = rows.length > 1500;

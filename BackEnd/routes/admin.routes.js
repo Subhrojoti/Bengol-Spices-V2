@@ -43,7 +43,7 @@ import { getStoreDues, getStoreDueOrders, getOfficeOrderPayments, recordOfficeCo
 import { getAggregateMinimumSettings, updateAggregateMinimum } from "../controllers/aggregateOrderMinimum.controller.js";
 import { listOfficeStores, officeStoreOptions, updateOfficeStore } from "../controllers/officeStores.controller.js";
 import { upload } from "../middleware/upload.js";
-import { getOfficeAgentDuty, getOfficeAgentDutyTrack } from "../controllers/agentDuty.controller.js";
+import { deliveryAttendance, getOfficeAgentDuty, getOfficeAgentDutyTrack } from "../controllers/agentDuty.controller.js";
 
 const router = express.Router();
 const canUploadStorePhoto = checkPermission("canEditStores");
@@ -56,6 +56,8 @@ import { setAgentAccess, getTransferPreview, executeTransfer, getRemovalPreview,
 router.use(protect);
 router.get("/agent-duty", checkPermission("canViewAgentAttendance"), getOfficeAgentDuty);
 router.get("/agent-duty/:shiftId/track", checkPermission("canViewAgentAttendance"), checkPermission("canTrackAgentLocations"), getOfficeAgentDutyTrack);
+router.get("/delivery-duty", checkPermission("canViewDeliveryAttendance"), deliveryAttendance, getOfficeAgentDuty);
+router.get("/delivery-duty/:shiftId/track", checkPermission("canViewDeliveryAttendance"), checkPermission("canTrackDeliveryLocations"), deliveryAttendance, getOfficeAgentDutyTrack);
 router.get("/order-minimum", checkPermission("canManageOrderMinimum"), getAggregateMinimumSettings);
 router.put("/order-minimum", checkPermission("canManageOrderMinimum"), updateAggregateMinimum);
 router.get("/store-dues", checkPermission("canVerifyPayments"), getStoreDues);

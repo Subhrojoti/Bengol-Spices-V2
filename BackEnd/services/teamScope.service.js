@@ -9,7 +9,16 @@ export const isTeam = id => typeof id === "string" && teamIdPattern.test(id);
 export const teamAgentRoster = (warehouseId, withStatus = false) => Agent.find({ warehouseId, agentId: { $type: "string", $ne: "" } })
   .select(withStatus ? "agentId name status accessStatus -_id" : "agentId name -_id").sort({ name: 1, agentId: 1 }).lean();
 
-export const restrictTeamFilters = scope => Boolean(scope?.team && !scope.admin);
+export const restrictTeamFilters = scope => Boolean(scope?.team && !scope.admin && !scope.viewer);
+
+export function teamHistoryView(scope, view) {
+  if (view === undefined || view === "WORKSPACE") return false;
+  if (view !== "MEMBER_HISTORY") throw Object.assign(new Error("Choose a valid team data view."), { status: 400 });
+  if (!scope?.team || !(scope.admin || scope.permissions?.canViewTeamOrderHistory === true)) {
+    throw Object.assign(new Error("You do not have access to team member history."), { status: 403 });
+  }
+  return true;
+}
 
 export function validateTeamAgentFilters(roster, ...filters) {
   const selected = filters.filter(value => typeof value === "string" && value.trim());
@@ -36,7 +45,9 @@ export const defaultTeamGrants = Object.freeze({
   canBulkRevealDeliveryCodes: false,
   canExportUnmaskedDeliveryCodes: false,
   canTrackAgentLocations: false,
-  canViewTeamOrderHistory: true,
+  canViewDeliveryAttendance: false,
+  canTrackDeliveryLocations: false,
+  canViewTeamOrderHistory: false,
   canViewTeamMembers: true,
   canConfirmOrders: true,
   canCancelOrders: true,

@@ -4,7 +4,7 @@ import {
 } from "../services/activeDeliveryCodes.service.js";
 import { deliveryCodesPdf, deliveryCodesWorkbook } from "../utils/deliveryCodeExport.js";
 import { warehousePermission } from "../services/warehouseAccess.service.js";
-import { restrictTeamFilters } from "../services/teamScope.service.js";
+import { restrictTeamFilters, teamHistoryView } from "../services/teamScope.service.js";
 
 const handle = work => async (req, res) => {
   res.set("Cache-Control", "no-store");
@@ -22,7 +22,7 @@ const scopedPermission = (req, key) => req.warehouseScope
 const filters = body => {
   const input = body?.filters;
   if (!input || typeof input !== "object" || Array.isArray(input)) refuse(400, "Send the active delivery-code filters.");
-  return Object.fromEntries(["q", "agentId", "consumerId", "status", "from", "to", "dateBasis", "partnerId"]
+  return Object.fromEntries(["q", "agentId", "consumerId", "status", "from", "to", "dateBasis", "partnerId", "view"]
     .filter(key => Object.hasOwn(input, key)).map(key => [key, input[key]]));
 };
 const confirmedCount = body => {
@@ -31,17 +31,29 @@ const confirmedCount = body => {
   return body.expectedCount;
 };
 
-export const getActiveDeliveryCodes = handle(async (req, res) => res.json(await listActiveDeliveryCodes(req.query, scope(req), restrictTeamFilters(req.warehouseScope))));
-export const getDeliveryCodeOptions = handle(async (req, res) => res.json(await deliveryCodeOptions(req.query, scope(req), restrictTeamFilters(req.warehouseScope))));
+const access = (req, view = req.query.view) => ({
+  rosterOnly: restrictTeamFilters(req.warehouseScope),
+  memberHistory: teamHistoryView(req.warehouseScope, view === "DELIVERIES" ? undefined : view),
+});
+export const getActiveDeliveryCodes = handle(async (req, res) => {
+  const { rosterOnly, memberHistory } = access(req);
+  res.json(await listActiveDeliveryCodes(req.query, scope(req), rosterOnly, memberHistory));
+});
+export const getDeliveryCodeOptions = handle(async (req, res) => {
+  const { rosterOnly, memberHistory } = access(req);
+  res.json(await deliveryCodeOptions(req.query, scope(req), rosterOnly, memberHistory));
+});
 export const revealActiveOrderDeliveryCode = handle(async (req, res) => {
-  const code = await readActiveOrderCode(req.params.orderId, scope(req), restrictTeamFilters(req.warehouseScope));
-  await auditDeliveryCodeAccess(req.user, "REVEAL_STORE_DELIVERY_CODE", { orderId: code.orderId, warehouseId: scope(req) }, [code.consumerId]);
+  const { rosterOnly, memberHistory } = access(req);
+  const code = await readActiveOrderCode(req.params.orderId, scope(req), rosterOnly, memberHistory);
+  await auditDeliveryCodeAccess(req.user, "REVEAL_STORE_DELIVERY_CODE", { orderId: code.orderId, warehouseId: scope(req), memberHistory }, [code.consumerId]);
   res.json({ success: true, ...code });
 });
 export const revealFilteredDeliveryCodes = handle(async (req, res) => {
   const warehouseId = scope(req), expectedCount = confirmedCount(req.body);
-  const codes = await readFilteredDeliveryCodes(filters(req.body), { warehouseId, includeCode: true, expectedCount, revealOnly: true, rosterOnly: restrictTeamFilters(req.warehouseScope) });
-  await auditDeliveryCodeAccess(req.user, "BULK_REVEAL_DELIVERY_CODES", { warehouseId, count: codes.length });
+  const query = filters(req.body), permissions = access(req, query.view);
+  const codes = await readFilteredDeliveryCodes(query, { warehouseId, includeCode: true, expectedCount, revealOnly: true, ...permissions });
+  await auditDeliveryCodeAccess(req.user, "BULK_REVEAL_DELIVERY_CODES", { warehouseId, count: codes.length, memberHistory: permissions.memberHistory });
   res.json({ success: true, codes, count: codes.length });
 });
 export const exportDeliveryCodes = handle(async (req, res) => {
@@ -50,9 +62,10 @@ export const exportDeliveryCodes = handle(async (req, res) => {
   if (unmasked && !scopedPermission(req, "canExportUnmaskedDeliveryCodes")) refuse(403, "You do not have permission to export unmasked delivery codes.");
   const warehouseId = scope(req), expectedCount = unmasked ? confirmedCount(req.body) : undefined;
   const date = formatDate(), warehouseName = req.warehouseScope?.warehouse.name || "Main operations";
-  const rows = await readFilteredDeliveryCodes(filters(req.body), { warehouseId, includeCode: unmasked, expectedCount, rosterOnly: restrictTeamFilters(req.warehouseScope) });
+  const query = filters(req.body), permissions = access(req, query.view);
+  const rows = await readFilteredDeliveryCodes(query, { warehouseId, includeCode: unmasked, expectedCount, ...permissions });
   const bytes = format === "pdf" ? await deliveryCodesPdf(rows, { unmasked, warehouseName, date }) : await deliveryCodesWorkbook(rows, unmasked);
-  await auditDeliveryCodeAccess(req.user, "EXPORT_DELIVERY_CODES", { warehouseId, count: rows.length, format, unmasked });
+  await auditDeliveryCodeAccess(req.user, "EXPORT_DELIVERY_CODES", { warehouseId, count: rows.length, format, unmasked, memberHistory: permissions.memberHistory });
   const fileScope = warehouseName.replace(/[^\p{L}\p{M}\p{N}]+/gu, "-").replace(/^-+|-+$/g, "").slice(0, 70) || warehouseId || "main";
   res.attachment(`delivery-codes-${fileScope}-${date}-${unmasked ? "unmasked" : "masked"}.${format}`);
   res.set({ "X-Content-Type-Options": "nosniff", "X-Delivery-Code-Count": String(rows.length),

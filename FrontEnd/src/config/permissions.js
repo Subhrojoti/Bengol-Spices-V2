@@ -23,6 +23,9 @@ export const PERMISSION_GROUPS = [
     items: [
       { key: "canManageAgents", label: "Manage Agents" },
       { key: "canViewStoreReports", label: "View Store Reports" },
+      { key: "canViewTeamDetails", label: "View Team Details (all teams, read only)" },
+      { key: "canViewDeliveryAttendance", label: "View Delivery Partner Attendance" },
+      { key: "canTrackDeliveryLocations", label: "View Precise Delivery Partner Locations" },
       { key: "canViewAgentAttendance", label: "View Agent Attendance" },
       { key: "canTrackAgentLocations", label: "View Precise Agent Locations" },
       { key: "canViewStores", label: "View Stores" },

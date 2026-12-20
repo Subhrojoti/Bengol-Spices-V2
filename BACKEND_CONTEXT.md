@@ -5,6 +5,27 @@ Reviewed: **25 October 2026 (Asia/Calcutta)**. Repository HEAD at review:
 
 ## Purpose and scope
 
+Team views open in the current workspace. Admin can grant earlier data to
+a Team Leader in Team Settings. Product Sales applies the selected order
+dates to current members' Main and previous-team sales and shows net sales.
+Delivery Codes can include undelivered earlier orders for those same agents
+with the separate reveal/export permissions. Cash history follows collection
+dates and is read-only across workspaces. Earlier order access follows the
+sales agent's roster regardless of the driver. Main can explicitly assign
+active team drivers or map them to direct agents for automatic dispatch.
+Sales and orders stay attributed to their original workspace.
+
+Admin Manufacturing records finished batches into Main stock with the
+batch number, MRP, SKU and stock-unit snapshots. Today, this month and
+previous month use India time. Its priority list ranks active SKUs by
+stock coverage against 30 days of non-cancelled orders in matching units.
+Raw materials track purchases at their recorded unit price and manual
+usage, with per-material low-stock thresholds. Stock changes and their
+history entries commit in one transaction and retries are idempotent.
+Product and variant creation begin at zero stock. The product edit API
+rejects direct stock changes. Existing warehouse transfers, unit
+conversions and order/return stock movements use their original flows.
+
 Agent clock-out accepts a valid phone timestamp even when the device clock
 has drifted. The API bounds it by server clock-in, retained GPS evidence and
 receipt time. This also lets previously queued clock-outs retry successfully.
@@ -41,8 +62,10 @@ backfill or mobile build is required.
 
 **Team Delivery Codes (15 December 2026, local).** The existing Team sidebar
 uses `/api/warehouses/:warehouseId/delivery-codes`. Team Leader lists, filter
-options, individual reveals, bulk reveals and exports require both the order's
-saved team scope and its original Agent's current membership in that team.
+options, individual reveals, bulk reveals and exports require the original
+Agent's current membership in that team. The default view also requires
+the order's saved team scope. The optional member-history view includes
+Main and previous-team orders when Admin grants earlier-data access.
 Admin retains access to saved team orders. The date filter uses order placement
 in India time. List rows now include `createdAt` and Excel/PDF exports include
 the placement date. Existing Orders and View Delivery Codes grants are
@@ -162,9 +185,38 @@ Team settings have opt-in grants for Delivery Codes (view, bulk reveal and
 unmasked export) and Agent duty locations. The Team Member Locations route
 returns one retained reading per currently assigned Agent from a shift
 belonging to that same team. It distinguishes fresh on-duty fixes from
-last-known fixes. The Delivery App has no live GPS tracking. Delivery
-Partners appear with their account status and no coordinates. No migration,
-new location collection or mobile build is required.
+last-known fixes. Delivery partners now have their own opt-in tracking grant.
+
+**Team mapping, employee viewing and delivery duty (20 December 2026, local).**
+Team workspaces reuse GET/PUT/DELETE dispatch-mappings with order-view and
+delivery-assignment grants. Mappings store the workspace, with absent or null
+meaning Main. Confirmation checks the current rule inside the transaction and
+keeps existing assignments. Moving an agent or moving a team partner out of a
+team disables the old rule. Main can still map a direct agent to a team partner.
+The mapping form sends expectedUpdatedAt (null for a new rule). A stale
+save returns 409. Older clients may omit this field. Team mapping lists
+omit partners who have left that team.
+
+Main office employees with canViewTeamDetails can view all team summaries
+(GET /api/warehouses/teams?summary=1) and open a team's operational records
+read-only, including its bills and reports. This does not grant cash approval,
+delivery codes, location, earlier member history, or team management. Existing
+leader and named warehouse scopes take precedence. Team viewers receive
+summary metadata without private employee IDs or team permission settings.
+
+Delivery App /delivery-partner/duty mirrors Agent status, start, locations, end
+and history. Duty and login rows use a server-derived DP: prefix plus partner ID
+in the existing agentId key. No migration. Main and warehouse delivery-duty
+reports require canViewDeliveryAttendance, with canTrackDeliveryLocations for
+GPS and track reads. Team settings grant delivery attendance and member GPS
+separately. Activity counts completed deliveries and verified collections in the
+shift and saved workspace. Agent duty settings and retention also apply here.
+Movement history requires current active membership in scope. Location
+upload responses include open so a closed shift stops Delivery tracking.
+A workspace transfer requires ending the old shift before clocking in
+again. The old shift cannot receive a new clock-out fix after transfer.
+Release backend and office UI before a native Delivery App build. No Agent
+build is needed for these changes.
 
 **Team Leader sign-in and navigation (14 December 2026, local).** Employee
 sign-in now returns the active `teamWorkspaceId` for its landing route. It

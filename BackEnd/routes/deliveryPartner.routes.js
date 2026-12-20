@@ -22,6 +22,8 @@ import { createDeliveryQr, recoverDeliveryQr, deliveryQrStatus, closeDeliveryQr,
 import { storeOperation } from "../services/storeOperation.service.js";
 import { getPartnerCollections } from "../controllers/partnerCollections.controller.js";
 
+import { endAgentDuty, getAgentDuty, getAgentDutyHistory, recordAgentDutyLocations, startAgentDuty } from "../controllers/agentDuty.controller.js";
+
 const router = express.Router();
 
 router.post(
@@ -39,6 +41,11 @@ router.get(
   checkPermission(["canGetAllDeliveryPartners", "canManageDeliveryPartners", "canAssignDelivery", "canAssignReturn"]),
   getAllDeliveryPartners,
 );
+router.get("/duty", protect, isDeliveryPartner, getAgentDuty);
+router.get("/duty/history", protect, isDeliveryPartner, getAgentDutyHistory);
+router.post("/duty/start", protect, isDeliveryPartner, startAgentDuty);
+router.post("/duty/:shiftId/locations", protect, isDeliveryPartner, recordAgentDutyLocations);
+router.post("/duty/:shiftId/end", protect, isDeliveryPartner, endAgentDuty);
 router.get("/orders", protect, isDeliveryPartner, getMyAssignedOrders);
 router.get("/collections", protect, isDeliveryPartner, getPartnerCollections);
 router.get("/orders/:orderId/payments", protect, isDeliveryPartner, getMobilePaymentHistory);

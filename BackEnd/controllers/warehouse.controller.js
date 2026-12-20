@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import DispatchMapping from "../models/DispatchMapping.js";
 import mongoose from "mongoose";
 import Warehouse from "../models/Warehouse.js";
 import WarehouseMembership from "../models/WarehouseMembership.js";
@@ -155,6 +156,11 @@ export const updateWarehouseStaff = warehouseHandler(req => {
       }
       const collector = role === "AGENT" ? { agentId: staff.agentId, purpose: "ORDER_INITIAL" } : { "collectedBy.id": staffId, "collectedBy.role": role };
       if (!teamMove && await GatewayPayment.exists({ ...collector, status: { $in: unsettledGateway } }).session(session)) refuse("Resolve the pending online payment or QR first.", 409);
+      // A roster move ends the old team's rule, never an existing assignment.
+      if ((role === "AGENT" && staff.agentId) || (role === "DELIVERY_PARTNER" && isTeam(before))) {
+        const match = role === "AGENT" ? { agentId: staff.agentId } : { partnerId: staff._id };
+        await DispatchMapping.updateMany({ ...match, warehouseId: before, enabled: { $ne: false } }, { $set: { enabled: false } }, { session });
+      }
       await model.updateOne({ _id: staff._id }, { $set: { warehouseId: after }, $inc: { warehouseRevision: 1 } }, { session });
     }
     if (input.assigned) {

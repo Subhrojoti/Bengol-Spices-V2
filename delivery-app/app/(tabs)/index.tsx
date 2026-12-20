@@ -1,3 +1,4 @@
+import { DeliveryDutyCard } from "@/components/duty/DeliveryDutyCard";
 import { View, Text, Image } from "react-native";
 import { LinearGradient } from "expo-linear-gradient";
 import { Package, Undo2, Clock3, Bell } from "lucide-react-native";
@@ -51,6 +52,7 @@ export default function DashboardScreen() {
           </IconButton>
         </View>
       </View>
+      <DeliveryDutyCard />
 
       {isLoading ? (
         <LoadingState message="Loading your dashboard…" />
