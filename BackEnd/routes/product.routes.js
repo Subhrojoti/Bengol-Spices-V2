@@ -22,13 +22,14 @@ import * as manufacturing from "../controllers/manufacturing.controller.js";
 
 const router = express.Router();
 const factory = express.Router();
-factory.use(protect, isAdmin);
+factory.use(protect, checkPermission("canManageManufacturing"));
 factory.get("/dashboard", manufacturing.productionDashboard);
 factory.get("/production", manufacturing.productionHistory);
 factory.post("/production", manufacturing.recordProduction);
 factory.get("/materials", manufacturing.listMaterials);
 factory.post("/materials", manufacturing.createMaterial);
 factory.get("/materials/history", manufacturing.materialHistory);
+factory.patch("/materials/:materialId", manufacturing.updateMaterial);
 factory.patch("/materials/:materialId/threshold", manufacturing.updateMaterialThreshold);
 factory.post("/materials/:materialId/movements", manufacturing.changeMaterialStock);
 router.use("/manufacturing", factory);

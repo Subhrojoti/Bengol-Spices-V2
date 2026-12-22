@@ -41,6 +41,8 @@ router.get("/:warehouseId/staff", (req, res, next) => {
 router.put("/:warehouseId/staff/:role/:staffId", isAdmin, updateWarehouseStaff);
 router.get("/:warehouseId/dashboard", requireWarehousePermission("canViewDashboardSummary"), warehouseDashboard);
 router.get("/:warehouseId/team-locations", teamOnly, requireWarehousePermission("canTrackAgentLocations", "canTrackDeliveryLocations"), getTeamMemberLocations);
+router.get("/:warehouseId/team-locations/AGENT/:shiftId/track", teamOnly, requireWarehousePermission("canTrackAgentLocations"), getOfficeAgentDutyTrack);
+router.get("/:warehouseId/team-locations/DELIVERY_PARTNER/:shiftId/track", teamOnly, requireWarehousePermission("canTrackDeliveryLocations"), deliveryAttendance, getOfficeAgentDutyTrack);
 router.get("/:warehouseId/agent-duty", requireWarehousePermission("canViewAgentAttendance"), getOfficeAgentDuty);
 router.get("/:warehouseId/agent-duty/:shiftId/track", requireWarehousePermission("canViewAgentAttendance"), requireWarehousePermission("canTrackAgentLocations"), getOfficeAgentDutyTrack);
 router.get("/:warehouseId/delivery-duty", requireWarehousePermission("canViewDeliveryAttendance"), deliveryAttendance, getOfficeAgentDuty);
@@ -64,6 +66,9 @@ router.put("/:warehouseId/dispatch-mappings", mapDelivery, saveDispatchMapping);
 router.delete("/:warehouseId/dispatch-mappings/:agentId", mapDelivery, revokeDispatchMapping);
 router.get("/:warehouseId/delivery-partners", teamOnly, requireWarehousePermission("canGetAllOrders"), requireWarehousePermission("canAssignDelivery"), teamDeliveryPartners);
 router.get("/:warehouseId/order-history", teamOnly, requireWarehousePermission("canViewTeamOrderHistory"), teamOrderHistory);
+const modifyEarlier = [teamOnly, requireWarehousePermission("canGetAllOrders"), requireWarehousePermission("canModifyTeamOrderHistory")];
+router.put("/:warehouseId/order-history/:memberId/:orderId/cancel", ...modifyEarlier, requireWarehousePermission("canCancelOrders"), storeOperation(cancelOrder));
+router.put("/:warehouseId/order-history/:memberId/:orderId/assign", ...modifyEarlier, requireWarehousePermission("canAssignDelivery"), storeOperation(assignDeliveryPartner));
 router.get("/:warehouseId/leaderboard", teamOnly, requireWarehousePermission("canViewDashboardSummary"), teamLeaderboard);
 router.get("/:warehouseId/returns", teamOnly, requireWarehousePermission("canViewTeamDetails"), getAllReturns);
 router.put("/:warehouseId/returns/:returnId/assign-pickup", teamOnly, isAdmin, storeOperation(assignReturnPickup));

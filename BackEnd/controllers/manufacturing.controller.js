@@ -2,6 +2,7 @@ import mongoose from "mongoose";
 import { ManufacturingMovement, RawMaterial } from "../models/Manufacturing.js";
 import Order from "../models/Order.js";
 import Product from "../models/Product.js";
+import { actorOf, runAdminOperation } from "../services/adminManagement.service.js";
 import { addMonths, dateKeyOf, dayRange, monthRange } from "../utils/salesTarget.js";
 
 function fail(status, message) {
@@ -101,18 +102,60 @@ async function history(req, filter) {
 export const listMaterials = handle(async () => ({
   materials: await RawMaterial.find().select("-nameKey").sort({ nameKey: 1 }).lean(),
 }));
-export const createMaterial = handle(async req => {
-  const body = req.body ?? {};
+function materialDetails(body) {
   const name = cleanText(body.name, 100, "material name").replace(/\s+/g, " ");
   const { unit } = body;
   if (!["kg", "g", "L", "pieces"].includes(unit)) fail(400, "Select a material unit.");
   const reorderMilli = scaled(body.reorderLevel, 1000, 0, "low-stock threshold (up to 3 decimal places)");
-  return RawMaterial.create({ name, nameKey: name.normalize("NFKC").toLowerCase(), unit, reorderMilli });
+  return { name, nameKey: name.normalize("NFKC").toLowerCase(), unit, reorderMilli };
+}
+
+export const createMaterial = handle(req => RawMaterial.create(materialDetails(req.body ?? {})));
+
+function convertBalance({ balanceMilli, unit }, nextUnit) {
+  if (unit === nextUnit || balanceMilli === 0) return balanceMilli;
+  if (unit === "kg" && nextUnit === "g") {
+    const grams = balanceMilli * 1000;
+    if (!Number.isSafeInteger(grams)) fail(409, "Stock is too large to convert safely.");
+    return grams;
+  }
+  if (unit === "g" && nextUnit === "kg") {
+    if (balanceMilli % 1000) fail(409, "Keep grams until stock is a whole number of grams. Kilograms support three decimal places.");
+    return balanceMilli / 1000;
+  }
+  fail(409, "This unit change requires zero stock. Only kg and g can be converted with stock on hand.");
+}
+
+export const updateMaterial = handle(async req => {
+  const itemId = objectId(req.params.materialId);
+  const body = req.body ?? {};
+  const details = materialDetails(body);
+  const { expectedUpdatedAt, requestId } = body;
+  if (typeof expectedUpdatedAt !== "string" || !Number.isFinite(Date.parse(expectedUpdatedAt))) {
+    fail(400, "Refresh the raw materials before editing.");
+  }
+  const actor = actorOf(req.user);
+  return runAdminOperation({
+    requestId, action: "EDIT_RAW_MATERIAL", actor, input: { itemId, ...details, expectedUpdatedAt, actorId: actor.id },
+    work: async session => {
+      const material = await RawMaterial.findById(itemId).session(session);
+      if (!material) fail(404, "Raw material was not found.");
+      if (+material.updatedAt !== Date.parse(expectedUpdatedAt)) fail(409, "Stock or details changed. Refresh and review the material again.");
+      const previous = material.toObject();
+      const balanceMilli = convertBalance(material, details.unit);
+      if (material.unit !== details.unit || material.name !== details.name) material.detailsVersion += 1;
+      material.set({ ...details, balanceMilli });
+      await material.save({ session });
+      return { details: { previous, updated: material.toObject() }, result: { success: true, itemId } };
+    },
+  });
 });
 export const updateMaterialThreshold = handle(async req => {
   const reorderMilli = scaled(req.body?.reorderLevel, 1000, 0, "low-stock threshold (up to 3 decimal places)");
-  const material = await RawMaterial.findByIdAndUpdate(objectId(req.params.materialId), { reorderMilli }, { returnDocument: "after" }).lean();
-  if (!material) fail(404, "Raw material was not found.");
+  // Older forms cannot identify which stock unit they displayed.
+  const material = await RawMaterial.findOneAndUpdate({ _id: objectId(req.params.materialId), detailsVersion: { $in: [0, null] } },
+    { reorderMilli }, { returnDocument: "after" }).lean();
+  if (!material) fail(409, "Refresh the page to edit the current material details.");
   return material;
 });
 export const materialHistory = handle(req => history(req, { kind: { $in: ["PURCHASE", "USAGE"] } }));
@@ -124,9 +167,14 @@ export const changeMaterialStock = handle(async req => {
   const quantityMilli = scaled(body.quantity, 1000, 1, "quantity (up to 3 decimal places)");
   const unitCostPaise = kind === "PURCHASE" ? scaled(body.unitCost, 100, 0, "purchase price per unit") : undefined;
   const note = body.note ? cleanText(body.note, 200, "note") : undefined;
-  return recordMovement(req, { itemId, kind, quantityMilli, unitCostPaise, note }, async session => {
+  const detailsVersion = body.detailsVersion ?? 0;
+  if (!Number.isSafeInteger(detailsVersion) || detailsVersion < 0) fail(400, "Invalid material version.");
+  const movement = { itemId, kind, quantityMilli, unitCostPaise, note };
+  if (detailsVersion) movement.detailsVersion = detailsVersion;
+  return recordMovement(req, movement, async session => {
     const material = await RawMaterial.findById(itemId).session(session);
     if (!material) fail(404, "Raw material was not found.");
+    if (material.detailsVersion !== detailsVersion) fail(409, "Material details changed. Refresh and check the unit and quantity before recording.");
     const purchase = kind === "PURCHASE";
     const balanceMilli = material.balanceMilli + (purchase ? quantityMilli : -quantityMilli);
     if (balanceMilli < 0) fail(409, "Usage exceeds available raw material stock.");

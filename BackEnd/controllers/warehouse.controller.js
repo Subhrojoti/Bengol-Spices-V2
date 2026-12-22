@@ -204,5 +204,17 @@ export const warehouseStores = warehouseHandler(async ({ query, warehouseScope }
   validateTeamAgentFilters(roster, query.creator, query.manager ?? query.agentId);
   const agents = roster ? roster.map(agent => agent.agentId) : await Agent.distinct("agentId", { warehouseId });
   const dates = warehouseScope.team ? teamDateWindow(query) : null;
+  if (warehouseScope.team && query.storeView === "REGISTERED") {
+    const creator = await teamAgentId(warehouseId, query.agentId);
+    // An originating agent may no longer manage a store. Never disclose its new manager or contact details outside the team.
+    const directory = await readStoreDirectory({ search: query.search, page: query.page, creator }, true,
+      { registeredBy: { $in: agents }, ...(dates && { createdAt: dates }) }, true);
+    const members = new Set(agents);
+    directory.stores = directory.stores.map(store => members.has(store.currentAgentId) ? store : {
+      consumerId: store.consumerId, storeName: store.storeName, registeredBy: store.registeredBy,
+      creatorName: store.creatorName, createdAt: store.createdAt, transferred: true,
+    });
+    return directory;
+  }
   return readStoreDirectory(query, true, { ...assignmentFilter({ $in: agents }), ...(dates && { createdAt: dates }) });
 });

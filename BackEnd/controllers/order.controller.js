@@ -1084,6 +1084,25 @@ export const confirmOrder = async (req, res) => {
   }
 };
 // Cancel Order (ADMIN / EMPLOYEE)
+// Earlier orders retain their original inventory and financial workspace.
+async function managedOrder(req) {
+  const { memberId, orderId } = req.params;
+  const workspace = req.warehouseScope?.warehouseId;
+  if (!memberId) return Order.findOne({ orderId, ...warehouseFilter(workspace) });
+  if (!isTeam(workspace) || !await Agent.exists({ warehouseId: workspace, agentId: memberId })) return null;
+  return Order.findOne({ orderId, agentId: memberId, ...partnerWorkScope(workspace), $and: [{ warehouseId: { $ne: workspace } }] });
+}
+
+async function guardManagedOrder(req, session, action) {
+  const grants = ["canGetAllOrders", action];
+  const workspace = req.warehouseScope?.warehouseId;
+  if (req.params.memberId) grants.push("canModifyTeamOrderHistory");
+  await guardTeam(workspace, req.user, session, grants);
+  if (req.params.memberId && !await Agent.exists({ warehouseId: workspace, agentId: req.params.memberId }).session(session)) {
+    throw Object.assign(new Error("The agent is no longer in this team."), { status: 409 });
+  }
+}
+
 export const cancelOrder = async (req, res) => {
   try {
     const { orderId } = req.params;
@@ -1097,8 +1116,8 @@ export const cancelOrder = async (req, res) => {
       });
     }
 
-    const warehouseId = req.warehouseScope?.warehouseId;
-    const order = await Order.findOne({ orderId, ...warehouseFilter(warehouseId) });
+    const order = await managedOrder(req);
+    const warehouseId = order?.warehouseId;
 
     if (!order) {
       return res.status(404).json({
@@ -1127,11 +1146,8 @@ export const cancelOrder = async (req, res) => {
     let cancelledByRole = req.user.role;
 
     if (req.user.role === "EMPLOYEE") {
-      const employee = await Employee.findOne({
-        employeeId: req.user.employeeId,
-      });
-
-      cancelledById = req.user.employeeId;
+      const employee = await Employee.findById(req.user.id).select("employeeId name").lean();
+      cancelledById = employee?.employeeId || req.user.id;
       cancelledByName = employee?.name || "Unknown Employee";
     } else if (req.user.role === "ADMIN") {
       const admin = await Admin.findById(req.user.id);
@@ -1150,9 +1166,9 @@ export const cancelOrder = async (req, res) => {
        second request changes nothing and gets null back. Stock is released
        only by the request that actually performed the transition. */
     const cancelled = await mongoose.connection.transaction(async session => {
-      await guardTeam(warehouseId, req.user, session, ["canGetAllOrders", "canCancelOrders"]);
+      await guardManagedOrder(req, session, "canCancelOrders");
       const updated = await Order.findOneAndUpdate(
-        { _id: order._id, status: { $nin: ["CANCELLED", "DELIVERED"] } },
+        { _id: order._id, agentId: order.agentId, ...warehouseFilter(warehouseId), status: { $nin: ["CANCELLED", "DELIVERED"] } },
         {
           $set: {
             status: "CANCELLED",
@@ -1217,6 +1233,7 @@ export const cancelOrder = async (req, res) => {
       message: "Order cancelled successfully",
     });
   } catch (error) {
+    if (error.status) return res.status(error.status).json({ success: false, message: error.message });
     console.error("CANCEL ORDER ERROR:", error);
     return res.status(500).json({
       success: false,
@@ -1243,7 +1260,7 @@ export const assignDeliveryPartner = async (req, res) => {
     }
 
     const warehouseId = req.warehouseScope?.warehouseId;
-    const order = await Order.findOne({ orderId, ...warehouseFilter(warehouseId) });
+    const order = await managedOrder(req);
 
     if (!order) {
       return res.status(404).json({
@@ -1299,17 +1316,18 @@ export const assignDeliveryPartner = async (req, res) => {
     const assigningActor = await actorOf(req.user);
 
     const assigned = await mongoose.connection.transaction(async session => {
-      await guardTeam(warehouseId, req.user, session, ["canGetAllOrders", "canAssignDelivery"]);
+      await guardManagedOrder(req, session, "canAssignDelivery");
       await guardPartnerAssignment(partner._id, session, warehouseId, { allowTeamForMain: true });
       return Order.findOneAndUpdate(
       afterFailedAttempt
         ? {
             _id: order._id,
+            agentId: order.agentId, ...warehouseFilter(order.warehouseId), "delivery.partnerId": previousPartnerId,
             status: order.status,
             // Still reported as failed: not delivered, or retried, since
             "delivery.couldNotDeliver.at": { $exists: true },
           }
-        : { _id: order._id, status: { $in: ["CONFIRMED", "ASSIGNED"] } },
+        : { _id: order._id, agentId: order.agentId, ...warehouseFilter(order.warehouseId), status: order.status, "delivery.partnerId": previousPartnerId },
       {
         $set: {
           status: "ASSIGNED",
@@ -1394,6 +1412,7 @@ export const assignDeliveryPartner = async (req, res) => {
       message: "Delivery partner assigned successfully",
     });
   } catch (error) {
+    if (error.status) return res.status(error.status).json({ success: false, message: error.message });
     console.error("ASSIGN DELIVERY ERROR:", error);
     res.status(error.status || 500).json({
       success: false,

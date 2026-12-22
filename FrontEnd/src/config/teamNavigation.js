@@ -35,12 +35,13 @@ const sections = [
   ["cash", "Cash Verification", "Operations", "canVerifyPayments", PaymentIcon],
   ["returns", "Returns", "Operations", null, AssignmentReturnIcon],
   ["staff", "Members", "People", "canViewTeamMembers", Groups3Icon],
-  ["attendance", "Delivery attendance", "People", "canViewDeliveryAttendance", MyLocationOutlinedIcon],
+  ["attendance", "Attendance", "People", "canViewDeliveryAttendance", MyLocationOutlinedIcon],
   ["locations", "Member Locations", "People", "canTrackAgentLocations", MyLocationOutlinedIcon],
   ["settings", "Team settings", "People", null, SettingsOutlinedIcon],
 ].map(([path, label, group, grant, icon]) => ({ path, label, group, grant, icon }));
 
 export const teamSections = scope => sections.filter(({ path, grant }) => scope.admin ||
+  (path === "attendance" && scope.permissions?.canViewAgentAttendance === true) ||
   (path === "locations" && scope.permissions?.canTrackDeliveryLocations === true) ||
   (scope.viewer && ["catalogue", "targets", "cash", "returns"].includes(path)) ||
   (grant && scope.permissions?.[grant] === true && (!["agent-mapping", "delivery-codes"].includes(path) || scope.permissions.canGetAllOrders === true)));

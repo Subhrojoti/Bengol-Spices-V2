@@ -238,14 +238,19 @@ export const getAllEmployees = async (req, res) => {
     const employees = await Employee.find(status === "ALL" ? {} : { status })
       .select("employeeId name email role permissions status createdAt")
       .sort({ createdAt: -1 }).lean();
-    const teams = await Warehouse.find({ teamLeader: { $in: employees.map(employee => employee._id) } })
-      .select("warehouseId teamLeader").lean();
+    const ids = employees.map(employee => employee._id);
+    const [teams, members] = await Promise.all([
+      Warehouse.find({ teamLeader: { $in: ids } }).select("warehouseId teamLeader").lean(),
+      WarehouseMembership.distinct("employee", { employee: { $in: ids }, active: true }),
+    ]);
+    const warehouseEmployees = new Set(members.map(String));
     const teamByLeader = new Map(teams.map(team => [String(team.teamLeader), team.warehouseId]));
 
     return res.json({
       success: true,
       count: employees.length,
-      employees: employees.map(employee => ({ ...employee, teamWorkspaceId: teamByLeader.get(String(employee._id)) })),
+      employees: employees.map(employee => ({ ...employee, teamWorkspaceId: teamByLeader.get(String(employee._id)),
+        hasWarehouses: warehouseEmployees.has(String(employee._id)) })),
     });
   } catch (error) {
     console.error("GET ALL EMPLOYEES ERROR:", error);
@@ -302,6 +307,14 @@ export const updateEmployeePermissions = async (req, res) => {
 
     // 🧠 Detect changes
     const previousPermissions = { ...employee.permissions };
+    if (permissions.canViewTeamDetails === false) permissions.canOperateTeamOrders = false;
+    if (permissions.canOperateTeamOrders && !(permissions.canViewTeamDetails ?? previousPermissions.canViewTeamDetails)) {
+      return res.status(400).json({ success: false, message: "Enable View Team Details before granting team order actions." });
+    }
+    if (permissions.canViewTeamDetails && !previousPermissions.canViewTeamDetails &&
+        await WarehouseMembership.exists({ employee: employee._id, active: true })) {
+      return res.status(409).json({ success: false, message: "This employee is assigned to a warehouse. All-team access is for Main Operations employees." });
+    }
 
     let granted = [];
     let revoked = [];

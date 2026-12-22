@@ -92,6 +92,11 @@ test("employee permission cancellation resets draft and saving preserves all per
   await page.getByTitle("Manage permissions").click();
   dialog = page.getByRole("dialog");
   await expect(dialog.getByRole("switch", { name: "View All Orders", exact: true })).toBeChecked();
+  await dialog.getByRole("switch", { name: /Manage Manufacturing/ }).click();
+  const operations = dialog.getByRole("switch", { name: /^Apply order and delivery code permissions/ });
+  await expect(operations).toBeDisabled();
+  await dialog.getByRole("switch", { name: /^View Team Details/ }).click();
+  await operations.click();
   await dialog.getByRole("switch", { name: "Confirm Orders", exact: true }).click();
   await dialog.getByRole("switch", { name: "View Catalogue Preview", exact: true }).click();
   await dialog.getByRole("button", { name: "Save changes", exact: true }).click();
@@ -100,6 +105,9 @@ test("employee permission cancellation resets draft and saving preserves all per
   expect(payload.permissions.canGetAllOrders).toBe(true);
   expect(payload.permissions.canConfirmOrders).toBe(true);
   expect(payload.permissions.canViewCatalogue).toBe(true);
+  expect(payload.permissions.canManageManufacturing).toBe(true);
+  expect(payload.permissions.canViewTeamDetails).toBe(true);
+  expect(payload.permissions.canOperateTeamOrders).toBe(true);
   expect(payload.permissions.canManageProducts).toBe(false);
   expect(Object.keys(payload.permissions).sort()).toEqual([...PERMISSION_KEYS].sort());
   for (const key of ["canResolvePaymentIssues", "canViewBills", "canViewStoreReports", "canViewDeliveryCodes", "canReviewStoreChanges", "canExtendDueDates"]) expect(payload.permissions[key]).toBe(false);

@@ -9,12 +9,12 @@ import Target from "../models/Target.js";
 import TeamRate from "../models/TeamRate.js";
 import Warehouse from "../models/Warehouse.js";
 import Order from "../models/Order.js";
-import { actorOf, refuse, runAdminOperation } from "../services/adminManagement.service.js";
+import { actorOf, hash, refuse, runAdminOperation } from "../services/adminManagement.service.js";
 import { teamIdPattern, defaultTeamGrants, guardTeam, partnerWorkScope, restrictTeamFilters, teamAgentRoster } from "../services/teamScope.service.js";
 import { listWorkspaceOrders } from "../services/orderWorkspace.service.js";
 import { agentChoice } from "../services/agentSelection.service.js";
 import { leaderboardRange, rankLeaderboard } from "../services/leaderboard.service.js";
-import { TIER_FIELDS } from "../utils/pricing.js";
+import { effectivePrice, TIER_FIELDS } from "../utils/pricing.js";
 import { PERIODS, TEAM_TARGET_TYPES, windowEnd } from "../utils/targets.js";
 import { settleTarget } from "../services/target.service.js";
 import { assignedTargetAgents, summarizeTeamTarget, targetAchievement, teamSalesProgress } from "../services/teamTargets.service.js";
@@ -130,42 +130,77 @@ export const teamLeaderboard = warehouseHandler(async ({ warehouseScope: { wareh
   }) };
 });
 const tiers = Object.values(TIER_FIELDS);
+const rateFields = "name sku category packSize uom packetsPerChain pricingUnit blockedStoreTypes variantBlocked price discountPrice " + tiers.join(" ");
+const activeRateAgent = { status: "APPROVED", accessStatus: { $in: [null, "ACTIVE"] } };
+const defaultsFor = item => Object.fromEntries(Object.entries(TIER_FIELDS).map(([type, key]) => [key, effectivePrice(item, type).price]));
+// Only pricing inputs affect the editor. A stock reservation should not invalidate an open form.
+const rateVersion = (product, agentId, team, individual) => hash([
+  product._id, agentId, product.uom, product.packSize, product.packetsPerChain, product.pricingUnit,
+  product.blockedStoreTypes, defaultsFor(product), tiers.map(key => [team?.[key], individual?.[key]]),
+]);
 
 export const listTeamRates = warehouseHandler(async ({ warehouseScope: { warehouseId }, query }) => {
+  const { agentId } = query;
+  if (agentId !== undefined && (typeof agentId !== "string" || agentId.length > 80)) refuse("Choose a team agent.");
   const search = typeof query.q === "string" ? query.q.trim().slice(0, 100) : "";
   const expression = new RegExp(search.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i");
   const filter = { status: "ACTIVE", ...(search && { $or: [{ name: expression }, { sku: expression }, { packSize: expression }] }) };
+  if (query.category !== undefined) {
+    if (typeof query.category !== "string" || query.category.length > 120) refuse("Choose a valid category.");
+    if (query.category) filter.category = query.category;
+  }
   const page = Number(query.page ?? 1);
   if (!Number.isSafeInteger(page) || page < 1 || page > 10000) refuse("Choose a valid page.");
-  const [agents, products, total] = await Promise.all([workspace(warehouseId),
-    Product.find(filter).select("name sku packSize uom packetsPerChain pricingUnit blockedStoreTypes variantBlocked").sort({ name: 1, _id: 1 }).skip((page - 1) * 25).limit(25).lean(),
-    Product.countDocuments(filter)]);
-  const rates = await TeamRate.find({ warehouseId, product: { $in: products.map(row => row._id) }, agentId: { $in: ["", ...agents.map(agent => agent.agentId)] } }).lean();
-  return { success: true, agents, products, rates, page, total };
+  const [agents, items, total, categories] = await Promise.all([
+    Agent.find({ warehouseId, ...activeRateAgent }).select("agentId name").sort("name").lean(),
+    Product.find(filter).select(rateFields).sort({ name: 1, _id: 1 }).skip((page - 1) * 25).limit(25).lean(),
+    Product.countDocuments(filter), Product.distinct("category", { status: "ACTIVE" })]);
+  if (agentId && !agents.some(agent => agent.agentId === agentId)) refuse("Choose an active agent in this team.");
+  // Older clients switch agents locally and omit agentId. New clients request just the layers on screen.
+  const owners = agentId === undefined ? ["", ...agents.map(agent => agent.agentId)] : agentId ? ["", agentId] : [""];
+  const rates = await TeamRate.find({ warehouseId, product: { $in: items.map(row => row._id) }, agentId: { $in: owners } }).lean();
+  const prices = new Map(rates.map(row => [row.product + ":" + row.agentId, row.prices]));
+  const products = items.map(item => ({
+    ...item, defaultRates: defaultsFor(item),
+    ...(agentId !== undefined && { rateVersion: rateVersion(item, agentId, prices.get(item._id + ":"),
+      agentId ? prices.get(item._id + ":" + agentId) : undefined) }),
+  }));
+  return { success: true, agents, products, rates, categories: categories.filter(Boolean).sort(), page, total };
 });
 
 export const saveTeamRate = warehouseHandler(req => {
   const { warehouseId } = req.warehouseScope;
   const { productId } = req.params;
-  const { agentId = "", prices, requestId } = req.body || {};
+  const { agentId = "", prices, requestId, expectedVersion } = req.body || {};
   if (!mongoose.isValidObjectId(productId) || typeof agentId !== "string" || !prices || typeof prices !== "object" ||
     Array.isArray(prices) || Object.entries(prices).some(([key, value]) =>
       !tiers.includes(key) || typeof value !== "number" || !Number.isFinite(value) || value <= 0 || value > 10000000 ||
       Math.abs(value * 100 - Math.round(value * 100)) > 0.000001)) refuse("Enter valid channel rates with up to two decimal places.");
   const filter = { warehouseId, agentId, product: productId };
-  return runAdminOperation({ requestId, input: { filter, prices }, action: "SAVE_TEAM_RATE", actor: actorOf(req.user), work: async session => {
+  return runAdminOperation({ requestId, input: { filter, prices, expectedVersion }, action: "SAVE_TEAM_RATE", actor: actorOf(req.user), work: async session => {
     await guardTeam(warehouseId, req.user, session, ["canManageTeamRates"]);
-    if (agentId && !await Agent.exists({ warehouseId, agentId, status: "APPROVED" }).session(session)) refuse("Agent not found in this team.", 404);
-    const product = await Product.findOneAndUpdate({ _id: productId, status: "ACTIVE" },
-      { $inc: { warehouseStockActivityVersion: 1 } }, { session, timestamps: false }).select("blockedStoreTypes").lean();
-    if (!product) refuse("Product not found.", 404);
-    if ((product.blockedStoreTypes || []).some(type => Object.hasOwn(prices, TIER_FIELDS[type]))) refuse("Admin has blocked a selected channel for this product.");
+    if (agentId && !await Agent.exists({ warehouseId, agentId, ...activeRateAgent }).session(session)) refuse("Agent not found or inactive in this team.", 404);
+    const product = await Product.findOneAndUpdate({ _id: productId, status: "ACTIVE", variantBlocked: { $ne: true } },
+      { $inc: { warehouseStockActivityVersion: 1 } }, { session, timestamps: false }).select(rateFields).lean();
+    if (!product) refuse("This product is blocked or no longer available.", 404);
     const before = await TeamRate.findOne(filter).session(session).lean();
-    if (tiers.every(key => before?.prices?.[key] === prices[key])) return { result: { success: true }, details: { ...filter, unchanged: true } };
-    if (Object.keys(prices).length) await TeamRate.updateOne(filter, { $set: { prices } }, { upsert: true, session });
+    if (expectedVersion !== undefined) {
+      const team = agentId ? await TeamRate.findOne({ ...filter, agentId: "" }).session(session).lean() : before;
+      if (expectedVersion !== rateVersion(product, agentId, team?.prices, agentId ? before?.prices : undefined)) {
+        refuse("Rates or product details changed. Reload rates and review the latest values before saving.", 409);
+      }
+    }
+    const next = { ...prices };
+    for (const type of product.blockedStoreTypes || []) {
+      const key = TIER_FIELDS[type];
+      if (Object.hasOwn(prices, key)) refuse("Admin has blocked a selected channel for this product.");
+      if (before?.prices?.[key] != null) next[key] = before.prices[key];
+    }
+    if (tiers.every(key => before?.prices?.[key] === next[key])) return { result: { success: true }, details: { ...filter, unchanged: true } };
+    if (Object.keys(next).length) await TeamRate.updateOne(filter, { $set: { prices: next } }, { upsert: true, session });
     else await TeamRate.deleteOne(filter, { session });
     await notifyAgentRates("Your catalogue rates changed. Open the Agent App to review them.", session, agentId, warehouseId);
-    return { result: { success: true }, details: { ...filter, before: before?.prices, after: prices } };
+    return { result: { success: true }, details: { ...filter, before: before?.prices, after: next } };
   } });
 });
 

@@ -221,6 +221,7 @@ export const getTeamMemberLocations = handle(async req => {
     const shift = shifts.get(agent.agentId);
     const lastLocation = position(shift?.points[0]) || null;
     return { id: agent.agentId, name: agent.name, role: "AGENT",
+      ...(lastLocation && { shiftId: shift.shift }),
       availability: !agentMaySignIn(agent) ? "INACTIVE" : shift?.open ? "ON_DUTY" : "OFF_DUTY",
       locationState: lastLocation ? (shift.open && +lastLocation.capturedAt >= liveAfter ? "LIVE" : "LAST_KNOWN") : "UNAVAILABLE",
       lastLocation };
@@ -229,6 +230,7 @@ export const getTeamMemberLocations = handle(async req => {
     const shift = shifts.get(deliveryDutyId(partner._id));
     const lastLocation = position(shift?.points[0]) || null;
     members.push({ id: String(partner._id), name: partner.name, role: "DELIVERY_PARTNER", lastLocation,
+      ...(lastLocation && { shiftId: shift.shift }),
       availability: partner.status !== "ACTIVE" ? "INACTIVE" : !trackPartners ? "ACTIVE_ACCOUNT" : shift?.open ? "ON_DUTY" : "OFF_DUTY",
       locationState: !trackPartners ? "NOT_TRACKED" : !lastLocation ? "UNAVAILABLE" :
         shift.open && +lastLocation.capturedAt >= liveAfter ? "LIVE" : "LAST_KNOWN" });

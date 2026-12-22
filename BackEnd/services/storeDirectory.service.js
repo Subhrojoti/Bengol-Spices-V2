@@ -7,11 +7,12 @@ import { STORE_TYPES } from "../utils/pricing.js";
 const literal = value => new RegExp(value.trim().slice(0, 100).replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i");
 const term = value => typeof value === "string" && !!value.trim();
 
-export async function storeDirectoryFilter(input, session = null) {
+export async function storeDirectoryFilter(input, session = null, registrationOnly = false) {
   const clauses = [];
   if (term(input.search)) {
     const pattern = literal(input.search);
-    clauses.push({ $or: ["consumerId", "storeName", "ownerName", "phone"].map(key => ({ [key]: pattern })) });
+    const fields = registrationOnly ? ["consumerId", "storeName"] : ["consumerId", "storeName", "ownerName", "phone"];
+    clauses.push({ $or: fields.map(key => ({ [key]: pattern })) });
   }
   if (term(input.location)) {
     const pattern = literal(input.location);
@@ -29,8 +30,8 @@ export async function storeDirectoryFilter(input, session = null) {
   return clauses.length ? { $and: clauses } : {};
 }
 
-export async function readStoreDirectory(input, full = false, scope = null) {
-  const filters = await storeDirectoryFilter(input);
+export async function readStoreDirectory(input, full = false, scope = null, registrationOnly = false) {
+  const filters = await storeDirectoryFilter(input, null, registrationOnly);
   const filter = scope ? { $and: [filters, scope] } : filters;
   const total = await Store.countDocuments(filter);
   const pageSize = full ? 25 : 100;

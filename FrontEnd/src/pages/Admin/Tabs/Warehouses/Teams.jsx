@@ -32,9 +32,11 @@ const leaderGrants = {
   canBulkRevealDeliveryCodes: "Reveal team delivery codes in bulk",
   canExportUnmaskedDeliveryCodes: "Export unmasked team delivery codes",
   canViewDeliveryAttendance: "View team Delivery Partner attendance",
+  canViewAgentAttendance: "View team Agent attendance",
   canTrackDeliveryLocations: "View team Delivery Partner duty locations",
   canTrackAgentLocations: "View team Agent duty locations",
-  canViewTeamOrderHistory: "View current members’ earlier orders, sales, delivery codes and cash history",
+  canViewTeamOrderHistory: "View current members’ earlier orders, sales, bills, delivery codes and cash history",
+  canModifyTeamOrderHistory: "Modify current members’ earlier orders (includes history access, requires View team orders and the applicable cancel or assign permission)",
   canConfirmOrders: "Confirm team orders",
   canCancelOrders: "Cancel team orders",
   canAssignDelivery: "Assign team deliveries",
@@ -45,14 +47,14 @@ const leaderGrants = {
   canManageTeamTargets: "Manage team targets",
   canViewWarehouseInventory: "View team stock",
 };
-const sensitiveGrants = new Set(["canViewDeliveryCodes", "canBulkRevealDeliveryCodes", "canExportUnmaskedDeliveryCodes", "canTrackAgentLocations", "canViewDeliveryAttendance", "canTrackDeliveryLocations", "canViewTeamOrderHistory"]);
+const sensitiveGrants = new Set(["canViewDeliveryCodes", "canBulkRevealDeliveryCodes", "canExportUnmaskedDeliveryCodes", "canTrackAgentLocations", "canViewAgentAttendance", "canViewDeliveryAttendance", "canTrackDeliveryLocations", "canViewTeamOrderHistory", "canModifyTeamOrderHistory"]);
 const filterKeys = { agentId: "teamAgent", partnerId: "teamPartner", from: "teamFrom", to: "teamTo" };
 const teamFilterFields = {
   dashboard: { agent: true, paired: true, dateBasis: "Orders by placement date. Payment cards use the selected period. Staffing and stock show current counts." },
   leaderboard: { paired: true, dateBasis: "Orders by placement date and completed deliveries by delivery date." },
   orders: { agent: true, agentStatus: true, partner: true, dateBasis: "Order placement date" },
   "order-history": { agent: true, agentStatus: true, dateBasis: "Order placement date" },
-  stores: { agent: true, dateBasis: "Store registration date. Agents are filtered by current assignment." },
+  stores: { agent: true, dateBasis: "Store registration date. Choose current assignment or original registration below." },
   bills: { agent: true, agentStatus: true, dateBasis: "Invoice date" },
   cash: { agent: true, dateBasis: "Payment collection date" },
   deliveries: { agent: true, partner: true, dateBasis: "Delivery assignment date" },
@@ -78,7 +80,9 @@ function TeamForm({ team, employees, saved }) {
     <fieldset className="grid gap-2 rounded-lg border border-slate-200 p-3 sm:col-span-2 sm:grid-cols-2">
       <legend className="px-1 font-medium text-slate-800">Team Leader permissions</legend>
       {Object.entries(leaderGrants).map(([key, label]) => <label className="flex items-start gap-2 text-sm text-slate-700" key={key}>
-        <input type="checkbox" className="mt-1" checked={teamGrants[key]} onChange={event => setTeamGrants(prev => ({ ...prev, [key]: event.target.checked }))} />{label}
+        <input type="checkbox" className="mt-1" checked={teamGrants[key] || (key === "canViewTeamOrderHistory" && teamGrants.canModifyTeamOrderHistory)}
+          disabled={key === "canViewTeamOrderHistory" && teamGrants.canModifyTeamOrderHistory}
+          onChange={event => setTeamGrants(prev => ({ ...prev, [key]: event.target.checked }))} />{label}
       </label>)}
       <label className="flex items-start gap-2 text-sm text-slate-700"><input type="checkbox" className="mt-1" checked={verifyCash} onChange={event => setVerify(event.target.checked)} />Allow this leader to verify agent cash</label>
     </fieldset>
@@ -141,45 +145,91 @@ function TeamIndex() {
 
 function TeamRateEditor({ id, agentId, product, rows, saved }) {
   const existing = rows.find(row => row.agentId === agentId && row.product === product._id)?.prices || {};
+  const inherited = agentId ? rows.find(row => !row.agentId && row.product === product._id)?.prices : null;
   const [prices, setPrices] = useState(existing);
   const blocked = new Set((product.blockedStoreTypes || []).map(type => storeTypes[type]));
   return <SaveForm label="Save rates" saved={saved} save={requestId => axios.put(`${path(id)}/rates/${product._id}`, {
-    requestId, agentId, prices: Object.fromEntries(Object.entries(prices).filter(([key, value]) => value !== "" && !blocked.has(key)).map(([key, value]) => [key, Number(value)])),
+    requestId, agentId, expectedVersion: product.rateVersion,
+    prices: Object.fromEntries(Object.entries(prices).filter(([key, value]) => value !== "" && !blocked.has(key)).map(([key, value]) => [key, Number(value)])),
   })}>
     {Object.entries(tiers).map(([key, label]) => <label key={key}>{label}{blocked.has(key) && " · Blocked by Admin"}
       <input type="number" className={field} min=".01" max="10000000" step=".01" disabled={blocked.has(key)}
-        value={blocked.has(key) ? "" : prices[key] ?? ""} onChange={event => setPrices({ ...prices, [key]: event.target.value })} placeholder="Use inherited rate" />
+        value={blocked.has(key) ? "" : prices[key] ?? ""} onChange={event => setPrices({ ...prices, [key]: event.target.value })}
+        placeholder={blocked.has(key) ? "Blocked" : inherited?.[key] != null ? `Team ${rupees.format(inherited[key])}` :
+          product.defaultRates?.[key] != null ? `Admin ${rupees.format(product.defaultRates[key])}` : "Use inherited rate"} />
     </label>)}
   </SaveForm>;
 }
 
 function TeamRates({ id }) {
   const [q, setSearch] = useState("");
+  const [category, setCategory] = useState("");
   const [page, setPage] = useState(1);
   const [agentId, setAgent] = useState("");
+  const [editing, setEditing] = useState(false);
   const [productId, setProduct] = useState("");
-  const request = useWarehouseData(id, "rates", { q, page });
+  const request = useWarehouseData(id, "rates", { q, page, category, agentId });
   const product = request.data?.products.find(row => row._id === productId);
-  return <section className="space-y-3">
+  const move = value => { setPage(value); setProduct(""); };
+  const rates = new Map((request.data?.rates || []).map(row => [row.product + ":" + row.agentId, row.prices]));
+  const price = amount => amount == null ? "—" : rupees.format(amount);
+  return <section className="min-w-0 space-y-3">
     <div className="flex flex-wrap items-center justify-between gap-2">
-      <p className="text-sm text-slate-600">Enter rates per order unit. An Agent rate overrides the team rate for that channel.</p>
+      <button className={primary} aria-pressed={editing} onClick={() => { setEditing(!editing); setProduct(""); }}>{editing ? "Done editing" : "Edit rates"}</button>
+      <button className={button} onClick={() => { setProduct(""); request.refresh(); }}>Reload rates</button>
       <Link className={button} to={`../${id}/catalogue`}>Open team catalogue</Link>
     </div>
-    <label>Search products<input className={field} type="search" value={q} onChange={event => { setSearch(event.target.value); setPage(1); }} /></label>
-    {!request.data ? <WarehouseReadState request={request} /> : <>
-      <label>Rates for<select className={field} value={agentId} onChange={event => setAgent(event.target.value)}>
+    <p className="text-sm text-slate-600">Prices are per order unit. Agent rates override team rates. Blank fields inherit the next applicable rate. Admin defaults appear below each rate.</p>
+    <div className="grid gap-3 sm:grid-cols-3">
+      <label>Rates for<select className={field} value={agentId} disabled={!request.data && !request.error} onChange={event => { setAgent(event.target.value); setProduct(""); }}>
         <option value="">Whole team</option>
-        {request.data.agents.map(agent => <option key={agent.agentId} value={agent.agentId}>{agent.name} · {agent.agentId}</option>)}
+        {agentId && !request.data?.agents.some(agent => agent.agentId === agentId) && <option value={agentId} hidden>{agentId}</option>}
+        {request.data?.agents.map(agent => <option key={agent.agentId} value={agent.agentId}>{agent.name} · {agent.agentId}</option>)}
       </select></label>
-      <label>Product<select className={field} value={productId} onChange={event => setProduct(event.target.value)}>
-        <option value="">Choose a product</option>
-        {request.data.products.map(row => <option key={row._id} value={row._id}>{[row.name, row.packSize, row.sku, row.variantBlocked && "Blocked"].filter(Boolean).join(" · ")}</option>)}
+      <label>Category<select className={field} value={category} disabled={!request.data} onChange={event => { setCategory(event.target.value); move(1); }}>
+        <option value="">All categories</option>
+        {category && !request.data?.categories?.includes(category) && <option hidden>{category}</option>}
+        {request.data?.categories?.map(name => <option key={name}>{name}</option>)}
       </select></label>
-      {product && <p>Enter prices per {product.uom}{product.uom === "chain" && product.packetsPerChain > 0 ? ` (${product.packetsPerChain} packets per chain)` : ""}.</p>}
-      {product && <TeamRateEditor key={`${agentId}:${productId}`} id={id} agentId={agentId} product={product} rows={request.data.rates} saved={request.refresh} />}
-      <div className="flex gap-2">
-        <button className={button} disabled={page <= 1} onClick={() => setPage(page - 1)}>Previous</button>
-        <button className={button} disabled={page * 25 >= request.data.total} onClick={() => setPage(page + 1)}>Next</button>
+      <label>Search products<input className={field} type="search" maxLength={100} placeholder="Name, SKU or pack size" value={q} onChange={event => { setSearch(event.target.value); move(1); }} /></label>
+    </div>
+    {!request.data ? <WarehouseReadState request={request} /> : agentId && !request.data.agents.some(agent => agent.agentId === agentId) ?
+      <p role="alert">This agent is no longer available. Choose another agent.</p> : <>
+      {product && <div className={card}>
+        <strong>{[product.name, product.packSize, product.sku, agentId || "Whole team"].filter(Boolean).join(" · ")}</strong>
+        <p>Enter prices per {product.uom}{product.uom === "chain" && product.packetsPerChain > 0 ? ` (${product.packetsPerChain} packets per chain)` : ""}.</p>
+        <TeamRateEditor key={productId} id={id} agentId={agentId} product={product} rows={request.data.rates} saved={() => { setProduct(""); request.refresh(); }} />
+      </div>}
+      <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
+        <table className="w-full min-w-[650px] text-left text-sm text-slate-900">
+          <thead className="bg-slate-50 text-slate-600"><tr><th className="p-3">Product / unit</th>
+            {Object.values(tiers).map(label => <th key={label} className="p-3">{label}</th>)}</tr></thead>
+          <tbody>{request.data.products.map(row => {
+            const team = rates.get(row._id + ":");
+            const personal = agentId && rates.get(row._id + ":" + agentId);
+            const blocked = new Set(row.blockedStoreTypes?.map(type => storeTypes[type]));
+            return <tr key={row._id} className="border-t border-slate-200">
+              <td className="p-3"><strong>{row.name} {row.packSize}</strong>
+                <p className="text-xs text-slate-600">{[row.sku, row.category, row.uom].filter(Boolean).join(" · ")}</p>
+                {editing && !row.variantBlocked && blocked.size < 4 && <button className={button} onClick={event => {
+                  setProduct(row._id);
+                  event.currentTarget.closest("section").scrollIntoView({ block: "start" });
+                }}>Edit</button>}</td>
+              {Object.keys(tiers).map(key => <td className="p-3 tabular-nums" key={key}>
+                {row.variantBlocked || blocked.has(key) ? "Blocked" : <>
+                  {price(personal?.[key] ?? team?.[key] ?? row.defaultRates?.[key])}
+                  <p className="text-xs text-slate-500">Admin {price(row.defaultRates?.[key])}</p>
+                </>}
+              </td>)}
+            </tr>;
+          })}</tbody>
+        </table>
+        {!request.data.total && <p className="p-4">No matching products.</p>}
+      </div>
+      <div className="flex items-center gap-2">
+        <button className={button} disabled={page <= 1} onClick={() => move(page - 1)}>Previous</button>
+        <span>Page {page} of {Math.max(1, Math.ceil(request.data.total / 25))}</span>
+        <button className={button} disabled={page * 25 >= request.data.total} onClick={() => move(page + 1)}>Next</button>
       </div>
     </>}
   </section>;
@@ -365,6 +415,9 @@ function TeamWorkspace() {
     if (fields?.agentStatus && values.agentStatus && values.agentStatus !== "ACTIVE") next.set("teamAgentStatus", values.agentStatus);
     else next.delete("teamAgentStatus");
     next.delete("codePage");
+    if (reset || values.agentId !== filters.agentId) {
+      next.delete("billView"); next.delete("codeView"); next.delete("codeStore");
+    }
     if (reset && section === "delivery-codes") {
       for (const key of ["codeQ", "codeStore", "codeStatus", "codeAgent"]) next.delete(key);
     }
@@ -373,8 +426,16 @@ function TeamWorkspace() {
   if (!request.data) return <WarehouseReadState request={request} />;
   const { admin, warehouse, permissions, viewer } = request.data;
   const allowed = key => admin || permissions?.[key] === true;
-  const showHistorySwitch = ["cash", "delivery-codes"].includes(section) && allowed("canViewTeamOrderHistory");
-  const historyView = showHistorySwitch && params.get(section === "cash" ? "cashView" : "codeView") === "MEMBER_HISTORY";
+  const viewKey = { cash: "cashView", "delivery-codes": "codeView", bills: "billView" }[section];
+  const showHistorySwitch = viewKey && allowed("canViewTeamOrderHistory") && (section !== "bills" || Boolean(filters.agentId));
+  const historyView = Boolean(showHistorySwitch && (params.get(viewKey) ?? (section !== "cash" && filters.agentId ? "MEMBER_HISTORY" : "WORKSPACE")) === "MEMBER_HISTORY");
+  const memberLink = (destination, key) => {
+    const query = new URLSearchParams({ teamAgent: filters.agentId, [key]: "MEMBER_HISTORY" });
+    if (pickerStatus !== "ACTIVE") query.set("teamAgentStatus", pickerStatus);
+    if (filters.from) query.set("teamFrom", filters.from);
+    if (filters.to) query.set("teamTo", filters.to);
+    return `../${id}/${destination}?${query}`;
+  };
   if (section === "dashboard" && !current && sections.length) return <Navigate to={`../${id}/${sections[0].path}`} replace />;
   return <section className="space-y-4">
     {leaderRequest ? <header className="rounded-xl border border-slate-200 border-l-4 border-l-violet-500 bg-white px-4 py-4 sm:px-6">
@@ -391,9 +452,7 @@ function TeamWorkspace() {
       {showHistorySwitch && <label className="inline-flex flex-wrap items-center gap-2 text-sm text-slate-700">Data scope
         <select className={field} value={historyView ? "MEMBER_HISTORY" : "WORKSPACE"} onChange={event => {
           const next = new URLSearchParams(params);
-          const name = section === "cash" ? "cashView" : "codeView";
-          if (event.target.value === "MEMBER_HISTORY") next.set(name, event.target.value);
-          else next.delete(name);
+          next.set(viewKey, event.target.value);
           if (section === "delivery-codes") { next.delete("codeStore"); next.delete("codePage"); }
           setParams(next, { replace: true });
         }}>
@@ -406,18 +465,24 @@ function TeamWorkspace() {
         <WarehouseDashboard key={id} id={id} teamLeader={Boolean(leaderRequest)} filters={filters} />
       </>}
       {section === "leaderboard" && <TeamLeaderboard key={id} id={id} filters={filters} />}
-      {section === "order-history" && <p className="text-sm text-slate-600">Earlier orders from current members. Manage them in their original workspace.</p>}
+      {section === "order-history" && <div className="flex flex-wrap items-center gap-2 text-sm text-slate-600">
+        <p>Earlier orders of current members. {filters.agentId ? "The assigned partner completes delivery at the store." : "Select an agent to see available actions."}</p>
+        {filters.agentId && allowed("canViewBills") && <Link className={button} to={memberLink("bills", "billView")}>Member bills</Link>}
+        {filters.agentId && allowed("canGetAllOrders") && allowed("canViewDeliveryCodes") && <Link className={button} to={memberLink("delivery-codes", "codeView")}>Member delivery codes</Link>}
+      </div>}
+      {section === "bills" && !filters.agentId && allowed("canViewTeamOrderHistory") && <p className="text-sm text-slate-600">Select an agent to include their earlier bills.</p>}
       {section === "product-sales" && <ProductSales key={id} warehouseId={id} warehouseName={warehouse.name}
         canViewMemberHistory={allowed("canViewTeamOrderHistory")} teamFiltersOnly={!admin} />}
       {section === "cash" && <CashVerification key={`${id}:${filterKey}:${historyView}`} workspaceId={id} agentsOnly={!admin && !viewer} readOnly={viewer} teamFilters={filters} memberHistory={historyView} />}
       {section === "agent-mapping" && <DispatchMappings key={id} teamId={id} />}
       {section === "delivery-codes" && <ActiveDeliveryCodes key={id} warehouseId={id} warehousePermissions={permissions} teamFilters={filters} memberHistory={historyView} />}
-      {["orders", "order-history", "stores", "bills", "deliveries"].includes(section) && <WarehouseRecords key={`${id}:${section}:${filterKey}`} section={section} id={id} warehouseName={warehouse.name} team filters={filters}
+      {["orders", "order-history", "stores", "bills", "deliveries"].includes(section) && <WarehouseRecords key={`${id}:${section}:${filterKey}:${historyView}`} section={section} id={id} warehouseName={warehouse.name} team filters={filters}
+        memberHistory={historyView} canModifyHistory={allowed("canModifyTeamOrderHistory") && allowed("canGetAllOrders")}
         canConfirm={allowed("canConfirmOrders")} canCancel={allowed("canCancelOrders")} canAssignDelivery={allowed("canAssignDelivery")} canViewBills={allowed("canViewBills")} />}
       {section === "inventory" && <WarehouseInventory key={id} id={id} admin={admin} canManage={admin} team />}
       {section === "returns" && <TeamReturns readOnly={viewer} key={id} id={id} />}
       {section === "staff" && <WarehouseStaff key={`${id}:${admin}`} id={id} team readOnly={!admin} />}
-      {section === "attendance" && <AgentDuty key={id} warehouseId={id} warehouseName={warehouse.name} permissions={{ canViewDeliveryAttendance: true }} />}
+      {section === "attendance" && <AgentDuty key={id} warehouseId={id} warehouseName={warehouse.name} permissions={admin ? undefined : permissions} />}
       {section === "locations" && <TeamLocations key={id} id={id} />}
       {section === "rates" && <TeamRates key={id} id={id} />}
       {section === "catalogue" && <TeamCatalogue readOnly={viewer} key={id} id={id} />}

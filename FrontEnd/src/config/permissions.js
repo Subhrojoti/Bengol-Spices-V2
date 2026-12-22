@@ -8,6 +8,14 @@
  */
 export const PERMISSION_GROUPS = [
   {
+    group: "Operations",
+    items: [
+      { key: "canManageManufacturing", label: "Manage Manufacturing and raw materials" },
+      { key: "canViewTeamDetails", label: "View Team Details (all teams, read only by default)" },
+      { key: "canOperateTeamOrders", label: "Apply order and delivery code permissions in Teams (requires View Team Details)" },
+    ],
+  },
+  {
     group: "Orders",
     items: [
       { key: "canGetAllOrders", label: "View All Orders" },
@@ -23,7 +31,6 @@ export const PERMISSION_GROUPS = [
     items: [
       { key: "canManageAgents", label: "Manage Agents" },
       { key: "canViewStoreReports", label: "View Store Reports" },
-      { key: "canViewTeamDetails", label: "View Team Details (all teams, read only)" },
       { key: "canViewDeliveryAttendance", label: "View Delivery Partner Attendance" },
       { key: "canTrackDeliveryLocations", label: "View Precise Delivery Partner Locations" },
       { key: "canViewAgentAttendance", label: "View Agent Attendance" },

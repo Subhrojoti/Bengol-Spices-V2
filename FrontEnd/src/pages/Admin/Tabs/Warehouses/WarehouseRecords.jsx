@@ -17,7 +17,7 @@ import { saveOrderBlob } from "../../../../utils/orderWorkspace";
 import OrderFilterLookup from "../Orders/OrderFilterLookup";
 
 const money = new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", maximumFractionDigits: 2 });
-export default function WarehouseRecords({ id, section, warehouseName, canConfirm, team = false, canAssignDelivery = false, canCancel = false, canViewBills = false, filters }) {
+export default function WarehouseRecords({ id, section, warehouseName, canConfirm, team = false, canAssignDelivery = false, canCancel = false, canViewBills = false, filters, memberHistory = false, canModifyHistory = false }) {
   const orders = section === "orders";
   const deliveries = section === "deliveries";
   const history = section === "order-history";
@@ -26,6 +26,7 @@ export default function WarehouseRecords({ id, section, warehouseName, canConfir
   const linkedOrder = orders ? urlParams.get("q") || "" : "";
   const [query, setQuery] = useState(linkedOrder);
   const [agentId, setAgentId] = useState("");
+  const registered = team && section === "stores" && urlParams.get("storeView") === "REGISTERED";
   const excludeDelivered = bills && urlParams.get("excludeDelivered") === "true";
   const [page, setPage] = useState(1);
   const [nearest, setNearest] = useState(false);
@@ -43,11 +44,12 @@ export default function WarehouseRecords({ id, section, warehouseName, canConfir
     `/api/warehouses/${encodeURIComponent(id)}/${section}/options`, { ...options, params },
   )).data, [id, section]);
   const billFilters = { ...filters, ...(showAgentPicker && agentId && { agentId }),
+    ...(bills && memberHistory && { billView: "MEMBER_HISTORY" }),
     q: query.trim(), ...(bills && excludeDelivered && { excludeDelivered: "true" }) };
   const billSelection = useBillSelection(billFilters, id);
   const orderFilters = { ...billFilters, ...(deliveries && { view: "DELIVERIES" }) };
   const request = useWarehouseData(id, deliveries ? "orders" : section, {
-    ...(section === "stores" ? { ...filters, search: query } : orderFilters), page,
+    ...(section === "stores" ? { ...filters, search: query, ...(registered && { storeView: "REGISTERED" }) } : orderFilters), page,
   });
   const rows = request.data?.[history || deliveries ? "orders" : section];
   const refreshOrders = () => { request.refresh(); setRevision(value => value + 1); };
@@ -68,7 +70,8 @@ export default function WarehouseRecords({ id, section, warehouseName, canConfir
     const controller = new AbortController();
     operation.current = controller;
     setDownload(orderId); setError("");
-    try { await downloadWarehouseInvoice(id, orderId, controller.signal); }
+    try { await downloadWarehouseInvoice(id, orderId, controller.signal,
+      history || memberHistory ? { agentId: filters.agentId, billView: "MEMBER_HISTORY" } : undefined); }
     catch { if (!controller.signal.aborted) setError("Could not download this invoice. Try again."); }
     finally { if (!controller.signal.aborted) setDownload(""); }
   };
@@ -87,6 +90,16 @@ export default function WarehouseRecords({ id, section, warehouseName, canConfir
     <div className="flex flex-wrap items-end justify-between gap-3">
       <label className="block w-full max-w-sm text-sm text-slate-700">Search {history ? "earlier orders" : section}<input className={field} type="search" value={query}
         disabled={Boolean(billExport.format || download === "csv")} onChange={event => { setQuery(event.target.value); setPage(1); }} /></label>
+      {team && section === "stores" && <label className="text-sm text-slate-700">Store view
+        <select className={field} value={registered ? "REGISTERED" : "ASSIGNED"} onChange={event => {
+          const next = new URLSearchParams(urlParams);
+          next.set("storeView", event.target.value);
+          setUrlParams(next, { replace: true }); setPage(1);
+        }}>
+          <option value="ASSIGNED">Currently assigned to members</option>
+          <option value="REGISTERED">Registered by members</option>
+        </select>
+      </label>}
       {showAgentPicker && <div className="w-full max-w-60">
         <OrderFilterLookup type="agent" filterAgentStatus value={agentId} loadOptions={loadAgentOptions}
           onChange={value => { setAgentId(value); setPage(1); }} />
@@ -116,17 +129,21 @@ export default function WarehouseRecords({ id, section, warehouseName, canConfir
     {error && <p role="alert" className="text-sm text-rose-700">{error}</p>}
     {orders && nearest ? <NearestOrderStores bulk={bulk} filters={orderFilters} warehouseId={id} warehouseName={warehouseName} revision={revision} /> : !rows ? <WarehouseReadState request={request} /> : <>
       {rows.length === 0 && <p className="text-sm text-slate-600">No matching {history ? "earlier orders" : section} in this {team ? "team" : "warehouse"}.</p>}
+      {team && section === "stores" && rows.length > 0 && <p>{request.data.total} matching stores</p>}
       {rows.map(row => <article key={row.id || row.orderId || row.consumerId} className="rounded-xl border border-slate-200 bg-white p-3 text-sm">
         <div className="flex items-center gap-2">{orders && <OrderSelection bulk={bulk} order={row} />}
           {bills && <BillSelectionCheckbox bill={row} selection={billSelection} disabled={Boolean(download || billExport.format)} />}
           <h2 className="font-semibold text-slate-900">{row.storeName} · {row.invoiceNumber || row.orderId || row.consumerId}</h2></div>
         <p className="text-slate-700">{orders || history || bills || deliveries ? `${row.status} · ${money.format(row.billAmount ?? row.totalAmount)} · ${money.format(row.dueAmount)} due` :
-          `${row.ownerName} · ${row.phone} · ${row.storeType} · ${row.address?.city || ""} · ${row.currentAgentId}`}</p>
+          row.transferred ? "Transferred outside this team" : `${row.ownerName} · ${row.phone} · ${row.storeType} · ${row.address?.city || ""} · ${row.currentAgentId}`}</p>
+        {registered && <p className="text-slate-600">Registered by {row.creatorName} · {row.registeredBy}</p>}
         {history && <p className="text-slate-600">{[row.agentName, row.createdAt && new Date(row.createdAt).toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata" })].filter(Boolean).join(" · ")}</p>}
         {deliveries && <p className="text-sm text-slate-600">{row.partnerName || "Delivery partner unavailable"}{row.reportDate && ` · Assigned ${new Date(row.reportDate).toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata" })}`}</p>}
         {bills && <button className={`${button} mt-2`} disabled={Boolean(download || billExport.format)} onClick={() => invoice(row.orderId)}>{download === row.orderId ? "Downloading…" : "Download invoice"}</button>}
         {orders && canConfirm && row.status === "PLACED" && <button className={`${button} mt-2`} disabled={confirming || bulk.busy} onClick={() => setConfirmation(row)}>Confirm order</button>}
-        {orders && team && <TeamOrderActions id={id} row={row} canAssignDelivery={canAssignDelivery} canCancel={canCancel} canViewBills={canViewBills} refresh={refreshOrders} invoice={invoice} downloading={Boolean(download)} />}
+        {team && (orders || (history && filters.agentId && row.agentId === filters.agentId)) && <TeamOrderActions id={id} row={row} history={history}
+          canAssignDelivery={canAssignDelivery && (!history || canModifyHistory)} canCancel={canCancel && (!history || canModifyHistory)}
+          canViewBills={canViewBills} refresh={refreshOrders} invoice={invoice} downloading={Boolean(download)} />}
       </article>)}
       {request.data.pages > 1 && <div className="flex items-center gap-3">
         <button className={button} disabled={request.data.page <= 1} onClick={() => setPage(request.data.page - 1)}>Previous</button>
@@ -139,13 +156,13 @@ export default function WarehouseRecords({ id, section, warehouseName, canConfir
   </section>;
 }
 
-function TeamOrderActions({ id, row, canAssignDelivery, canCancel, canViewBills, refresh, invoice, downloading }) {
+function TeamOrderActions({ id, row, history, canAssignDelivery, canCancel, canViewBills, refresh, invoice, downloading }) {
   const [action, setAction] = useState("");
   const [reason, setReason] = useState("");
   const [partnerId, setPartnerId] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const orderPath = `orders/${encodeURIComponent(row.orderId)}`;
+  const orderPath = `${history ? "order-history/" + encodeURIComponent(row.agentId) : "orders"}/${encodeURIComponent(row.orderId)}`;
   const details = useWarehouseData(id, orderPath, null, action === "details");
   const partners = useWarehouseData(id, "delivery-partners", null, action === "assign");
   const terminal = ["DELIVERED", "CANCELLED"].includes(row.status);
@@ -161,10 +178,11 @@ function TeamOrderActions({ id, row, canAssignDelivery, canCancel, canViewBills,
   };
   return <div className="mt-2 space-y-2">
     <div className="flex flex-wrap gap-2">
-      <button className={button} onClick={() => setAction(action === "details" ? "" : "details")}>Order details</button>
+      {!history && <button className={button} onClick={() => setAction(action === "details" ? "" : "details")}>Order details</button>}
       {canViewBills && !["PLACED", "CANCELLED"].includes(row.status) && <button className={button} disabled={downloading} onClick={() => invoice(row.orderId)}>Download invoice</button>}
       {canCancel && !terminal && <button className={button} onClick={() => { setAction("cancel"); setError(""); }}>Cancel order</button>}
-      {canAssignDelivery && ["CONFIRMED", "ASSIGNED"].includes(row.status) && <button className={button} onClick={() => { setAction("assign"); setError(""); }}>Assign delivery</button>}
+      {canAssignDelivery && (["CONFIRMED", "ASSIGNED"].includes(row.status) || (row.failedAttempt && ["SHIPPED", "OUT_FOR_DELIVERY"].includes(row.status))) &&
+        <button className={button} onClick={() => { setAction("assign"); setError(""); }}>{row.status === "CONFIRMED" ? "Assign delivery" : "Reassign delivery"}</button>}
     </div>
     {action === "details" && (details.data ? <ul className="space-y-1">{details.data.order?.products?.map((item, index) => <li key={item._id || index}>{item.name} · {item.quantity} {item.uom}</li>)}</ul>
       : <WarehouseReadState request={details} />)}
@@ -174,6 +192,7 @@ function TeamOrderActions({ id, row, canAssignDelivery, canCancel, canViewBills,
           <option value="">Choose a delivery partner</option>
           {partners.data?.partners?.map(partner => <option key={partner._id} value={partner._id}>{partner.name}</option>)}
         </select></label>}
+      {action === "assign" && !partners.data && <WarehouseReadState request={partners} />}
       {error && <p role="alert" className="text-rose-700">{error}</p>}
       <button className={button} disabled={busy}>{action === "cancel" ? "Confirm cancellation" : "Confirm assignment"}</button>
     </form>}

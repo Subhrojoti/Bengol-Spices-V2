@@ -3,7 +3,15 @@ import Invoice from "../models/Invoice.js";
 import { dayRange, isDateKey } from "../utils/salesTarget.js";
 import { orderDateFilter } from "../utils/orderReportDates.js";
 import { invoiceAdjustment, invoiceInclusiveRate } from "../utils/invoiceAmounts.js";
-import { isTeam, validateTeamAgentFilters } from "./teamScope.service.js";
+import { isTeam, partnerWorkScope, teamHistoryView, validateTeamAgentFilters } from "./teamScope.service.js";
+import { teamAgentId } from "./teamFilters.service.js";
+
+export async function billHistoryAgent(req) {
+  if (!teamHistoryView(req.warehouseScope, req.query.billView)) return null;
+  const agentId = await teamAgentId(req.warehouseScope.warehouseId, req.query.agentId);
+  if (!agentId) bad("Select a current team member to include earlier bills.");
+  return agentId;
+}
 
 const bad = message => { throw Object.assign(new Error(message), { status: 400 }); };
 const text = (query, key, max = 100) => {
@@ -44,7 +52,7 @@ export function selectedBillIds(input) {
   return [...new Set(input.map(value => value.toLowerCase()))].map(value => new mongoose.Types.ObjectId(value));
 }
 
-export const billsPipeline = (query, warehouseId = null, roster = null) => {
+export const billsPipeline = (query, warehouseId = null, roster = null, historyAgent = null) => {
   const q = text(query, "q"), agentId = text(query, "agentId"), consumerId = text(query, "consumerId");
   const from = text(query, "from", 10), to = text(query, "to", 10), basis = text(query, "dateBasis", 12) || "INVOICE";
   const balance = text(query, "balance", 8) || "ALL";
@@ -58,7 +66,8 @@ export const billsPipeline = (query, warehouseId = null, roster = null) => {
   const orderMatch = { ...(agentId && { agentId }), ...(consumerId && { consumerId }), ...(basis !== "INVOICE" ? orderDateFilter({ dateBasis: basis, from, to }) : {}) };
   pipeline.push({ $lookup: { from: "orders", localField: "orderId", foreignField: "orderId", as: "order", pipeline: [{ $match: orderMatch }] } },
     { $unwind: { path: "$order", preserveNullAndEmptyArrays: !warehouseId && !agentId && !consumerId && basis === "INVOICE" } },
-    { $match: { "order.warehouseId": warehouseId } },
+    { $match: historyAgent ? { "order.agentId": historyAgent, "order.warehouseId": partnerWorkScope(warehouseId).warehouseId }
+      : { "order.warehouseId": warehouseId } },
     ...(excludeDelivered === "true" ? [{ $match: { "order.status": { $ne: "DELIVERED" } } }] : []),
     ...(isTeam(warehouseId) ? [{ $match: { "order.status": { $nin: ["PLACED", "CANCELLED"] } } }] : []),
     // Never expose a pre-confirmation draft as an issued bill, including an
@@ -87,8 +96,8 @@ const publicBill = row => ({
   status: row.order?.status || "NOT_RECORDED", billAmount: row.billAmount, paidAmount: row.recordedPaid, dueAmount: row.remaining,
   ...(row.downloadEligible !== undefined && { downloadEligible: row.downloadEligible }),
 });
-export const listBills = async (query, warehouseId, roster) => {
-  const pipeline = billsPipeline(query, warehouseId, roster), wanted = integer(query, "page", 1, 1000000), pageSize = integer(query, "pageSize", 25, 50);
+export const listBills = async (query, warehouseId, roster, historyAgent) => {
+  const pipeline = billsPipeline(query, warehouseId, roster, historyAgent), wanted = integer(query, "page", 1, 1000000), pageSize = integer(query, "pageSize", 25, 50);
   const fields = { $project: { invoiceNumber: 1, orderId: 1, "buyer.name": 1, invoiceDate: 1, createdAt: 1, dueDate: 1, billAmount: 1, recordedPaid: 1, remaining: 1, downloadEligible: 1, "order.consumerId": 1, "order.agentId": 1, "order.deliveryAddress.storeName": 1, "order.createdAt": 1, "order.dueDate": 1, "order.status": 1 } };
   const pageStages = page => [
     { $sort: { invoiceDate: -1, _id: -1 } }, { $skip: (page - 1) * pageSize }, { $limit: pageSize },
@@ -110,15 +119,15 @@ export const listBills = async (query, warehouseId, roster) => {
     summary: { billAmount: Math.round(summary.billAmount * 100) / 100, dueAmount: Math.round(summary.dueAmount * 100) / 100 } };
 };
 
-export async function listSelectableBillIds(query, warehouseId, roster) {
-  const rows = await Invoice.aggregate([...billsPipeline(query, warehouseId, roster), { $match: { $expr: selectableBill } },
+export async function listSelectableBillIds(query, warehouseId, roster, historyAgent) {
+  const rows = await Invoice.aggregate([...billsPipeline(query, warehouseId, roster, historyAgent), { $match: { $expr: selectableBill } },
     { $project: { _id: 1 } }, { $limit: MAX_SELECTED_INVOICES + 1 }]);
   if (rows.length > MAX_SELECTED_INVOICES) bad(`More than ${MAX_SELECTED_INVOICES.toLocaleString("en-IN")} invoices match. Narrow the filters before selecting all.`);
   return { success: true, invoiceIds: rows.map(row => String(row._id)) };
 }
-export const billDetail = async (id, warehouseId) => {
+export const billDetail = async (id, warehouseId, historyAgent) => {
   if (!mongoose.isValidObjectId(id)) bad("Invalid bill ID");
-  const [row] = await Invoice.aggregate([{ $match: { _id: new mongoose.Types.ObjectId(id) } }, ...billsPipeline({}, warehouseId)]);
+  const [row] = await Invoice.aggregate([{ $match: { _id: new mongoose.Types.ObjectId(id) } }, ...billsPipeline({}, warehouseId, null, historyAgent)]);
   if (!row) throw Object.assign(new Error("Bill not found"), { status: 404 });
   const showInclusiveRates = row.showInclusiveRates === true;
   const items = (row.items || []).map(item => ({

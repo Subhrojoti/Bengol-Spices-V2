@@ -9,11 +9,12 @@ import { setImmediate } from "node:timers/promises";
 import ZipStream from "zip-stream";
 import { PDFDocument } from "pdf-lib";
 import Invoice from "../models/Invoice.js";
-import { billsPipeline, listBills, billDetail, bulkBillEligibility, listSelectableBillIds, selectedBillIds } from "../services/bills.service.js";
+import { billHistoryAgent, billsPipeline, listBills, billDetail, bulkBillEligibility, listSelectableBillIds, selectedBillIds } from "../services/bills.service.js";
 import { workspaceOptions } from "../services/orderWorkspace.service.js";
 import { generateInvoicePDFBuffer } from "../utils/generateInvoicePdf.js";
 import { invoiceFileName } from "../utils/invoiceNumber.js";
 import { restrictTeamFilters, teamAgentRoster } from "../services/teamScope.service.js";
+import { resolveWarehouseScope, warehousePermission } from "../services/warehouseAccess.service.js";
 
 const respond = work => async (req, res) => {
   res.setHeader("Cache-Control", "no-store");
@@ -22,10 +23,10 @@ const respond = work => async (req, res) => {
 };
 const filterRoster = req => restrictTeamFilters(req.warehouseScope) && (req.query.agentId || req.query.q)
   ? teamAgentRoster(req.warehouseScope.warehouseId) : null;
-export const getBills = respond(async req => listBills(req.query, req.warehouseScope?.warehouseId, await filterRoster(req)));
-export const getBill = respond(req => billDetail(req.params.invoiceId, req.warehouseScope?.warehouseId));
+export const getBills = respond(async req => listBills(req.query, req.warehouseScope?.warehouseId, await filterRoster(req), await billHistoryAgent(req)));
+export const getBill = respond(async req => billDetail(req.params.invoiceId, req.warehouseScope?.warehouseId, await billHistoryAgent(req)));
 export const getBillOptions = respond(req => workspaceOptions(req.query, req.warehouseScope));
-export const getSelectableBills = respond(async req => listSelectableBillIds(req.query, req.warehouseScope?.warehouseId, await filterRoster(req)));
+export const getSelectableBills = respond(async req => listSelectableBillIds(req.query, req.warehouseScope?.warehouseId, await filterRoster(req), await billHistoryAgent(req)));
 
 const downloads = new Set();
 const mergeLimit = 32 * 1024 * 1024;
@@ -55,7 +56,8 @@ export const downloadBills = async (req, res) => {
   try {
     const selected = req.method === "POST" ? selectedBillIds(req.body?.invoiceIds) : null;
     const warehouseId = req.warehouseScope?.warehouseId;
-    const stages = billsPipeline(req.query, warehouseId, await filterRoster(req));
+    const historyAgent = await billHistoryAgent(req);
+    const stages = billsPipeline(req.query, warehouseId, await filterRoster(req), historyAgent);
     cursor = Invoice.aggregate([
       ...(selected ? [{ $match: { _id: { $in: selected } } }] : []), ...stages, bulkBillEligibility, { $sort: { invoiceDate: -1, _id: -1 } },
     ])
@@ -145,6 +147,13 @@ export const downloadBills = async (req, res) => {
     const [latest] = await Invoice.aggregate([{ $match: { _id: { $in: includedIds } } }, ...stages, bulkBillEligibility,
       { $count: "total" }]).option({ timeoutMS: Math.max(1, deadline - Date.now()) });
     if (latest?.total !== included) return res.status(409).json({ message: "Some invoices changed while the download was prepared. Refresh and try again." });
+    if (historyAgent) {
+      const scope = await resolveWarehouseScope(req.user, warehouseId);
+      if (!warehousePermission(scope, "canViewBills") ||
+          await billHistoryAgent({ query: req.query, warehouseScope: scope }) !== historyAgent) {
+        return res.status(403).json({ message: "Access to earlier bills changed. Refresh and try again." });
+      }
+    }
     checkPreparation();
     const suffix = combined ? "combined.pdf" : "individual.zip";
     const exportDate = new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10);

@@ -1,6 +1,6 @@
 import Warehouse from "../models/Warehouse.js";
 import WarehouseMembership from "../models/WarehouseMembership.js";
-import { isTeam, teamPermissions } from "./teamScope.service.js";
+import { delegatedTeamActions, isTeam, teamPermissions } from "./teamScope.service.js";
 
 export const warehouseManagementEnabled = () => process.env.WAREHOUSE_MANAGEMENT_ENABLED === "true";
 export const warehouseIdPattern = /^WH-[A-F0-9]{16}$/;
@@ -59,7 +59,8 @@ export async function resolveWarehouseScope(user, warehouseId, session = null) {
     if (viewer) lookup.select("warehouseId name status revision -_id");
     const warehouse = await lookup.session(session).lean();
     if (!warehouse) throw warehouseError(404, "Team not found.");
-    if (viewer) return { admin: false, team: true, viewer, warehouseId, warehouse, permissions: viewerPermissions };
+    if (viewer) return { admin: false, team: true, viewer, warehouseId, warehouse,
+      permissions: { ...viewerPermissions, ...delegatedTeamActions(user.permissions) } };
     return { admin, warehouse, warehouseId, team: true, permissions: teamPermissions(warehouse) };
   }
   if (user.teamWorkspaceId) throw warehouseError(403, "Use your team workspace.");

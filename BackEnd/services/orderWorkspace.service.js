@@ -81,7 +81,7 @@ export const listWorkspaceOrders = async (query, { activeOnly = false, warehouse
     total: [{ $match: statusMatch }, { $count: "count" }],
   } }]);
   const total = result.total[0]?.count || 0, pages = Math.max(1, Math.ceil(total / pageSize)), page = Math.min(wanted, pages);
-  const rows = await Order.find({ ...filter, ...statusMatch }).select("orderId consumerId agentId status revision totalAmount paidAmount dueAmount createdAt deliveryAddress.storeName statusHistory delivery.deliveredAt delivery.partnerId delivery.assignedAt")
+  const rows = await Order.find({ ...filter, ...statusMatch }).select("orderId consumerId agentId status revision totalAmount paidAmount dueAmount createdAt deliveryAddress.storeName statusHistory delivery.deliveredAt delivery.partnerId delivery.assignedAt delivery.couldNotDeliver.at")
     .sort({ createdAt: -1, _id: -1 }).skip((page - 1) * pageSize).limit(pageSize).lean();
   const counts = { ALL: 0, ...Object.fromEntries(ORDER_STATUSES.map(s => [s, 0])) };
   for (const row of result.statuses) { counts[row._id] = row.count; counts.ALL += row.count; }
@@ -92,6 +92,7 @@ export const listWorkspaceOrders = async (query, { activeOnly = false, warehouse
   const displayed = rows.map(row => {
     const { statusHistory, delivery, ...compact } = row;
     return { ...compact, ...(dateBasis === "ASSIGNED" && { partnerName: partnerNames.get(String(delivery?.partnerId)) }),
+      ...(isTeam(warehouseId) && delivery?.couldNotDeliver?.at && { failedAttempt: true }),
       reportDate: orderDateOf({ ...compact, statusHistory, delivery }, dateBasis) };
   });
   return { success: true, orders: await labelsFor(displayed, warehouseId), dateBasis, total, page, pageSize, pages, counts };

@@ -2,6 +2,8 @@ import Warehouse from "../models/Warehouse.js";
 import WarehouseStock from "../models/WarehouseStock.js";
 import TeamRate from "../models/TeamRate.js";
 import Agent from "../models/Agent.js";
+import Employee from "../models/Employee.js";
+import WarehouseMembership from "../models/WarehouseMembership.js";
 
 export const teamIdPattern = /^TM-[A-F0-9]{16}$/;
 export const isTeam = id => typeof id === "string" && teamIdPattern.test(id);
@@ -45,9 +47,11 @@ export const defaultTeamGrants = Object.freeze({
   canBulkRevealDeliveryCodes: false,
   canExportUnmaskedDeliveryCodes: false,
   canTrackAgentLocations: false,
+  canViewAgentAttendance: false,
   canViewDeliveryAttendance: false,
   canTrackDeliveryLocations: false,
   canViewTeamOrderHistory: false,
+  canModifyTeamOrderHistory: false,
   canViewTeamMembers: true,
   canConfirmOrders: true,
   canCancelOrders: true,
@@ -63,18 +67,37 @@ export const teamPermissions = team => ({
   ...Object.fromEntries(Object.entries(defaultTeamGrants).map(([key, enabled]) =>
     [key, team.teamGrants == null ? enabled : team.teamGrants[key] === true])),
   canVerifyPayments: team.teamCashVerification === true,
+  canViewTeamOrderHistory: team.teamGrants?.canViewTeamOrderHistory === true || team.teamGrants?.canModifyTeamOrderHistory === true,
 });
+
+const officeOrderGrants = ["canConfirmOrders", "canAssignDelivery", "canCancelOrders",
+  "canViewDeliveryCodes", "canBulkRevealDeliveryCodes", "canExportUnmaskedDeliveryCodes"];
+
+export function delegatedTeamActions(permissions) {
+  if (!permissions?.canViewTeamDetails || !permissions.canOperateTeamOrders) return {};
+  return Object.fromEntries(officeOrderGrants.map(key => [key, permissions[key] === true]));
+}
 
 // Serialize mutations against leader replacement and roster/rate changes.
 export async function guardTeam(warehouseId, user, session, required = []) {
   if (!isTeam(warehouseId)) return;
   const filter = { warehouseId, status: "ACTIVE" };
   const employee = user?.role === "EMPLOYEE";
-  if (employee) filter.teamLeader = user.id;
+  const office = employee && !user.teamWorkspaceId && user.permissions?.canOperateTeamOrders &&
+    required.includes("canGetAllOrders") && required.some(key => officeOrderGrants.includes(key));
+  if (office) {
+    const staff = await Employee.findOne({ _id: user.id, status: "ACTIVE" }).select("permissions").session(session).lean();
+    const actions = delegatedTeamActions(staff?.permissions);
+    if (required.some(key => key !== "canGetAllOrders" && !actions[key]) ||
+        await WarehouseMembership.exists({ employee: user.id, active: true }).session(session) ||
+        await Warehouse.exists({ teamLeader: user.id }).session(session)) {
+      throw Object.assign(new Error("Team access changed. Refresh and try again."), { status: 403 });
+    }
+  } else if (employee) filter.teamLeader = user.id;
   const team = await Warehouse.findOneAndUpdate(filter, { $inc: { teamWriteVersion: 1 } }, { session, timestamps: false })
     .select("teamGrants teamCashVerification").lean();
   if (!team) throw Object.assign(new Error("Team access changed. Reload and try again."), { status: 409, expose: true });
-  if (employee) {
+  if (employee && !office) {
     const permissions = teamPermissions(team);
     if (required.some(key => permissions[key] !== true)) {
       throw Object.assign(new Error("You do not have this permission in the selected team."), { status: 403, expose: true });

@@ -5,6 +5,49 @@ Reviewed: **25 October 2026 (Asia/Calcutta)**. Repository HEAD at review:
 
 ## Purpose and scope
 
+**Team workspace actions and movement history (22 December 2026, local).**
+Team Settings now includes canModifyTeamOrderHistory, off by default.
+It includes earlier record visibility. PUT order-history/:memberId/:orderId/assign
+and /cancel also require canGetAllOrders and the matching action permission.
+The agent must still be on the roster. Only earlier Main or other team orders
+qualify. Cancellation restores the original inventory. Assignment uses active
+partners from the current team. Completion remains with the assigned partner.
+Bills and invoice downloads accept billView=MEMBER_HISTORY with one current
+agentId and the history and Bills grants. Only issued eligible invoices are read.
+Individual agent filters in Bills and Delivery Codes include earlier records
+when allowed, with a Current team option. Stores supports storeView=REGISTERED
+with registration labels only for transferred stores. Rates supports category
+and returns defaultRates per order unit alongside the team and agent overrides.
+GET rates with agentId (empty for the team) returns only applicable overrides
+and a rateVersion per product. The editor sends this as expectedVersion on PUT.
+A concurrent change to pack details, defaults, restrictions or applicable rates
+returns 409. Legacy callers may omit both fields. Only active approved roster
+members can receive individual edits. Saving other channels preserves previously
+configured prices for channels blocked by Admin. They remain unavailable until
+Admin removes the block. No rate or stock migration is required.
+
+Team Member Locations uses team-locations/AGENT/:shiftId/track or
+team-locations/DELIVERY_PARTNER/:shiftId/track under the matching location
+permission. Tracks use the retained readings of active current members within
+the shift workspace. Team Attendance supports canViewAgentAttendance as well
+as canViewDeliveryAttendance. Earlier dates use the existing attendance APIs.
+These optional grants require no data backfill.
+
+**Raw materials and employee access (22 December 2026, local).**
+Admin may grant canManageManufacturing (default off) to employees for
+Main production and raw materials. The separate canViewTeamDetails grant
+retains read-only team browsing. The employee directory flags active
+warehouse membership so the editor can explain the existing scope limit.
+New all-team grants during a warehouse assignment return 409.
+
+PATCH /products/manufacturing/materials/:materialId accepts name, unit,
+reorderLevel in the destination unit, expectedUpdatedAt and requestId.
+Edits run with EDIT_RAW_MATERIAL audit snapshots. Only exact kg/g
+conversions are supported with stock on hand. Other unit changes require
+zero stock. Purchases and usage send detailsVersion (legacy default zero)
+so a rename or unit change invalidates older forms. History rows keep
+their original name, quantity, unit and price. No backfill is required.
+
 Team views open in the current workspace. Admin can grant earlier data to
 a Team Leader in Team Settings. Product Sales applies the selected order
 dates to current members' Main and previous-team sales and shows net sales.
@@ -203,6 +246,10 @@ read-only, including its bills and reports. This does not grant cash approval,
 delivery codes, location, earlier member history, or team management. Existing
 leader and named warehouse scopes take precedence. Team viewers receive
 summary metadata without private employee IDs or team permission settings.
+With the additional canOperateTeamOrders grant, Main office viewers can use
+their individually granted confirmation, cancellation, dispatch and delivery
+code actions in team workspaces. Removing canViewTeamDetails also clears the
+extra grant. Neither grants earlier member history or team settings access.
 
 Delivery App /delivery-partner/duty mirrors Agent status, start, locations, end
 and history. Duty and login rows use a server-derived DP: prefix plus partner ID

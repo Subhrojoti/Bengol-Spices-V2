@@ -46,6 +46,7 @@ const employeeSchema = new mongoose.Schema(
 
     permissions: {
       canManageProducts: { type: Boolean, default: false },
+      canManageManufacturing: { type: Boolean, default: false },
       canViewCatalogue: { type: Boolean, default: false },
       canManageOrderMinimum: { type: Boolean, default: false },
       canAssignDelivery: { type: Boolean, default: false },
@@ -68,6 +69,7 @@ const employeeSchema = new mongoose.Schema(
       canVerifyPayments: { type: Boolean, default: false },
       canViewStoreReports: { type: Boolean, default: false },
       canViewTeamDetails: { type: Boolean, default: false },
+      canOperateTeamOrders: { type: Boolean, default: false },
       canViewAgentAttendance: { type: Boolean, default: false },
       canViewDeliveryAttendance: { type: Boolean, default: false },
       canTrackDeliveryLocations: { type: Boolean, default: false },

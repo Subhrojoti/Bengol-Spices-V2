@@ -343,6 +343,7 @@ const PermissionsDialog = ({ employee, open, busy, onClose, onSave }) => {
   }
 
   const grantedCount = PERMISSION_KEYS.filter((k) => draft[k]).length;
+  const unavailable = key => ["canViewTeamDetails", "canOperateTeamOrders"].includes(key) && employee?.hasWarehouses && !employee.permissions?.[key];
 
   const original = useMemo(() => {
     const current = employee?.permissions || {};
@@ -355,7 +356,7 @@ const PermissionsDialog = ({ employee, open, busy, onClose, onSave }) => {
   const setAll = (value) =>
     setDraft(
       PERMISSION_KEYS.reduce((acc, key) => {
-        acc[key] = value;
+        acc[key] = value && !unavailable(key);
         return acc;
       }, {}),
     );
@@ -416,13 +417,17 @@ const PermissionsDialog = ({ employee, open, busy, onClose, onSave }) => {
                 <label
                   key={perm.key}
                   className="flex cursor-pointer items-center justify-between rounded-lg px-3 py-2 transition hover:bg-slate-50">
-                  <span className="text-[14px] text-slate-700">{perm.label}</span>
+                  <span className="pr-2 text-[14px] text-slate-700">{perm.label}
+                    {perm.key === "canViewTeamDetails" && employee?.hasWarehouses &&
+                      <span className="block text-xs text-amber-700">All-team access is unavailable during a warehouse assignment.</span>}
+                  </span>
                   <Toggle
                     label={perm.label}
                     checked={Boolean(draft[perm.key])}
-                    disabled={busy}
+                    disabled={busy || unavailable(perm.key) || (perm.key === "canOperateTeamOrders" && !draft.canViewTeamDetails && !draft.canOperateTeamOrders)}
                     onChange={() =>
-                      setDraft((prev) => ({ ...prev, [perm.key]: !prev[perm.key] }))
+                      setDraft((prev) => ({ ...prev, [perm.key]: !prev[perm.key],
+                        ...(perm.key === "canViewTeamDetails" && prev.canViewTeamDetails && { canOperateTeamOrders: false }) }))
                     }
                   />
                 </label>
@@ -554,6 +559,9 @@ const EmployeeList = () => {
       );
 
       if (res?.success === false) throw new Error(res?.message);
+      if (res?.permissions && PERMISSION_KEYS.some(key => Boolean(res.permissions[key]) !== draft[key])) {
+        throw new Error("Some permissions were not saved. Refresh the employee list and check access.");
+      }
 
       setEmployees((prev) =>
         prev.map((e) =>
@@ -760,7 +768,7 @@ const EmployeeList = () => {
                           title="Manage permissions"
                           className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[12.5px] font-semibold ring-1 ring-inset transition hover:brightness-95 ${tone}`}>
                           <ShieldCheck size={12} />
-                          {label}
+                          Edit permissions · {label}
                         </button>}
                       </td>
 

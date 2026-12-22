@@ -5,6 +5,7 @@ const rawMaterialSchema = new Schema({
   name: { type: String, required: true },
   nameKey: { type: String, required: true, unique: true },
   unit: { type: String, required: true },
+  detailsVersion: { type: Number, default: 0 },
   balanceMilli: { type: Number, default: 0 },
   reorderMilli: { type: Number, required: true },
 }, { timestamps: true });

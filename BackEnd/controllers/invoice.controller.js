@@ -1,5 +1,7 @@
 import Invoice from "../models/Invoice.js";
 import Order from "../models/Order.js";
+import { billHistoryAgent } from "../services/bills.service.js";
+import { partnerWorkScope } from "../services/teamScope.service.js";
 import { mayReadStoreHistory } from "../services/storeAccess.service.js";
 import { invoiceFileName } from "../utils/invoiceNumber.js";
 import { isGuessableInvoiceUrl } from "../utils/uploadPdf.js";
@@ -45,14 +47,15 @@ export const downloadInvoice = async (req, res) => {
   try {
     const { orderId } = req.params;
 
-    if (!(await canSeeOrder(req.user, orderId, req.warehouseScope))) {
+    const historyAgent = req.warehouseScope?.team && await billHistoryAgent(req);
+    if (!historyAgent && !(await canSeeOrder(req.user, orderId, req.warehouseScope))) {
       // Same answer as a missing invoice, so it reveals nothing
       return res.status(404).json({ message: "Invoice not found" });
     }
 
     let invoice = await Invoice.findOne({ orderId });
-    const order = await Order.findOne({ orderId }).lean();
-    if (req.warehouseScope?.team && (!order || ["PLACED", "CANCELLED"].includes(order.status))) {
+    const order = await Order.findOne({ orderId, ...(historyAgent && { agentId: historyAgent, ...partnerWorkScope(req.warehouseScope.warehouseId) }) }).lean();
+    if (req.warehouseScope?.team && (!order || (historyAgent && !invoice) || ["PLACED", "CANCELLED"].includes(order.status))) {
       return res.status(404).json({ message: "Confirmed invoice not found" });
     }
     if (order?.invoicePolicy === "ON_CONFIRMATION" && !order.statusHistory?.some(entry => entry.status === "CONFIRMED")) {
@@ -69,11 +72,11 @@ export const downloadInvoice = async (req, res) => {
        that could be guessed from the invoice number (utils/uploadPdf.js):
        the first download moves it. If that fails, the existing file is
        still handed over, so nobody is refused their invoice over it. */
-    if (
+    if (!historyAgent && (
       !invoice ||
       !invoice.pdfUrl ||
       isGuessableInvoiceUrl(invoice.pdfUrl, invoice.invoiceNumber)
-    ) {
+    )) {
       if (order && !invoice) {
         await createInvoiceFromOrder(order);
         invoice = await Invoice.findOne({ orderId });
@@ -96,6 +99,7 @@ export const downloadInvoice = async (req, res) => {
     res.attachment(`${invoiceFileName(invoice.invoiceNumber || orderId)}.pdf`);
     return res.send(pdf);
   } catch (error) {
+    if (error.status) return res.status(error.status).json({ message: error.message });
     console.error("INVOICE DOWNLOAD ERROR:", error);
     res.status(500).json({ message: "Download failed" });
   }

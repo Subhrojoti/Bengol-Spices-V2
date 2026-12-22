@@ -4,7 +4,7 @@ import { installFixtures } from "./admin-fixtures.mjs";
 test("Admin adds batch stock and records raw material usage from Manufacturing", async ({ context, page }) => {
   const base = "/products/manufacturing";
   const product = { _id: "sku-1", name: "Cumin powder", sku: "CUM-100", uom: "packet", stock: 0, recentDemand: 20, coverageDays: 0 };
-  const material = { _id: "material-1", name: "Cumin seeds", unit: "kg", balanceMilli: 2000, reorderMilli: 1000 };
+  const material = { _id: "material-1", name: "Cumin seeds", unit: "kg", balanceMilli: 2000, reorderMilli: 1000, updatedAt: "2026-12-20T00:00:00Z" };
   let entries = [];
   const json = (route, data) => route.fulfill({ json: data });
   await installFixtures(context, { overrides: {
@@ -24,6 +24,12 @@ test("Admin adds batch stock and records raw material usage from Manufacturing",
       return json(route, { entries: rows, total: rows.length, pageSize: 25, totals: rows.length ? [{ _id: "packet", quantity: 4 }] : [] });
     },
     [`${base}/materials`]: route => json(route, { materials: [material] }),
+    [`${base}/materials/material-1`]: route => {
+      expect(route.request().method()).toBe("PATCH");
+      expect(route.request().postDataJSON()).toMatchObject({ name: "Jeera", unit: "g", reorderLevel: "1000", expectedUpdatedAt: material.updatedAt });
+      Object.assign(material, { name: "Jeera", unit: "g", balanceMilli: 750000, reorderMilli: 1000000, detailsVersion: 1 });
+      return json(route, { success: true });
+    },
     [`${base}/materials/history`]: route => json(route, { entries: [], total: 0, pageSize: 25 }),
     [`${base}/materials/material-1/movements`]: route => {
       expect(route.request().postDataJSON()).toMatchObject({ kind: "USAGE", quantity: "1.25" });
@@ -49,4 +55,31 @@ test("Admin adds batch stock and records raw material usage from Manufacturing",
   await page.getByRole("button", { name: "Deduct usage" }).click();
   await expect(page.getByText("1 material needs attention")).toBeVisible();
   await expect(page.getByRole("cell", { name: "0.75 kg" })).toBeVisible();
+  await page.getByRole("button", { name: "Edit material" }).click();
+  await page.getByLabel("Material name").fill("Jeera");
+  await page.getByLabel("Stock unit").selectOption("pieces");
+  await expect(page.getByRole("button", { name: "Save changes" })).toBeDisabled();
+  await page.getByLabel("Stock unit").selectOption("g");
+  await expect(page.getByLabel("Low-stock threshold (g)")).toHaveValue("1000");
+  await expect(page.getByText(/Available stock after saving: 750 g/)).toBeVisible();
+  await page.getByRole("button", { name: "Save changes" }).click();
+  await expect(page.getByRole("cell", { name: "750 g" })).toBeVisible();
+  await expect(page.getByRole("cell", { name: "Jeera" })).toBeVisible();
+});
+
+test("Manufacturing has independent employee access and blocks direct access without a grant", async ({ context, page }) => {
+  let permissions = { canManageProducts: true };
+  const network = await installFixtures(context, { role: "EMPLOYEE", overrides: {
+    "/employee/profile": route => route.fulfill({ json: { employee: { name: "Operator", status: "ACTIVE", permissions } } }),
+    "/products/manufacturing/dashboard": route => route.fulfill({ json: { products: [], priority: [] } }),
+    "/products/manufacturing/production": route => route.fulfill({ json: { entries: [], totals: [], total: 0, pageSize: 25 } }),
+  } });
+  await page.goto("/employee/manufacturing");
+  await expect(page.getByText("Access Restricted", { exact: true })).toBeVisible();
+  expect(network.requests.some(row => row.path.startsWith("/products/manufacturing"))).toBe(false);
+  permissions = { canManageManufacturing: true };
+  await page.reload();
+  await expect(page.getByRole("heading", { name: "What to produce first" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Manufacturing", exact: true }).first()).toBeVisible();
+  await expect(page.getByRole("button", { name: "Team details" })).toHaveCount(0);
 });

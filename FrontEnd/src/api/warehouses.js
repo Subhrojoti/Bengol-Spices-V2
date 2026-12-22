@@ -15,8 +15,8 @@ export const saveWarehouseStaff = async (id, role, staffId, body) =>
 export const changeWarehouseInventory = async (id, action, body) =>
   (await axiosInstance.post(`${path(id)}/inventory/${action}`, body)).data;
 
-export const downloadWarehouseInvoice = async (id, orderId, signal) => {
-  const reply = await axiosInstance.get(`${path(id)}/invoice/${encodeURIComponent(orderId)}`, { responseType: "blob", signal });
+export const downloadWarehouseInvoice = async (id, orderId, signal, params) => {
+  const reply = await axiosInstance.get(`${path(id)}/invoice/${encodeURIComponent(orderId)}`, { responseType: "blob", signal, params });
   if (signal.aborted) return;
   const url = URL.createObjectURL(reply.data);
   const anchor = document.createElement("a");

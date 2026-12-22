@@ -176,30 +176,76 @@ function Production({ revision, refresh }) {
   </>;
 }
 
-function RawMaterials({ revision, refresh }) {
-  const result = useRead("/materials", revision);
-  const definitions = useWrite(refresh);
-  const movements = useWrite(refresh);
-  const [materialId, setMaterialId] = useState("");
-  const [kind, setKind] = useState("PURCHASE");
-  const [editingId, setEditingId] = useState("");
-  const materials = result.data?.materials ?? [];
-  const selected = materials.find(row => row._id === materialId);
-  const editing = materials.find(row => row._id === editingId);
-  const low = materials.filter(row => row.balanceMilli <= row.reorderMilli);
-
-  const saveMaterial = event => {
+function MaterialEditor({ editing, refresh, close }) {
+  const [unit, setUnit] = useState(editing?.unit ?? "kg");
+  const write = useWrite(refresh);
+  const changed = editing && unit !== editing.unit;
+  const weightChange = changed && [unit, editing.unit].every(value => ["kg", "g"].includes(value));
+  const factor = weightChange ? (unit === "g" ? 1000 : 0.001) : 1;
+  const converted = (editing?.balanceMilli ?? 0) * factor;
+  const threshold = (editing?.reorderMilli ?? 0) * factor;
+  const incompatible = changed && !weightChange && editing.balanceMilli > 0;
+  const invalidBalance = !Number.isSafeInteger(converted);
+  const suggestThreshold = (!changed || weightChange) && Number.isSafeInteger(threshold) && threshold <= 1_000_000_000;
+  const save = event => {
     event.preventDefault();
     const form = event.currentTarget;
     const data = Object.fromEntries(new FormData(form));
-    const done = () => { form.reset(); setEditingId(""); };
-    if (editing) void definitions.save(`/materials/${editingId}/threshold`, data, "Threshold updated.", done, "patch");
-    else void definitions.save("/materials", data, "Raw material added.", done);
+    if (editing) {
+      void write.save(`/materials/${editing._id}`, { ...data, expectedUpdatedAt: editing.updatedAt }, "Material updated.", close, "patch");
+    } else {
+      void write.save("/materials", data, "Raw material added.", () => { form.reset(); setUnit("kg"); });
+    }
   };
+  return <section className={panel}>
+    <h2 className="break-words font-semibold text-slate-900">{editing ? `Edit ${editing.name}` : "Add a raw material"}</h2>
+    <form className="mt-3 space-y-3" onSubmit={save}>
+      <fieldset className="grid gap-3 sm:grid-cols-3" disabled={write.busy}>
+        <Field label="Material name"><input className={input} name="name" required maxLength={100} defaultValue={editing?.name} /></Field>
+        <Field label="Stock unit">
+          <select name="unit" className={input} value={unit} onChange={event => setUnit(event.target.value)}>
+            <option>kg</option><option>g</option><option>L</option><option>pieces</option>
+          </select>
+        </Field>
+        <Field label={`Low-stock threshold (${unit})`}>
+          <input key={unit} className={input} name="reorderLevel" type="number" min="0" max="1000000" step="0.001"
+            required defaultValue={suggestThreshold ? threshold / 1000 : ""} />
+        </Field>
+      </fieldset>
+      {changed && <p role="status" className="text-sm text-slate-700">
+        {incompatible ? "Stock must be zero to switch between weight, litres and pieces."
+          : invalidBalance ? "This balance cannot be converted exactly within the supported stock precision."
+          : `Available stock after saving: ${amount(converted / 1000, unit)}. Earlier purchases and usage keep their original units.`}
+      </p>}
+      {changed && !suggestThreshold && !incompatible && !invalidBalance && <p className="text-sm text-slate-600">Enter a new low-stock threshold in {unit}.</p>}
+      <SaveState state={write} />
+      <div className="flex gap-3">
+        <button className={button} disabled={write.busy || incompatible || invalidBalance}>{editing ? "Save changes" : "Add material"}</button>
+        {editing && <button type="button" disabled={write.busy} className="text-sm text-slate-600" onClick={close}>Cancel</button>}
+      </div>
+    </form>
+  </section>;
+}
+
+function RawMaterials({ revision, refresh }) {
+  const result = useRead("/materials", revision);
+  const movements = useWrite(refresh);
+  const [materialId, setMaterialId] = useState("");
+  const [kind, setKind] = useState("PURCHASE");
+  const [editing, setEditing] = useState(null);
+  const editor = useRef(null);
+  const [updated, setUpdated] = useState(false);
+  const materials = result.data?.materials ?? [];
+  const selected = materials.find(row => row._id === materialId);
+  const low = materials.filter(row => row.balanceMilli <= row.reorderMilli);
+
+  useEffect(() => {
+    if (editing) editor.current?.scrollIntoView({ block: "center" });
+  }, [editing]);
   const recordMovement = event => {
     event.preventDefault();
     const form = event.currentTarget;
-    if (selected) void movements.save(`/materials/${materialId}/movements`, { ...Object.fromEntries(new FormData(form)), kind },
+    if (selected) void movements.save(`/materials/${materialId}/movements`, { ...Object.fromEntries(new FormData(form)), kind, detailsVersion: selected.detailsVersion ?? 0 },
       kind === "PURCHASE" ? "Purchase recorded and balance updated." : "Usage recorded and balance updated.", () => form.reset());
   };
   return <>
@@ -211,51 +257,38 @@ function RawMaterials({ revision, refresh }) {
     </div>}
     <section className={panel}>
       <h2 className="font-semibold text-slate-900">Raw material stock</h2>
+      {updated && <p role="status" className="mt-2 text-sm text-emerald-700">Material updated.</p>}
       <ReadState result={result} />
       {result.data && <Table headers={["Material", "Available", "Low-stock threshold", "Status", "Action"]} empty="Add a material to start recording purchases."
         rows={materials.map(row => ({ id: row._id, cells: [
           row.name, amount(row.balanceMilli / 1000, row.unit), amount(row.reorderMilli / 1000, row.unit),
           row.balanceMilli <= row.reorderMilli ? <span className="font-semibold text-amber-800">{row.balanceMilli === 0 ? "Out of stock" : "Low stock"}</span> : "In stock",
-          <button type="button" disabled={definitions.busy} className="font-medium text-blue-700" onClick={() => setEditingId(row._id)}>Edit threshold</button>,
+          <button type="button" disabled={!!editing || movements.busy} className="font-medium text-blue-700 disabled:opacity-50"
+            onClick={() => { setEditing(row); setUpdated(false); }}>Edit material</button>,
         ] }))} />}
     </section>
-    <section className={panel}>
-      <h2 className="font-semibold text-slate-900">{editing ? `Low-stock threshold for ${editing.name}` : "Add a raw material"}</h2>
-      <form key={editingId} className="mt-3 space-y-3" onSubmit={saveMaterial}>
-        <fieldset className={fields} disabled={definitions.busy}>
-          {!editing && <>
-            <Field label="Material name"><input className={input} name="name" required maxLength={100} /></Field>
-            <Field label="Stock unit"><select name="unit" className={input}><option>kg</option><option>g</option><option>L</option><option>pieces</option></select></Field>
-          </>}
-          <Field label="Low-stock threshold">
-            <input className={input} name="reorderLevel" type="number" min="0" step="0.001" required defaultValue={editing ? editing.reorderMilli / 1000 : 0} />
-          </Field>
-        </fieldset>
-        <SaveState state={definitions} />
-        <div className="flex gap-3">
-          <button className={button} disabled={definitions.busy}>{editing ? "Save threshold" : "Add material"}</button>
-          {editing && <button type="button" disabled={definitions.busy} className="text-sm text-slate-600" onClick={() => setEditingId("")}>Cancel</button>}
-        </div>
-      </form>
-    </section>
+    <div ref={editor}>
+      <MaterialEditor key={editing?._id ?? "new"} editing={editing} close={() => setEditing(null)}
+        refresh={() => { setUpdated(Boolean(editing)); refresh(); }} />
+    </div>
     <section className={panel}>
       <h2 className="font-semibold text-slate-900">Record a purchase or usage</h2>
       <form className="mt-3 space-y-3" onSubmit={recordMovement}>
-        <fieldset className={fields} disabled={movements.busy}>
+        <fieldset className={fields} disabled={movements.busy || !!editing}>
           <Field label="Raw material"><select className={input} required value={materialId} onChange={event => setMaterialId(event.target.value)}>
             <option value="">Choose material</option>{materials.map(row => <option key={row._id} value={row._id}>{row.name} ({row.unit})</option>)}
           </select></Field>
           <Field label="Movement"><select className={input} value={kind} onChange={event => setKind(event.target.value)}>
             <option value="PURCHASE">Purchase</option><option value="USAGE">Usage</option>
           </select></Field>
-          <Field label={selected ? `Quantity (${selected.unit})` : "Quantity"}><input className={input} name="quantity" required type="number" min="0.001" step="0.001" /></Field>
-          {kind === "PURCHASE" && <Field label={`Purchase price per ${selected?.unit ?? "unit"} (₹)`}>
+          <Field key={`qty-${materialId}-${selected?.detailsVersion}`} label={selected ? `Quantity (${selected.unit})` : "Quantity"}><input className={input} name="quantity" required type="number" min="0.001" step="0.001" /></Field>
+          {kind === "PURCHASE" && <Field key={`price-${materialId}-${selected?.detailsVersion}`} label={`Purchase price per ${selected?.unit ?? "unit"} (₹)`}>
             <input className={input} name="unitCost" required type="number" min="0" step="0.01" />
           </Field>}
           <Field label="Supplier, reference or note"><input className={input} name="note" maxLength={200} /></Field>
         </fieldset>
         <SaveState state={movements} />
-        <button className={button} disabled={movements.busy || !selected}>{kind === "PURCHASE" ? "Record purchase" : "Deduct usage"}</button>
+        <button className={button} disabled={movements.busy || !selected || !!editing}>{kind === "PURCHASE" ? "Record purchase" : "Deduct usage"}</button>
       </form>
     </section>
     <History revision={revision} />

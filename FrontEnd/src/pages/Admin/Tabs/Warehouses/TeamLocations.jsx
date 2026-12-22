@@ -1,5 +1,7 @@
 import { lazy, Suspense, useEffect, useState } from "react";
 import { readWarehouse } from "../../../../api/warehouses";
+import useWarehouseData from "./useWarehouseData";
+import WarehouseReadState from "./WarehouseReadState";
 import { button, field } from "../Stores/storeFields";
 
 const DutyMap = lazy(() => import("../Agent/AgentDutyMap"));
@@ -12,11 +14,26 @@ const availability = { ON_DUTY: "On duty", OFF_DUTY: "Off duty", INACTIVE: "Inac
 const locationStates = { LIVE: "Live", LAST_KNOWN: "Last known", UNAVAILABLE: "No GPS reading", NOT_TRACKED: "GPS unavailable for delivery partners" };
 const memberKey = member => `${member.role}:${member.id}`;
 
+function MemberTrack({ id, member }) {
+  const request = useWarehouseData(id, `team-locations/${member.role}/${encodeURIComponent(member.shiftId)}/track`);
+  const track = request.data;
+  if (!track) return <WarehouseReadState request={request} />;
+  return <div className={`${panel} space-y-2`}>
+    <h2 className="font-semibold">{member.name} · Latest duty route</h2>
+    <p className="text-sm text-slate-600">{dateTime(track.shift.startedAt)} – {track.shift.endedAt ? dateTime(track.shift.endedAt) : "On duty"}</p>
+    {track.points.length ? <>
+      <p className="text-sm text-slate-600">{track.points.length} readings · {(track.metres / 1000).toFixed(2)} km estimated from recorded segments{track.truncated && " · Most recent readings"}</p>
+      <Suspense fallback={<p>Loading map…</p>}><DutyMap points={track.points} segments={track.segments} /></Suspense>
+    </> : <p>No retained GPS readings for this shift.</p>}
+  </div>;
+}
+
 export default function TeamLocations({ id }) {
   const [reply, setReply] = useState(null);
   const [error, setError] = useState("");
   const [selected, setSelected] = useState("");
   const [showMap, setShowMap] = useState(false);
+  const [trackKey, setTrackKey] = useState("");
   const [revision, refresh] = useState(0);
 
   useEffect(() => {
@@ -47,6 +64,7 @@ export default function TeamLocations({ id }) {
 
   const members = reply?.members || [];
   const visible = selected ? members.filter(member => memberKey(member) === selected) : members;
+  const tracked = !error && visible.find(member => member.shiftId && memberKey(member) === trackKey);
   const stateOf = member => error && member.locationState === "LIVE" ? "LAST_KNOWN" : member.locationState;
   const points = visible.filter(member => member.lastLocation).map(member => ({
     ...member.lastLocation, id: member.id, name: member.name, stale: stateOf(member) !== "LIVE",
@@ -54,7 +72,7 @@ export default function TeamLocations({ id }) {
 
   return <section className="min-w-0 space-y-4">
     <div className={`${panel} flex flex-wrap items-end gap-3`}>
-      <label className="min-w-0">Team member<select className={field} value={selected} onChange={event => setSelected(event.target.value)}>
+      <label className="min-w-0">Team member<select className={field} value={selected} onChange={event => { setSelected(event.target.value); setTrackKey(""); }}>
         <option value="">All team members</option>
         {members.map(member => <option key={memberKey(member)} value={memberKey(member)}>{member.name} · {member.role === "AGENT" ? "Agent" : "Delivery Partner"}</option>)}
       </select></label>
@@ -69,12 +87,16 @@ export default function TeamLocations({ id }) {
       <p className="mb-3 text-sm text-slate-600">Green markers are recent on-duty readings. Grey markers are last-known readings.</p>
       <Suspense fallback={<p>Loading map…</p>}><DutyMap points={points} /></Suspense>
     </div>}
+    {tracked && <MemberTrack key={`${tracked.shiftId}:${tracked.availability}:${tracked.lastLocation?.capturedAt}`} id={id} member={tracked} />}
     {reply && <div className={`${panel} grid gap-3 sm:grid-cols-2 xl:grid-cols-3`}>
       {visible.length ? visible.map(member => <article key={memberKey(member)} className="min-w-0 space-y-2 rounded-lg border border-slate-200 p-3">
         <h2 className="break-words font-semibold text-slate-900">{member.name}</h2>
         <p className="text-sm text-slate-600">{member.role === "AGENT" ? "Agent" : "Delivery Partner"} · {availability[member.availability]}</p>
         <p className={`text-sm font-medium ${stateOf(member) === "LIVE" ? "text-emerald-700" : "text-slate-700"}`}>{locationStates[stateOf(member)]}</p>
         {member.lastLocation && <p className="text-xs tabular-nums text-slate-600">{member.lastLocation.latitude.toFixed(5)}, {member.lastLocation.longitude.toFixed(5)} · Last update {dateTime(member.lastLocation.capturedAt)}</p>}
+        {member.shiftId && !error && <button className={button} aria-pressed={tracked === member} onClick={() => setTrackKey(tracked === member ? "" : memberKey(member))}>
+          {tracked === member ? "Hide route" : "View duty route"}
+        </button>}
       </article>) : <p className="text-sm text-slate-600">No members are assigned to this team.</p>}
     </div>}
   </section>;

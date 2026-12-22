@@ -61,7 +61,7 @@ import employeeRoutes from "../routes/employee.routes.js";
 import productRoutes from "../routes/product.routes.js";
 import notificationRoutes from "../routes/notification.routes.js";
 import { applyAgent } from "../controllers/agent.controller.js";
-import { agentLogin } from "../controllers/auth.controller.js";
+import { agentLogin, employeeLogin } from "../controllers/auth.controller.js";
 import { applyDuePayment, withLock } from "../services/payment.service.js";
 import { getSalesOverview, salesRanges } from "../services/dashboardSales.service.js";
 import { dashboardActivityRange, getDashboardActivity } from "../services/dashboardActivity.service.js";
@@ -255,6 +255,43 @@ test("a team's stock and catalogue rates are independent for sibling variants", 
   await waitForStoreRelease(s.consumerId);
 });
 
+test("team rates reject stale drafts, retain blocked prices and limit individual quotes to the selected member", async () => {
+  const warehouseId = "TM-0000000000000511";
+  const leader = await Employee.create({ employeeId: "RATE-E", name: "Leader", email: "rate@test.invalid", password: "hash" });
+  await Warehouse.create({ warehouseId, name: "Rate shop", teamLeader: leader.id });
+  const auth = jwt.sign({ id: leader.id, role: "EMPLOYEE" }, process.env.JWT_SECRET);
+  const a = await person("RATE-A", { warehouseId }), b = await person("RATE-B", { warehouseId });
+  const product = await Product.create({ name: "Test spice", title: "Spice", sku: "RATE-SPICE", price: 10, uom: "packet", stock: 2,
+    images: { front: { url: "f", publicId: "f" }, back: { url: "b", publicId: "b" } } });
+  const root = "/api/warehouses/" + warehouseId + "/rates";
+  const read = async (agent = "") => (await call(root + "?q=RATE-SPICE&agentId=" + agent, auth)).data;
+  const version = async agent => (await read(agent)).products[0].rateVersion;
+  const write = (agentId, prices, expectedVersion, requestId = id()) => call(root + "/" + product.id, auth, "PUT",
+    { agentId, prices, expectedVersion, requestId });
+  const original = await version("");
+  const initial = { retailerPrice: 15, horecaPrice: 18 };
+  const key = id();
+  assert.equal((await write("", initial, original, key)).status, 200);
+  assert.equal((await write("", initial, original, key)).data.alreadyProcessed, true);
+  assert.equal((await write("", { retailerPrice: 9 }, original)).status, 409);
+  assert.equal((await write(a.agentId, { retailerPrice: 16 }, await version(a.agentId))).status, 200);
+  assert.equal((await write(b.agentId, { retailerPrice: 17 }, await version(b.agentId))).status, 200);
+  assert.deepEqual((await read()).rates.map(row => row.agentId), [""]);
+  assert.deepEqual((await read(a.agentId)).rates.map(row => row.agentId).sort(), ["", a.agentId]);
+  const beforeBlock = await version("");
+  await Product.updateOne({ _id: product._id }, { blockedStoreTypes: ["HORECA"] });
+  assert.equal((await write("", { retailerPrice: 20 }, beforeBlock)).status, 409);
+  assert.equal((await write("", { retailerPrice: 20 }, await version(""))).status, 200);
+  const frozen = await version(a.agentId);
+  await Product.updateOne({ _id: product._id }, { blockedStoreTypes: [] });
+  assert.deepEqual((await read()).rates[0].prices, { retailerPrice: 20, horecaPrice: 18 });
+  assert.equal((await write(a.agentId, { retailerPrice: 33 }, frozen)).status, 409);
+  const prior = await version(a.agentId);
+  await Agent.updateOne({ _id: a._id }, { accessStatus: "DEACTIVATED" });
+  assert.equal((await write(a.agentId, { retailerPrice: 34 }, prior)).status, 404);
+  assert.equal((await call(root + "?agentId=" + a.agentId, auth)).status, 400);
+});
+
 test("team catalogue quotes current scoped rates, variant availability and the same rate used in checkout", async () => {
   const salesAgent = await person("TCAT-AGENT"), otherAgent = await person("TCAT-OTHER");
   const store = await shop("TCAT-STORE", salesAgent);
@@ -283,6 +320,13 @@ test("team catalogue quotes current scoped rates, variant availability and the s
     { ...family, sku: "TCAT-2KG", packSize: "2 kg", status: "INACTIVE" },
   ]);
   await WarehouseStock.insertMany([small, chain, blocked].map(product => ({ warehouseId, product: product.id, available: 6 })));
+  const rateList = await call(root + "/rates?q=TCAT&category=" + encodeURIComponent(small.category), auth);
+  assert.equal(rateList.data.total, 4);
+  assert.ok(rateList.data.categories.includes(small.category));
+  const defaults = rateList.data.products.find(row => row.sku === small.sku).defaultRates;
+  assert.equal(defaults.horecaPrice, 20);
+  assert.equal(defaults.retailerPrice, 21);
+  assert.equal((await call(root + "/rates?q=TCAT&category=Unknown", auth)).data.total, 0);
   const save = (root, auth, product, prices, agentId = "") => call(`${root}/rates/${product.id}`, auth, "PUT", { prices, agentId, requestId: id() });
   assert.equal((await save(root, auth, small, { retailerPrice: 19 })).status, 200);
   assert.equal((await save(root, auth, small, { wholesalerPrice: 16 }, salesAgent.agentId)).status, 200);
@@ -835,6 +879,84 @@ test("manufacturing records batch stock once and ranks current stock against rec
   assert.deepEqual([entries[0].name, entries[0].quantity, entries[0].batchNumber, entries[0].mrpPaise], [first.name, 4, "TEST-01", 3050]);
   assert.equal((await call(`${manufacturingPath}/production?period=this-month`, admin())).data.total, 1);
   assert.equal((await call(`${manufacturingPath}/production?period=previous-month`, admin())).data.total, 0);
+});
+
+test("Manufacturing and Teams grants save independently and apply on employee sign-in and revocation", async () => {
+  const credentials = { employeeId: "FACTORY-E", password: "Test-Employee-123" };
+  const staff = await Employee.create({ ...credentials, password: await bcrypt.hash(credentials.password, 4),
+    name: "Operator", email: "operator@test.invalid", permissions: { canManageProducts: true } });
+  const login = async () => {
+    const result = await call("/auth/employee/login", "", "POST", credentials);
+    assert.equal(result.status, 200);
+    return result.data.token;
+  };
+  const grants = (permissions, auth = admin()) => call("/admin/" + staff.employeeId + "/permissions", auth, "PUT", { permissions });
+  const route = manufacturingPath + "/materials";
+  const teams = "/api/warehouses/teams?summary=1";
+  const initial = await login();
+  assert.equal((await call(route, initial)).status, 403);
+  assert.equal((await grants({ canManageManufacturing: true }, initial)).status, 403);
+  assert.equal((await grants({ canOperateTeamOrders: true })).status, 400);
+  assert.equal((await grants({ canViewTeamDetails: true })).status, 200);
+  assert.equal((await grants({ canOperateTeamOrders: true })).status, 200);
+  assert.equal((await call(teams, initial)).data.viewer, true);
+  assert.equal((await call(route, initial)).status, 403);
+  assert.equal((await grants({ canManageManufacturing: true })).status, 200);
+  const auth = await login();
+  const permissions = (await call("/employee/profile", auth)).data.employee.permissions;
+  for (const key of ["canManageProducts", "canViewTeamDetails", "canManageManufacturing"]) assert.equal(permissions[key], true);
+  assert.equal((await call(teams, auth)).data.viewer, true);
+  assert.equal((await call(manufacturingPath + "/dashboard", auth)).status, 200);
+  const material = await call(route, auth, "POST", { name: "Labels", unit: "pieces", reorderLevel: 1 });
+  assert.equal(material.status, 201);
+  const path = route + "/" + material.data._id;
+  const update = { requestId: id(), expectedUpdatedAt: material.data.updatedAt, name: "Bottle labels", unit: "kg", reorderLevel: 2 };
+  assert.equal((await call(path, auth, "PATCH", update)).status, 200);
+  assert.equal((await AdminAudit.findOne({ requestId: update.requestId })).actor.role, "EMPLOYEE");
+  assert.equal((await grants({ canViewTeamDetails: false })).status, 200);
+  assert.equal((await Employee.findById(staff._id)).permissions.canOperateTeamOrders, false);
+  assert.equal((await call(teams, auth)).status, 403);
+  assert.equal((await call(route, auth)).status, 200);
+  assert.equal((await grants({ canManageManufacturing: false })).status, 200);
+  assert.equal((await call(path, auth, "PATCH", update)).status, 403);
+  assert.equal((await call(manufacturingPath + "/production", auth, "POST", {})).status, 403);
+  await WarehouseMembership.create({ warehouseId: "WH-0000000000000082", employee: staff._id, active: true });
+  const directory = await call("/employee/all", admin());
+  assert.equal(directory.data.employees.find(row => row.employeeId === staff.employeeId).hasWarehouses, true);
+  assert.equal((await grants({ canViewTeamDetails: true })).status, 409);
+  assert.equal((await call(teams, auth)).status, 403);
+});
+
+test("raw material edits preserve stock and historical receipts and reject stale units", async () => {
+  const route = manufacturingPath + "/materials", auth = admin();
+  const create = name => call(route, auth, "POST", { name, unit: "kg", reorderLevel: 1 });
+  const original = (await create("Cumin")).data;
+  await create("Salt");
+  const path = route + "/" + original._id;
+  const purchase = { requestId: id(), kind: "PURCHASE", quantity: "1.125", unitCost: "100" };
+  const move = body => call(path + "/movements", auth, "POST", body);
+  const read = async () => (await call(route, auth)).data.materials.find(row => row._id === original._id);
+  assert.equal((await move(purchase)).status, 201);
+  const edit = (row, extra = {}) => call(path, auth, "PATCH", { name: "Cumin seeds", unit: "g", reorderLevel: 1000,
+    expectedUpdatedAt: row.updatedAt, requestId: id(), ...extra });
+  assert.equal((await edit(original)).status, 409);
+  const current = await read();
+  assert.equal((await edit(current, { unit: "L" })).status, 409);
+  assert.equal((await edit(current, { name: "  SALT " })).status, 409);
+  assert.equal((await edit(current, { unit: "invalid" })).status, 400);
+  const requestId = id();
+  assert.equal((await edit(current, { requestId })).status, 200);
+  assert.equal((await edit(current, { requestId })).data.alreadyProcessed, true);
+  const converted = await read();
+  assert.deepEqual([converted.name, converted.unit, converted.balanceMilli, converted.reorderMilli], ["Cumin seeds", "g", 1125000, 1000000]);
+  assert.equal((await move(purchase)).status, 201);
+  assert.equal((await move({ ...purchase, requestId: id() })).status, 409);
+  assert.equal((await call(path + "/threshold", auth, "PATCH", { reorderLevel: 1 })).status, 409);
+  const [receipt] = (await call(route + "/history", auth)).data.entries;
+  assert.deepEqual([receipt.name, receipt.unit, receipt.quantity, receipt.totalCostPaise], ["Cumin", "kg", 1.125, 11250]);
+  assert.equal((await move({ kind: "USAGE", quantity: "0.125", requestId: id(), detailsVersion: converted.detailsVersion })).status, 201);
+  assert.equal((await edit(await read(), { unit: "kg" })).status, 409);
+  assert.equal((await read()).balanceMilli, 1124875);
 });
 
 test("manufacturing tracks purchase prices and prevents concurrent material overuse", async () => {
@@ -2204,6 +2326,7 @@ before(async () => {
   const app = express();
   app.use("/webhooks/razorpay", deliveryQrWebhookRoutes);
   app.use(express.json());
+  app.post("/auth/employee/login", employeeLogin);
   app.use("/api/warehouses", warehouseRoutes);
   app.use("/admin", adminRoutes); app.use("/agent/orders", orderRoutes); app.use("/agent/store", storeRoutes);
   app.use("/returns", returnRoutes); app.use("/api/invoice", invoiceRoutes); app.use("/agent", agentRoutes);
@@ -5097,6 +5220,12 @@ test("team location monitoring is opt-in and only shows retained fixes for the c
   assert.equal(result.status, 200, JSON.stringify(result.data));
   const rows = new Map(result.data.members.map(row => [row.id, row]));
   assert.equal(rows.get(live.agentId).locationState, "LIVE");
+  const track = url + "/AGENT/" + rows.get(live.agentId).shiftId + "/track";
+  assert.equal((await call(track, auth)).data.points.length, 1);
+  assert.equal((await call(track.replace("/AGENT/", "/DELIVERY_PARTNER/"), auth)).status, 403);
+  assert.equal((await call(track, admin())).status, 200);
+  const hidden = await AgentDuty.findOne({ agentId: departed.agentId });
+  assert.equal((await call(url + "/AGENT/" + hidden.id + "/track", auth)).status, 404);
   assert.equal(rows.get(stale.agentId).locationState, "LAST_KNOWN");
   assert.equal(rows.get(closed.agentId).availability, "OFF_DUTY");
   assert.equal(rows.get(closed.agentId).locationState, "LAST_KNOWN");
@@ -5106,6 +5235,7 @@ test("team location monitoring is opt-in and only shows retained fixes for the c
   assert.equal((await call(`/api/warehouses/${otherTeam}/team-locations`, auth)).status, 404);
   assert.equal((await call(`/api/warehouses/${warehouseId}/agent-duty`, auth)).status, 403);
   await Warehouse.updateOne({ warehouseId }, { $set: { teamGrants: {} } });
+  assert.equal((await call(track, auth)).status, 403);
   assert.equal((await call(url, auth)).status, 403);
 });
 
@@ -5484,6 +5614,20 @@ test("selected invoice exports recheck all filters and permissions across pages 
   const archive = Buffer.from(await teamZip.arrayBuffer());
   assert.match(archive.toString("latin1"), /SEL-TEAM/);
   assert.doesNotMatch(archive.toString("latin1"), /SEL-OTHER-TEAM|SEL-FIRST/);
+  const history = "billView=MEMBER_HISTORY&agentId=" + agent.agentId;
+  assert.equal((await call(scoped + "?" + history, teamAuth)).status, 403);
+  await Warehouse.updateOne({ warehouseId: team }, { teamGrants: { canViewBills: true, canViewTeamOrderHistory: true } });
+  assert.equal((await call(scoped + "?billView=MEMBER_HISTORY", teamAuth)).status, 400);
+  assert.equal((await call(scoped + "?billView=MEMBER_HISTORY&agentId=" + outsider.agentId, teamAuth)).status, 400);
+  const oldBills = await call(scoped + "/selection?" + history, teamAuth);
+  assert.deepEqual(new Set(oldBills.data.invoiceIds), new Set([teamBill, first, earlier, delivered]));
+  const historyZip = await download(scoped + "/download?format=zip&" + history, teamAuth, [first, teamBill, hiddenTeamBill, cancelled]);
+  assert.equal(historyZip.headers.get("x-invoices-included"), "2");
+  await historyZip.arrayBuffer();
+  const individual = "/api/warehouses/" + team + "/invoice/";
+  assert.equal((await call(individual + "SEL-FIRST?" + history, teamAuth)).status, 200);
+  assert.equal((await call(individual + "SEL-OUTSIDE?" + history, teamAuth)).status, 404);
+  assert.equal((await call(individual + "SEL-CANCELLED?" + history, teamAuth)).status, 404);
 
   const copyPages = PDFDocument.prototype.copyPages;
   PDFDocument.prototype.copyPages = async function (...args) {
@@ -5547,6 +5691,53 @@ test("team moves preserve pending orders, pickups and store access and leaderboa
   assert.equal(ranking.status, 200, JSON.stringify(ranking.data));
   assert.deepEqual(ranking.data.agents.map(row => [row.agentId, row.sales]), [[a.agentId, 125]]);
   assert.deepEqual(ranking.data.partners.map(row => [row.id, row.delivered]), [[String(driver._id), 1]]);
+});
+
+test("team earlier order changes require separate grants, use current members and release the original stock once", async () => {
+  const warehouseId = "TM-00000000000004E1", previous = "TM-00000000000004E2";
+  const lead = await Employee.create({ employeeId: "PAST-E", name: "Leader", email: "past@test.invalid", password: "hash" });
+  const auth = jwt.sign({ id: lead.id, role: "EMPLOYEE", employeeId: lead.employeeId }, process.env.JWT_SECRET);
+  const grants = { canViewTeamOrderHistory: true, canGetAllOrders: true, canAssignDelivery: true, canCancelOrders: true, canViewStores: true };
+  await Warehouse.create({ warehouseId, name: "Current", teamLeader: lead.id, teamGrants: grants });
+  const a = await person("PAST-A", { warehouseId }), b = await person("PAST-B", { warehouseId: previous });
+  const store = await shop("PAST-S", a);
+  await shop("PAST-TRANSFER", a, { currentAgentId: b.agentId });
+  const driver = await partner("PAST-DRIVER");
+  await DeliveryPartner.updateOne({ _id: driver._id }, { warehouseId });
+  const product = new mongoose.Types.ObjectId();
+  await WarehouseStock.create({ warehouseId: previous, product, available: 3 });
+  await rawOrder("PAST-ORDER", store, a, { warehouseId: previous, status: "CONFIRMED",
+    products: [{ productId: product, name: "Spice", quantity: 2, unitPrice: 50, totalPrice: 100, uom: "packet" }] });
+  await rawOrder("PAST-WH", store, a, { warehouseId: "WH-0000000000000001", status: "CONFIRMED" });
+  const root = "/api/warehouses/" + warehouseId;
+  const stores = await call(root + "/stores?storeView=REGISTERED", auth);
+  assert.equal(stores.data.total, 2);
+  assert.equal(stores.data.stores.find(row => row.consumerId === "PAST-TRANSFER").phone, undefined);
+  const path = root + "/order-history/" + a.agentId + "/PAST-ORDER";
+  const assign = url => call(url + "/assign", auth, "PUT", { partnerId: driver.id });
+  const cancel = () => call(path + "/cancel", auth, "PUT", { reason: "Office cancellation" });
+  assert.equal((await assign(path)).status, 403);
+  assert.equal((await cancel()).status, 403);
+  await Warehouse.updateOne({ warehouseId }, { teamGrants: { ...grants, canModifyTeamOrderHistory: true } });
+  assert.equal((await assign(path.replace("PAST-ORDER", "PAST-WH"))).status, 404);
+  assert.equal((await assign(path.replace(a.agentId, b.agentId))).status, 404);
+  const alien = await partner("PAST-OTHER");
+  assert.equal((await call(path + "/assign", auth, "PUT", { partnerId: alien.id })).status, 404);
+  const result = await assign(path);
+  assert.equal(result.status, 200, JSON.stringify(result.data));
+  await waitForStoreRelease(store.consumerId);
+  await Agent.updateOne({ _id: a._id }, { warehouseId: previous });
+  assert.equal((await cancel()).status, 404);
+  assert.equal((await call(root + "/order-history", auth)).data.total, 0);
+  assert.equal((await call(root + "/stores?storeView=REGISTERED", auth)).data.total, 0);
+  assert.equal((await WarehouseStock.findOne({ warehouseId: previous, product })).available, 3);
+  await Agent.updateOne({ _id: a._id }, { warehouseId });
+  await waitForStoreRelease(store.consumerId);
+  assert.equal((await cancel()).status, 200);
+  await waitForStoreRelease(store.consumerId);
+  assert.equal((await cancel()).status, 400);
+  assert.equal((await WarehouseStock.findOne({ warehouseId: previous, product })).available, 5);
+  assert.equal((await Order.findOne({ orderId: "PAST-ORDER" })).warehouseId, previous);
 });
 
 test("team mapping is roster-bound, controls confirmation and stays separate from Main and viewers", async () => {
@@ -5615,6 +5806,15 @@ test("team mapping is roster-bound, controls confirmation and stays separate fro
     { assigned: false, expectedRevision: 0, requestId: id() })).status, 200);
   assert.deepEqual((await call(path, auth)).data.mappings, []);
   assert.equal(String((await Order.findOne({ orderId: "MAP-ORDER" })).delivery.partnerId), driver.id);
+  await Employee.updateOne({ _id: viewer.id }, { "permissions.canConfirmOrders": true, "permissions.canViewDeliveryCodes": true });
+  assert.equal((await call(root + "/delivery-codes", read)).status, 403);
+  await Employee.updateOne({ _id: viewer.id }, { "permissions.canOperateTeamOrders": true });
+  assert.equal((await call(root + "/delivery-codes", read)).status, 200);
+  assert.equal((await call(root + "/dispatch-mappings", read)).status, 403);
+  await rawOrder("MAP-DELEGATED", store, a, { warehouseId, status: "PLACED" });
+  const delegated = await call(root + "/orders/MAP-DELEGATED/confirm", read, "PUT", {});
+  assert.equal(delegated.status, 200, JSON.stringify(delegated.data));
+  assert.equal((await call(root + "/orders/MAP-DELEGATED/cancel", read, "PUT", { reason: "No grant" })).status, 403);
   await Warehouse.updateOne({ warehouseId }, { teamGrants: { canGetAllOrders: true } });
   assert.equal((await call(path, auth, "PUT", body)).status, 403);
   await Employee.updateOne({ _id: viewer.id }, { "permissions.canViewTeamDetails": false });
@@ -5685,6 +5885,9 @@ test("delivery duty protects identity, GPS, office location grants, team scope a
   const members = (await call("/api/warehouses/" + warehouseId + "/team-locations", read)).data.members;
   assert.deepEqual(members.map(row => row.id), [driver.id]);
   assert.equal(members[0].locationState, "LIVE");
+  const driverTrack = "/api/warehouses/" + warehouseId + "/team-locations/DELIVERY_PARTNER/" + members[0].shiftId + "/track";
+  assert.equal((await call(driverTrack, read)).data.points.length, 1);
+  assert.equal((await call(driverTrack, admin())).status, 200);
   const teamDuty = "/api/warehouses/" + warehouseId + "/delivery-duty";
   assert.equal((await call(teamDuty, read)).status, 403);
   await Warehouse.updateOne({ warehouseId }, { teamGrants: { canViewDeliveryAttendance: true } });

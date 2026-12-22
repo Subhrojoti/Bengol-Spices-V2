@@ -29,6 +29,7 @@ const Agent = lazy(() => import("../pages/Admin/Tabs/Agent/Agent"));
 const StoreManagement = lazy(() => import("../pages/Admin/Tabs/Stores/StoreManagement"));
 const Warehouses = lazy(() => import("../pages/Admin/Tabs/Warehouses/Warehouses"));
 const Teams = lazy(() => import("../pages/Admin/Tabs/Warehouses/Teams"));
+const Manufacturing = lazy(() => import("../pages/Admin/Tabs/Manufacturing/Manufacturing"));
 const AgentDuty = lazy(() => import("../pages/Admin/Tabs/Agent/AgentDuty"));
 const PaymentInfo = lazy(() => import("../pages/Admin/Tabs/PaymentInfo/PaymentInfo"));
 const Targets = lazy(() => import("../pages/Admin/Tabs/Targets/Targets"));
@@ -95,6 +96,7 @@ export const employeeRoutes = [
     component: OrderManagement,
   },
   { label: "Stores", path: "stores", group: "Operations", icon: StorefrontIcon, permission: ["canViewStores", "canReviewStoreChanges"], component: StoreManagement },
+  { label: "Manufacturing", path: "manufacturing", group: "Operations", icon: Inventory2Icon, component: Manufacturing, permission: "canManageManufacturing" },
   { label: "Warehouses", path: "warehouses/*", navigationPath: "warehouses", group: "Operations", icon: Inventory2Icon, component: Warehouses, warehouseMembership: true },
   { label: "Team details", path: "teams/*", navigationPath: "teams", group: "Operations", icon: Inventory2Icon, component: Teams, teamOnly: true, mainOnly: true },
   { label: "Attendance & Live Tracking", path: "agent-duty", group: "People", icon: Groups3Icon, component: AgentDuty, permission: ["canViewAgentAttendance", "canViewDeliveryAttendance"], mainOnly: true },
