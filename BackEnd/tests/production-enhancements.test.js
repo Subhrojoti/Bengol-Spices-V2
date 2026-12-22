@@ -1401,7 +1401,9 @@ test("delivery planning includes only the partner's assigned workload and subtra
 test("delivery store search sources enforce assignment and warehouse scope while preserving authorized history", async () => {
   const north = "WH-0000000000000001", south = "WH-0000000000000002";
   const a = await person("SEARCH-NORTH", { warehouseId: north }), b = await person("SEARCH-SOUTH", { warehouseId: south });
-  const s = await shop("SEARCH-STORE", a, { storeName: "North Market", ownerName: "North Owner", phone: "9123456789" });
+  const photoUrl = "https://example.invalid/north.jpg";
+  const s = await shop("SEARCH-STORE", a, { storeName: "North Market", ownerName: "North Owner", phone: "9123456789",
+    image: { url: photoUrl, publicId: "private-identifier" } });
   const foreign = await shop("SEARCH-OTHER", b, { storeName: "Private South Contact", phone: "9333333333" });
   const assigned = await partner("SEARCH-P"), other = await partner("SEARCH-OTHER-P");
   await DeliveryPartner.updateOne({ _id: assigned._id }, { $set: { warehouseId: north } });
@@ -1428,6 +1430,8 @@ test("delivery store search sources enforce assignment and warehouse scope while
   assert.equal(active.status, 200);
   assert.deepEqual(active.data.data.map(row => row.orderId).sort(), ["SEARCH-ONE", "SEARCH-TWO"]);
   assert(active.data.data.every(row => row.store.ownerName === "North Owner"));
+  assert(active.data.data.every(row => row.store.image.url === photoUrl));
+  assert.doesNotMatch(JSON.stringify(active.data), /private-identifier|deliveryCode/);
   assert.deepEqual((await call(route + "&orderId=SEARCH-WRONG-WAREHOUSE", auth)).data.data, []);
   assert.deepEqual((await call(route + "&orderId=SEARCH-OTHER-PARTNER", auth)).data.data, []);
   const wrongHistory = "/delivery-partner/orders/SEARCH-WRONG-WAREHOUSE/payments";
@@ -1451,11 +1455,14 @@ test("delivery store search sources enforce assignment and warehouse scope while
   const returns = await call("/returns/delivery/assigned", auth);
   assert.deepEqual(returns.data.data.map(row => row.returnId), ["SEARCH-PICKUP"]);
   assert.equal(returns.data.data[0].storeDetails.phone, "9123456789");
+  assert.equal(returns.data.data[0].storeDetails.photoUrl, photoUrl);
   assert.deepEqual((await call("/returns/delivery/assigned?returnId=SEARCH-WRONG-PICKUP", auth)).data.data, []);
 
   await Store.updateOne({ _id: s._id }, { $set: { currentAgentId: b.agentId, storeName: "New South Name", phone: "9444444444" } });
   const moved = await call(route + "&orderId=SEARCH-ONE", auth);
   assert.equal(moved.data.data[0].store, null);
+  assert.equal(moved.data.data[0].storePhotoUrl, undefined);
+  assert.equal((await call("/returns/delivery/assigned", auth)).data.data[0].storeDetails.photoUrl, undefined);
   assert.equal(moved.data.data[0].deliveryAddress.storeName, "North Market");
   const history = (await call("/delivery-partner/history", auth)).data.data;
   assert.deepEqual(history.deliveredOrders.map(row => row.orderId), ["SEARCH-FORMER"]);
@@ -5167,7 +5174,8 @@ test("Main dispatch can assign team delivery partners without exposing direct-ag
   const auth = jwt.sign({ id: String(leader._id), role: "EMPLOYEE" }, process.env.JWT_SECRET);
   await Warehouse.create({ warehouseId, name: "Dispatch team", teamLeader: leader._id, teamGrants: { canViewTeamOrderHistory: true } });
   const a = await person("SHARE-DIRECT");
-  const store = await shop("SHARE-STORE", a);
+  const photoUrl = "https://example.invalid/shared-store.jpg";
+  const store = await shop("SHARE-STORE", a, { image: { url: photoUrl, publicId: "shared-private-id" } });
   const driver = await partner("SHARE-TEAM-DRIVER");
   const warehouseDriver = await partner("SHARE-WAREHOUSE-DRIVER");
   await DeliveryPartner.updateOne({ _id: driver._id }, { $set: { warehouseId } });
@@ -5189,6 +5197,18 @@ test("Main dispatch can assign team delivery partners without exposing direct-ag
   assert.deepEqual(delivered.data.data.map(row => row.orderId).sort(), ["SHARE-AUTO", "SHARE-MANUAL"]);
   assert.equal((await call(`/api/warehouses/${warehouseId}/order-history`, auth)).data.total, 0);
   assert.equal(await Order.countDocuments({ agentId: a.agentId, warehouseId: null, "delivery.partnerId": driver._id }), 2);
+  assert(delivered.data.data.every(row => row.store === null && row.storePhotoUrl === photoUrl));
+  assert.doesNotMatch(JSON.stringify(delivered.data), /shared-private-id|deliveryCode/);
+  const detailRoute = "/delivery-partner/orders?view=mobile-planning&orderId=SHARE-MANUAL";
+  assert.equal((await call(detailRoute, partnerToken(driver))).data.data[0].storePhotoUrl, photoUrl);
+  const replacement = await partner("SHARE-NEW-DRIVER");
+  await Order.updateOne({ orderId: "SHARE-MANUAL" }, { $set: { "delivery.partnerId": replacement._id } });
+  assert.deepEqual((await call(detailRoute, partnerToken(driver))).data.data, []);
+  assert.equal((await call(detailRoute, partnerToken(replacement))).data.data[0].store.image.url, photoUrl);
+  await Order.updateOne({ orderId: "SHARE-AUTO" }, { $set: { status: "DELIVERED" } });
+  const history = await call("/delivery-partner/history?orderId=SHARE-AUTO", partnerToken(driver));
+  assert.equal(history.data.data.deliveredOrders[0].store, null);
+  assert.equal(history.data.data.deliveredOrders[0].storePhotoUrl, undefined);
 });
 
 test("team location monitoring is opt-in and only shows retained fixes for the current team roster", async () => {

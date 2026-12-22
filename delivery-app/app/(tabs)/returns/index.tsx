@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
-import { View, Text, FlatList, Pressable } from "react-native";
+import { View, Text, FlatList } from "react-native";
+import { StoreStopCard } from "@/components/StorePhotoViewer";
 import { useRouter } from "expo-router";
 import { Undo2, MapPin } from "lucide-react-native";
 import { AppHeader } from "@/components/ui/AppHeader";
@@ -61,9 +62,10 @@ export default function ReturnsScreen() {
 function ReturnRow({ item }: { item: AssignedReturn }) {
   const router = useRouter();
   return (
-    <Pressable
+    <StoreStopCard
+      url={item.storeDetails?.photoUrl}
+      name={item.storeDetails?.storeName || item.returnId}
       onPress={() => router.push(`/returns/${item.returnId}`)}
-      className="rounded-2xl border border-sand bg-white p-4 active:opacity-80"
     >
       <View className="flex-row flex-wrap items-start justify-between gap-x-2 gap-y-1.5">
         <View className="max-w-full shrink">
@@ -85,6 +87,6 @@ function ReturnRow({ item }: { item: AssignedReturn }) {
       <Text className="mt-1.5 font-sans text-xs text-ink-500" numberOfLines={1}>
         Reason: {item.reason}
       </Text>
-    </Pressable>
+    </StoreStopCard>
   );
 }

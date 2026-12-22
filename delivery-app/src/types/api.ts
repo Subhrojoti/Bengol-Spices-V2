@@ -72,6 +72,8 @@ export interface AssignedOrder {
   agentName?: string;
   // Missing on a few older orders, and null if the store record was removed
   store?: PopulatedStore | null;
+  // An assigned Main/team stop may share just the photo without live contacts.
+  storePhotoUrl?: string;
   products: OrderProduct[];
   status: OrderStatus;
   delivery?: {
@@ -132,6 +134,7 @@ export type ReturnStatus =
   | "CANCELLED";
 
 export interface PickupStoreDetails {
+  photoUrl?: string;
   storeName?: string;
   ownerName?: string;
   phone?: string;

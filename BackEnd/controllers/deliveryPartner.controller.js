@@ -372,7 +372,7 @@ export const getMyAssignedOrders = async (req, res) => {
       .lean();
 
     const [, settings] = await Promise.all([
-      populatePartnerStores(orders, req.user.warehouseId ?? null),
+      populatePartnerStores(orders, req.user.warehouseId ?? null, { activeAssignment: withPlanning }),
       getDeliverySettings(),
     ]);
     if (withPlanning && orders.length) {

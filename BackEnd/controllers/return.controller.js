@@ -11,7 +11,7 @@ import { createNotification } from "../services/notification.service.js";
 import { withLock } from "../services/payment.service.js";
 import mongoose from "mongoose";
 import { managesStore, historyConsumerIds, mayReadStoreHistory } from "../services/storeAccess.service.js";
-import { pickupStoreSnapshot } from "../services/partnerDeliveryRead.service.js";
+import { pickupStoreSnapshot, populatePartnerStores } from "../services/partnerDeliveryRead.service.js";
 import { mainOrderLink, scopedOrderLink, warehouseFilter } from "../services/warehouseAccess.service.js";
 import { canContinuePartnerWork, partnerWorkScope } from "../services/teamScope.service.js";
 
@@ -246,18 +246,23 @@ export const getAssignedReturns = async (req, res) => {
       ...partnerWorkScope(req.user.warehouseId),
     })
       .select(
-        "orderId consumerId deliveryAddress orderLocation products._id products.name products.quantity products.uom products.image",
+        "orderId consumerId store warehouseId deliveryAddress orderLocation products._id products.name products.quantity products.uom products.image",
       )
       .lean() : [];
 
     // 4️⃣ Convert orders to map for fast lookup
     const orderMap = new Map(orders.map(order => [order.orderId, order]));
+    const pickupIds = new Set(returns.filter(ret => ret.status === "PICKUP_ASSIGNED").map(ret => ret.orderId));
+    await populatePartnerStores(orders.filter(order => pickupIds.has(order.orderId)), req.user.warehouseId ?? null,
+      { activeAssignment: true });
 
     // 5️⃣ Attach order details to return response
     const enrichedReturns = returns.flatMap((ret) => {
       const order = orderMap.get(ret.orderId);
       if (!order || order.consumerId !== ret.consumerId) return [];
       const storeDetails = pickupStoreSnapshot(order);
+      const photo = order.store?.image?.url || order.storePhotoUrl;
+      if (storeDetails && ret.status === "PICKUP_ASSIGNED" && photo) storeDetails.photoUrl = photo;
 
       // The refund (how much, by what method) is the office's business
       const { refund: _refund, items: selectedItems, ...details } = ret.toObject();

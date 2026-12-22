@@ -383,7 +383,7 @@ function DeliveryDetailScreen({ orderId }: { orderId: string }) {
               <Phone size={14} color={colors.ink[500]} />
               <Text className="font-sans text-xs text-ink-500">{order.store?.phone || order.deliveryAddress.phone}</Text>
             </View>
-            <StorePhotoViewer url={order.store?.image?.url} name={order.store?.storeName || order.deliveryAddress.storeName} />
+            <StorePhotoViewer url={order.store?.image?.url || order.storePhotoUrl} name={order.store?.storeName || order.deliveryAddress.storeName} />
 
             {awaitingDelivery ? (
               <View className="mt-4 flex-row items-center gap-2.5 rounded-2xl border border-saffron-600/25 bg-saffron-50 px-4 py-3">

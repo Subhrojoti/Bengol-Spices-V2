@@ -5,6 +5,7 @@ import { useLocalSearchParams, useRouter } from "expo-router";
 import { Store, MapPin, Phone, Navigation, Package, RefreshCcw } from "lucide-react-native";
 import { AppHeader } from "@/components/ui/AppHeader";
 import { Card } from "@/components/ui/Card";
+import { StorePhotoViewer } from "@/components/StorePhotoViewer";
 import { Button } from "@/components/ui/Button";
 import { ReturnStatusBadge } from "@/components/ui/Badge";
 import { LoadingState, ErrorState } from "@/components/ui/States";
@@ -138,6 +139,10 @@ function ReturnDetailScreen({ returnId }: { returnId: string }) {
                 </View>
               </>
             ) : null}
+
+            {ret.storeDetails?.photoUrl && (
+              <StorePhotoViewer url={ret.storeDetails.photoUrl} name={ret.storeDetails.storeName || ret.returnId} />
+            )}
 
             {ret.pickupLocation ? (
               <>

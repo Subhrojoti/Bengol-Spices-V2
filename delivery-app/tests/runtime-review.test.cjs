@@ -127,6 +127,45 @@ test('photo preview creates its large image only when opened and uses bounded na
   c.nodes().find(n=>n.props?.label==='Close photo').props.onPress();c.render(p);assert.equal(c.nodes().filter(n=>n.type===c.Image).length,1);
 });
 
+test('compact store photo handles missing images, failed transformations, retry and removal',()=>{
+  const c = component('../src/components/StorePhotoViewer.tsx', {
+    '@/utils/image': { sizedImage: (url, width) => url + '?width=' + width },
+  });
+  const props = { compact: true, name: 'Market', url: 'https://fixture.invalid/store.jpg' };
+  const find = type => c.nodes().find(node => node.type === type);
+  const full = () => c.nodes().find(node => node.props?.resizeMode === 'contain');
+  for (const url of [undefined, '', 'file:///private', 'invalid']) {
+    assert.equal(c.render({ ...props, url }), null);
+  }
+  c.render(props);
+  assert.equal(find(c.Image).props.source.uri, props.url + '?width=72');
+  find(c.Image).props.onError();
+  c.render(props);
+  assert.equal(find('Pressable').props.accessibilityLabel, 'View photo of Market');
+  find('Pressable').props.onPress();
+  c.render(props);
+  assert(find('Spinner'));
+  full().props.onError();
+  c.render(props);
+  assert.equal(full().props.source.uri, props.url);
+  full().props.onError();
+  c.render(props);
+  c.nodes().find(node => node.props?.label === 'Retry photo').props.onPress();
+  c.render(props);
+  full().props.onLoad();
+  c.render(props);
+  assert(!find('Spinner'));
+  find('Modal').props.onRequestClose();
+  c.render(props);
+  assert(!find('Modal'));
+  find('Pressable').props.onPress();
+  c.render(props);
+  assert.equal(c.render({ ...props, url: undefined }), null);
+  c.render({ ...props, url: 'https://fixture.invalid/replacement.jpg' });
+  assert(!find('Modal'));
+  assert(find(c.Image));
+});
+
 test('offline State choices support search and preserve a typed custom value',()=>{
   const {INDIA_STATES}=load('../src/utils/indiaStates.ts');assert.equal(INDIA_STATES.length,36);assert.equal(new Set(INDIA_STATES).size,36);
   let selected='';const c=component('../src/components/forms/ChoiceField.tsx');

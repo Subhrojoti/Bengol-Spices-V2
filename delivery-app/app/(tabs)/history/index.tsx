@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { MyCollections } from "@/components/payments/MyCollections";
-import { View, Text, FlatList, Pressable } from "react-native";
+import { View, Text, FlatList } from "react-native";
+import { StoreStopCard } from "@/components/StorePhotoViewer";
 import { useRouter } from "expo-router";
 import { History as HistoryIcon, MapPin } from "lucide-react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
@@ -102,9 +103,10 @@ export default function HistoryScreen() {
 function DeliveryHistoryRow({ order }: { order: AssignedOrder }) {
   const router = useRouter();
   return (
-    <Pressable
+    <StoreStopCard
+      url={order.store?.image?.url}
+      name={order.store?.storeName || order.deliveryAddress.storeName}
       onPress={() => router.push(`/deliveries/${order.orderId}`)}
-      className="rounded-2xl border border-sand bg-white p-4 active:opacity-80"
     >
       <View className="flex-row flex-wrap items-start justify-between gap-x-2 gap-y-1.5">
         <View className="max-w-full shrink">
@@ -119,7 +121,7 @@ function DeliveryHistoryRow({ order }: { order: AssignedOrder }) {
           {order.deliveryAddress.street}, {order.deliveryAddress.city}
         </Text>
       </View>
-    </Pressable>
+    </StoreStopCard>
   );
 }
 

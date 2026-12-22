@@ -3,6 +3,7 @@ import { View, Text, FlatList, Pressable, Modal } from "react-native";
 import { useRouter } from "expo-router";
 import { Truck, MapPin, Phone, TriangleAlert, ChevronRight, Filter, Package } from "lucide-react-native";
 import { AppHeader } from "@/components/ui/AppHeader";
+import { StoreStopCard } from "@/components/StorePhotoViewer";
 import { OrderStatusBadge } from "@/components/ui/Badge";
 import { LoadingState, ErrorState, EmptyState } from "@/components/ui/States";
 import { useAssignedOrders } from "@/hooks/useOrders";
@@ -196,9 +197,10 @@ function FilterChoice({ label, detail, checked, onPress }: { label: string; deta
 function DeliveryRow({ order, distanceKm }: { order: AssignedOrder; distanceKm: number | null }) {
   const router = useRouter();
   return (
-    <Pressable
+    <StoreStopCard
+      url={order.store?.image?.url || order.storePhotoUrl}
+      name={order.store?.storeName || order.deliveryAddress.storeName}
       onPress={() => router.push(`/deliveries/${order.orderId}`)}
-      className="rounded-2xl border border-sand bg-white p-4 active:opacity-80"
     >
       <View className="flex-row flex-wrap items-start justify-between gap-x-2 gap-y-1.5">
         <View className="max-w-full shrink">
@@ -229,6 +231,6 @@ function DeliveryRow({ order, distanceKm }: { order: AssignedOrder; distanceKm: 
         </View>
       ) : null}
       {order.products.length > 0 && order.products.every(item => item.remainingDeliveryQuantity === 0) && <Text className="mt-2 font-sans-semibold text-xs text-chili-700">Order returned · Awaiting office review</Text>}
-    </Pressable>
+    </StoreStopCard>
   );
 }
