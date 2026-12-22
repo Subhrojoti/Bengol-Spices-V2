@@ -356,7 +356,7 @@ export const getMyAssignedOrders = async (req, res) => {
     if (orderId !== undefined && (typeof orderId !== "string" || !orderId || orderId.length > 100)) {
       return res.status(400).json({ success: false, message: "Invalid order identifier" });
     }
-    if (withPlanning) res.setHeader("Cache-Control", "no-store");
+    res.setHeader("Cache-Control", "no-store");
     const orders = await Order.find({
       "delivery.partnerId": partnerId,
       ...partnerWorkScope(req.user.warehouseId),
@@ -372,7 +372,7 @@ export const getMyAssignedOrders = async (req, res) => {
       .lean();
 
     const [, settings] = await Promise.all([
-      populatePartnerStores(orders, req.user.warehouseId ?? null, { activeAssignment: withPlanning }),
+      populatePartnerStores(orders, req.user.warehouseId ?? null, { activeAssignment: true }),
       getDeliverySettings(),
     ]);
     if (withPlanning && orders.length) {

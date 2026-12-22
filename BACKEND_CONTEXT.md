@@ -5,9 +5,10 @@ Reviewed: **25 October 2026 (Asia/Calcutta)**. Repository HEAD at review:
 
 ## Purpose and scope
 
-**Delivery store photo preview (local).** The mobile planning list and order
-detail use the existing store.image.url. For an active assignment shared
-between Main and teams, the partner may receive storePhotoUrl alone when
+**Delivery store photo preview.** Both the original assigned-order endpoint
+and mobile planning list/detail return store.image.url for released apps.
+For an active assignment shared between Main and teams, the partner may
+receive a photo-only store object plus the storePhotoUrl alias when
 the store matches the order consumer ID and its manager belongs to the
 order or partner workspace. Live contacts and GPS retain their original
 scope. Assigned return pickups include storeDetails.photoUrl while awaiting
