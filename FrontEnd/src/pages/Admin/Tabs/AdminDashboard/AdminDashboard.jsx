@@ -362,6 +362,12 @@ export default function AdminDashboard() {
           ink="#c02f2f"
         />
       </div>
+      {periodSales.returnedOrderValue > 0 && (
+        <p className="text-xs text-slate-600">
+          These sales cards exclude {inr(periodSales.returnedOrderValue)} in fully returned orders
+          {" "}and {inr(periodSales.returnedDues)} in associated dues. Payment Info retains the original balances.
+        </p>
+      )}
       <p className="text-xs text-slate-500">Recorded refunds on returns requested in {meta?.year}: {inr(financials.totalRefund)} · All-time return rate: {n(orderStats.returnRate)}%.</p>
 
       {/* ===== COUNTS ===== */}

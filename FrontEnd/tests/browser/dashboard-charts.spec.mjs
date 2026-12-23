@@ -52,6 +52,24 @@ test("Team dashboard date and member filters update its cards and chart together
     request.query.includes("agentId=CHART-A") && request.query.includes("from=2026-10-20&to=2026-10-20"))).toBe(true);
 });
 
+test("attention distinguishes incomplete checks from an empty queue and shows both stock counts", async ({ context, page }) => {
+  let reads = 0;
+  await installFixtures(context, { overrides: {
+    "/admin/attention": route => route.fulfill({ json: { success: true, data: {
+      lowStock: ++reads === 1 ? { unavailable: true } : { count: 76, outOfStock: 48,
+        products: [{ name: "Test spice", packSize: "250g", stock: 0 }] },
+    } } }),
+  } });
+  await page.goto("/admin/dashboard");
+  await expect(page.getByText(/Some checks are unavailable/)).toBeVisible();
+  await expect(page.getByText("Nothing is waiting on you.")).toHaveCount(0);
+  await page.getByRole("button", { name: "Retry checks" }).click();
+  const link = page.getByRole("link", { name: /48 products are out of stock/ });
+  await expect(link).toContainText("28 products are running low");
+  await expect(link).toContainText("Test spice 250g");
+  await expect(link).toHaveAttribute("href", "/admin/allproducts");
+});
+
 test("dashboard separates included orders, recorded receipts and earlier dues when switching periods", async ({ context, page }) => {
   await installFixtures(context, { overrides: {
     [dashboard]: route => {
@@ -59,6 +77,7 @@ test("dashboard separates included orders, recorded receipts and earlier dues wh
       response.data.charts.activity = activity;
       response.data.salesOverview.monthly = { ...response.data.salesOverview.daily, ordersPlaced: 12,
         eligibleOrders: 10, earlierCollections: 500, recordedPayments: 8000, outstanding: 2000 };
+      response.data.salesOverview.allTime = { ...response.data.salesOverview.allTime, returnedOrderValue: 1902, returnedDues: 931 };
       return route.fulfill({ json: response });
     },
   } });
@@ -71,6 +90,7 @@ test("dashboard separates included orders, recorded receipts and earlier dues wh
   await periods.getByRole("button", { name: "All time" }).click();
   await expect(page.getByText("Includes ₹500 from earlier orders")).toHaveCount(0);
   await expect(page.getByText(/All time\. Collections use/)).toBeVisible();
+  await expect(page.getByText(/exclude ₹1,902 in fully returned orders and ₹931 in associated dues/)).toBeVisible();
 });
 
 test("office dashboard shows exact grouped bar data, MTD, date controls and an independently retryable chart", async ({ context, page }, testInfo) => {

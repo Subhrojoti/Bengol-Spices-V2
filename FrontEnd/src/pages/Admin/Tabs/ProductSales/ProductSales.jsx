@@ -27,7 +27,7 @@ import { getProductSales } from "../../../../api/services";
 import Pagination from "../../../../components/common/Pagination";
 import usePagination from "../../../../hooks/usePagination";
 import { useChartChrome } from "../../../../theme/useChartChrome";
-import { downloadCsv, fileDate } from "../../../../utils/csv";
+import { downloadCsv } from "../../../../utils/csv";
 import { quantityWithUnit } from "../../../../utils/uom";
 import { SALES_QUANTITY_FIELDS, salesQuantityLabels } from "../../../../utils/salesQuantities";
 import AgentStatusSelect from "../Orders/AgentStatusSelect";
@@ -390,14 +390,19 @@ export default function ProductSales({ warehouseId, warehouseName, canViewMember
   const [status, setStatus] = useState("loading");
   const [refreshing, setRefreshing] = useState(false);
   const [loadedQuery, setLoadedQuery] = useState(null);
-  const agentFilterKey = JSON.stringify(selectedAgents);
-  const reportQuery = JSON.stringify([warehouseId, memberHistory, from, to, groupBy, selectedAgents, productId]);
-  const staleReport = loadedQuery?.key !== reportQuery;
+  const dateError = !from || !to ? "Choose both dates to view sales."
+    : from > to ? "The start date must be on or before the end date."
+      : to > iso(indiaToday()) ? "Choose an end date no later than today in India." : "";
+  // Grouping changes the chart, not the set of orders. Leave the step
+  // controls available so a slower request can be superseded.
+  const reportQuery = JSON.stringify([warehouseId, memberHistory, from, to, selectedAgents, productId]);
+  const staleFilters = loadedQuery?.key !== reportQuery;
+  const staleReport = staleFilters || loadedQuery?.groupBy !== groupBy;
 
   const load = useCallback(
     async (isRefresh = false) => {
       const request = beginRequest();
-      if (!from || !to) { setRefreshing(false); return; }
+      if (dateError) { setRefreshing(false); return; }
 
       setRefreshing(true);
       if (!isRefresh) setStatus((prev) => (prev === "ready" ? "ready" : "loading"));
@@ -414,7 +419,7 @@ export default function ProductSales({ warehouseId, warehouseName, canViewMember
         }, { signal: request.signal }, warehouseId);
         if (!request.current()) return;
         setReport(res);
-        setLoadedQuery({ key: reportQuery, agentFilterKey, memberHistory });
+        setLoadedQuery({ key: reportQuery, groupBy, memberHistory });
         setStatus("ready");
       } catch (error) {
         if (!request.current()) return;
@@ -435,7 +440,7 @@ export default function ProductSales({ warehouseId, warehouseName, canViewMember
         if (request.current()) setRefreshing(false);
       }
     },
-    [from, to, groupBy, agentId, selectedAgents, productId, warehouseId, memberHistory, reportQuery, agentFilterKey, beginRequest, setSelectedAgents],
+    [from, to, groupBy, agentId, selectedAgents, productId, warehouseId, memberHistory, reportQuery, dateError, beginRequest, setSelectedAgents],
   );
 
   useEffect(() => {
@@ -500,7 +505,7 @@ export default function ProductSales({ warehouseId, warehouseName, canViewMember
   const productName = products.find((p) => p.productId === productId)?.name;
 
   const exportCsv = () => {
-    if (refreshing || staleReport) return;
+    if (refreshing || staleReport || dateError || status !== "ready") return;
     const count = downloadCsv(
       `product-sales-${warehouseId ? `${warehouseId}-` : ""}${memberHistory ? "member-history-" : ""}${from}-to-${to}${agentId ? `-${agentId}` : selectedAgents.length > 1 ? `-${selectedAgents.length}-agents` : ""}.csv`,
       [
@@ -592,7 +597,7 @@ export default function ProductSales({ warehouseId, warehouseName, canViewMember
               type="date"
               value={to}
               min={from || undefined}
-              max={fileDate()}
+              max={iso(indiaToday())}
               onChange={(e) => {
                 setPreset("custom");
                 setTo(e.target.value);
@@ -635,7 +640,7 @@ export default function ProductSales({ warehouseId, warehouseName, canViewMember
               onClick={() => { choosePreset("month"); setSelectedAgents([]); setProductId(""); setView("WORKSPACE"); }}>Reset filters</button>}
             <button
               onClick={exportCsv}
-              disabled={products.length === 0 || refreshing || staleReport}
+              disabled={products.length === 0 || refreshing || staleReport || Boolean(dateError) || status !== "ready"}
               className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-[13.5px] font-medium text-slate-700 transition hover:bg-slate-50 disabled:opacity-50">
               <Download size={14} />
               Export
@@ -662,7 +667,9 @@ export default function ProductSales({ warehouseId, warehouseName, canViewMember
         </p>
       </Card>
 
-      {switchingSalesView && status !== "error" ? (
+      {dateError ? (
+        <Card className="p-8 text-center text-sm text-slate-600" role="status">{dateError}</Card>
+      ) : switchingSalesView && status !== "error" ? (
         <Card className="p-8 text-center text-sm text-slate-600"><p role="status">Loading sales for this view…</p></Card>
       ) : status === "error" || !data ? (
         <Card className="p-12 text-center">
@@ -677,7 +684,7 @@ export default function ProductSales({ warehouseId, warehouseName, canViewMember
             Retry
           </button>
         </Card>
-      ) : (loadedQuery?.agentFilterKey !== agentFilterKey || reconciliation && (report.from !== from || report.to !== to || (report.productId || "") !== productId)) && from && to ? (
+      ) : staleFilters ? (
         <Card className="p-8 text-center text-sm text-slate-600" role="status">Loading sales for the selected filters…</Card>
       ) : (
         <>
@@ -772,7 +779,9 @@ export default function ProductSales({ warehouseId, warehouseName, canViewMember
               </div>
             </div>
 
-            {data.trend.length === 0 ? (
+            {staleReport ? (
+              <p role="status" className="grid h-64 place-items-center text-sm text-slate-500">Updating chart…</p>
+            ) : data.trend.length === 0 ? (
               <p className="py-14 text-center text-[14px] text-slate-400">
                 Nothing ordered or collected in this period.
               </p>

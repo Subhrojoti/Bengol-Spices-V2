@@ -5,6 +5,14 @@ Reviewed: **25 October 2026 (Asia/Calcutta)**. Repository HEAD at review:
 
 ## Purpose and scope
 
+**Admin reporting checks (24 December 2026).** The low-stock alert counts all
+active products below 10, including the full out-of-stock count. Only the
+preview is limited to five, with pack sizes for variants. An unavailable
+attention check now signals unavailable rather than implying zero work.
+Sales overview also reports returnedOrderValue and returnedDues to explain
+the gross activity retained in Payment Info but excluded under the existing
+full-return rule. These are informational fields. No balances are written.
+
 **Main dashboard (24 December 2026).** Stores follow the current manager's
 workspace even with named warehouses disabled. Active stores use store
 status independently of agent login access. The order card uses eligibleOrders

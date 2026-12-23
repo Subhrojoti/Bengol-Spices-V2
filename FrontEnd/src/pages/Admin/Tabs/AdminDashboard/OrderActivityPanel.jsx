@@ -131,7 +131,7 @@ export default function OrderActivityPanel({ initial, warehouseId, refreshing = 
     <header className="grid items-start gap-3 sm:grid-cols-[minmax(0,1fr)_auto]">
       <div>
         <h2 id={titleId} className="text-base font-semibold text-slate-800">Order Value &amp; Recorded Payments</h2>
-        <p className="mt-1 text-xs leading-relaxed text-slate-600">Grouped by order placement date. Recorded payments are saved on those orders and can include amounts awaiting verification.</p>
+        <p className="mt-1 text-xs leading-relaxed text-slate-600">Grouped by order placement date. This chart includes returned orders and excludes cancellations. Recorded payments can include amounts awaiting verification.</p>
       </div>
       <div className="flex flex-wrap gap-3">
         <label className="text-xs font-medium text-slate-700">Chart type

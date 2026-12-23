@@ -46,3 +46,51 @@ test("cash filters request the selected agent and clear old selections when date
   await expect(page.getByText("Approved in selected collections")).toBeVisible();
   await expect(page.getByRole("button", { name: "Approve selected" })).toHaveCount(0);
 });
+
+test("cash hides old totals and approval controls for a reversed range and recovers when corrected", async ({ page, context }) => {
+  const { requests } = await installFixtures(context);
+  await page.goto("/admin/cash-verification");
+  const pending = page.getByText("Waiting to be verified", { exact: true });
+  await expect(pending).toBeVisible();
+  await page.getByLabel("Collected from").fill("2026-10-11");
+  await page.getByLabel("Collected to").fill("2026-10-01");
+  await expect(page.getByText("The start date must be on or before the end date.")).toBeVisible();
+  await expect(pending).toHaveCount(0);
+  await expect(page.locator("main tbody tr")).toHaveCount(0);
+  await page.getByLabel("Collected to").fill("2026-10-30");
+  await expect(pending).toBeVisible();
+  expect(requests.some(r => r.path === "/admin/cash-payments" && r.query.includes("to=2026-10-01"))).toBe(false);
+});
+
+test("a cash decision changed by a live refresh requires reviewing the remaining batch", async ({ context, page }) => {
+  const main = "/admin/cash-payments";
+  let receipts = cash.slice(0, 2);
+  const { requests } = await installFixtures(context, { overrides: {
+    [main]: route => route.fulfill({ json: { ...fixtureResponse(main), data: receipts } }),
+  } });
+  await page.goto("/admin/cash-verification");
+  await page.locator("main thead input[type=checkbox]").check();
+  await page.getByRole("button", { name: "Approve selected" }).click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toContainText("Approve 2 payments");
+  receipts = [cash[1]];
+  await page.evaluate(() => window.dispatchEvent(new Event("live:cash-verification")));
+  await expect(dialog).toContainText("Approve 1 payment");
+  await dialog.getByRole("button", { name: "Approve", exact: true }).click();
+  await expect(dialog).not.toBeVisible();
+  await expect(page.getByText(/Payments changed or are refreshing/)).toBeVisible();
+  expect(requests.filter(request => request.method !== "GET")).toHaveLength(0);
+});
+
+test("product sales hides earlier figures and disables export while its date range is incomplete", async ({ page, context }) => {
+  await installFixtures(context);
+  await page.goto("/admin/product-sales");
+  const value = page.getByText("Collected sales", { exact: true }).first();
+  await expect(value).toBeVisible();
+  await page.getByLabel("From date", { exact: true }).fill("");
+  await expect(page.getByText("Choose both dates to view sales.")).toBeVisible();
+  await expect(value).not.toBeVisible();
+  await expect(page.getByRole("button", { name: "Export", exact: true })).toBeDisabled();
+  await page.getByRole("radio", { name: "This month" }).click();
+  await expect(value).toBeVisible();
+});

@@ -92,7 +92,7 @@ const ROWS = [
     icon: Banknote,
     tab: "cash-verification",
     title: (s) =>
-      `${inr(s.amount)} in cash from ${plural(s.count, "payment", "payments")} waiting to be verified`,
+      `${inr(s.amount)} from ${plural(s.count, "offline payment", "offline payments")} waiting to be verified`,
     detail: (s) =>
       s.late > 0
         ? `${plural(s.late, "has", "have")} waited more than ${s.lateAfterDays} days; agents are not credited until it is approved`
@@ -213,13 +213,17 @@ const ROWS = [
     tone: "action",
     icon: Boxes,
     tab: "allproducts",
-    title: (s) =>
-      s.outOfStock > 0 && s.outOfStock === s.count
-        ? `${plural(s.count, "product is", "products are")} out of stock`
-        : `${plural(s.count, "product is", "products are")} running low`,
+    title: (s) => {
+      const empty = n(s.outOfStock);
+      const low = s.count - empty;
+      return [
+        empty > 0 && `${plural(empty, "product is", "products are")} out of stock`,
+        low > 0 && `${plural(low, "product is", "products are")} running low`,
+      ].filter(Boolean).join(" · ");
+    },
     detail: (s) =>
       (s.products || [])
-        .map((p) => `${p.name} (${p.uom ? quantityWithUnit(n(p.stock), p.uom) : `${n(p.stock)} left`})`)
+        .map((p) => `${[p.name, p.packSize].filter(Boolean).join(" ")} (${p.uom ? quantityWithUnit(n(p.stock), p.uom) : `${n(p.stock)} left`})`)
         .join(" · ") + (s.count > (s.products || []).length ? " …" : ""),
   },
   {
@@ -286,7 +290,6 @@ export default function NeedsAttention({ refreshKey = 0 }) {
       })
       .catch((error) => {
         if (controller.signal.aborted) return;
-        // The dashboard itself still loads; this block simply stays away
         reportAdminError("Could not load what needs attention:", error);
         setFailed(true);
       });
@@ -295,7 +298,18 @@ export default function NeedsAttention({ refreshKey = 0 }) {
     return () => controller.abort();
   }, [refreshKey, liveTick]);
 
-  if (failed || !data) return null;
+  if (!failed && !data) return null;
+  const incomplete = failed || Object.values(data).some(section => section?.unavailable);
+  const warning = incomplete && (
+    <div role="status" className="flex flex-wrap items-center gap-2 px-5 py-3 text-sm text-slate-700">
+      <AlertTriangle size={16} className="text-amber-600" />
+      {failed ? "Could not load pending work." : "Some checks are unavailable. The list may be incomplete."}
+      <button type="button" onClick={() => setLiveTick(value => value + 1)} className="font-medium text-blue-700">
+        Retry checks
+      </button>
+    </div>
+  );
+  if (failed) return <Card>{warning}</Card>;
 
   const canOpen = (tab) => panel === "admin" || hasPermission(TAB_ACCESS[tab]);
 
@@ -320,6 +334,7 @@ export default function NeedsAttention({ refreshKey = 0 }) {
 
   // Nothing the signed-in person can see is waiting
   if (rows.length === 0) {
+    if (incomplete) return <Card>{warning}</Card>;
     if (Object.keys(data).length === 0) return null;
 
     return (
@@ -347,6 +362,7 @@ export default function NeedsAttention({ refreshKey = 0 }) {
         </span>
       </div>
 
+      {warning}
       <ul className="grid grid-cols-1 divide-y divide-slate-100 lg:grid-cols-2 lg:divide-y-0">
         {rows.map((row, index) => {
           const Icon = row.icon;

@@ -223,20 +223,21 @@ const sections = {
     load: async () => {
       const filter = { status: "ACTIVE", stock: { $lt: LOW_STOCK } };
 
-      const [count, products] = await Promise.all([
-        Product.countDocuments(filter),
-        Product.find(filter).select("name stock uom").sort({ stock: 1 }).limit(5).lean(),
+      // Count the entire set. Only the preview is limited to five variants.
+      const [{ totals, products }] = await Product.aggregate([
+        { $match: filter },
+        { $facet: {
+          totals: [{ $group: { _id: null, count: { $sum: 1 },
+            outOfStock: { $sum: { $cond: [{ $lte: ["$stock", 0] }, 1, 0] } } } }],
+          products: [{ $sort: { stock: 1, _id: 1 } }, { $limit: 5 },
+            { $project: { name: 1, packSize: 1, stock: 1, uom: 1 } }],
+        } },
       ]);
 
       return {
-        count,
-        outOfStock: products.filter((p) => !(p.stock > 0)).length,
-        products: products.map((p) => ({
-          _id: p._id,
-          name: p.name,
-          stock: p.stock,
-          uom: p.uom,
-        })),
+        count: totals[0]?.count ?? 0,
+        outOfStock: totals[0]?.outOfStock ?? 0,
+        products,
       };
     },
   },
@@ -277,13 +278,12 @@ export const getAttention = async (user) => {
     allowed(section.permissions),
   );
 
-  /* One section failing (a slow aggregate, say) must not blank the rest:
-     it is left out, and the others are still shown. */
+  // A failed check is different from a successful check with no pending work.
   const results = await Promise.all(
     visible.map(([key, section]) =>
       section.load().catch((error) => {
         console.error(`ATTENTION SECTION FAILED (${key}):`, error);
-        return null;
+        return { unavailable: true };
       }),
     ),
   );

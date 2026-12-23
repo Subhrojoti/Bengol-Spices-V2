@@ -82,9 +82,14 @@ export const getSalesOverview = async (now = new Date(), warehouseId = null, { a
         { $ne: ["$status", "CANCELLED"] },
         { $or: [{ $eq: [{ $size: "$returned" }, 0] }, { $gt: [{ $ifNull: [{ $arrayElemAt: ["$returned.refund.amount", 0] }, 0] }, 0] }] },
       ] } } },
+      { $set: { excludedReturn: { $and: [{ $not: ["$eligible"] }, { $ne: ["$status", "CANCELLED"] }] } } },
       { $facet: rangeFacet(ranges, "createdAt", {
         ordersPlaced: { $sum: 1 },
         eligibleOrders: { $sum: { $cond: ["$eligible", 1, 0] } },
+        // Gross activity and Payment Info retain these non-cancelled orders.
+        // Only the existing full-return rule excludes them from sales.
+        returnedOrderValue: { $sum: { $cond: ["$excludedReturn", "$totalAmount", 0] } },
+        returnedDues: { $sum: { $cond: ["$excludedReturn", "$dueAmount", 0] } },
         recordedPayments: { $sum: { $cond: ["$eligible", "$paidAmount", 0] } },
         orderValue: { $sum: { $cond: ["$eligible", "$totalAmount", 0] } },
         outstanding: { $sum: { $cond: ["$eligible", "$dueAmount", 0] } },
@@ -96,7 +101,8 @@ export const getSalesOverview = async (now = new Date(), warehouseId = null, { a
   const periods = Object.fromEntries(Object.entries(ranges).map(([key, range]) => {
     const rows = { ...(ordered[0]?.[key]?.[0] || {}), ...(unverified[0]?.[key]?.[0] || {}), ...(collected[0]?.[key]?.[0] || {}) };
     return [key, { from: range.start, to: range.end, ordersPlaced: rows.ordersPlaced || 0,
-      ...Object.fromEntries(["eligibleOrders", "recordedPayments", "earlierCollections", "collected", "orderValue", "outstanding", "awaitingVerification", "rejected"].map((field) => [field, round(rows[field])])) }];
+      ...Object.fromEntries(["eligibleOrders", "recordedPayments", "earlierCollections", "returnedOrderValue", "returnedDues",
+        "collected", "orderValue", "outstanding", "awaitingVerification", "rejected"].map((field) => [field, round(rows[field])])) }];
   }));
   return { ...periods, activeAgents, activeStores, timezone: "Asia/Kolkata", weekStartsOn: "MONDAY", generatedAt: now };
 };

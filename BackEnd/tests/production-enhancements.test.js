@@ -4311,6 +4311,28 @@ test("warehouse product sales restrict quantities and financial rows to authoriz
   assert.equal(mine.data.data.totals.quantity, 3);
 });
 
+test("Dashboard stock totals cover all active variants regardless of the preview limit and respect permissions", async () => {
+  await Product.collection.insertMany([0, 0, 0, 0, 0, 0, 0, 1, 9, 10, 100, 0].map((stock, index) => ({
+    sku: "CHECK-" + index, name: "Test spice", packSize: (index + 1) * 10 + "g",
+    status: index === 11 ? "INACTIVE" : "ACTIVE", stock, uom: "packet",
+  })));
+  const response = await call("/admin/attention", admin());
+  assert.equal(response.status, 200);
+  const { lowStock } = response.data.data;
+  assert.equal(lowStock.count, 9);
+  assert.equal(lowStock.outOfStock, 7);
+  assert.equal(lowStock.products.length, 5);
+  assert.ok(lowStock.products.every(product => product.packSize && product.stock === 0));
+  const employee = await Employee.create({ employeeId: "STOCK-CHECK", name: "Stock check", email: "stock-check@test.invalid",
+    password: "hash", permissions: { canViewDashboardSummary: true } });
+  const staff = jwt.sign({ id: String(employee._id), role: "EMPLOYEE", employeeId: employee.employeeId }, process.env.JWT_SECRET);
+  const restricted = await call("/admin/attention", staff);
+  assert.equal(restricted.status, 200);
+  assert.equal(restricted.data.data.lowStock, undefined);
+  await Employee.updateOne({ _id: employee._id }, { $set: { "permissions.canManageProducts": true } });
+  assert.equal((await call("/admin/attention", staff)).data.data.lowStock.outOfStock, 7);
+});
+
 test("Main dashboard excludes team stores with warehouses disabled and counts returned deliveries once", async t => {
   const previous = process.env.WAREHOUSE_MANAGEMENT_ENABLED;
   process.env.WAREHOUSE_MANAGEMENT_ENABLED = "false";
@@ -4346,6 +4368,8 @@ test("Main dashboard excludes team stores with warehouses disabled and counts re
   assert.equal(salesOverview.allTime.ordersPlaced, 4);
   assert.equal(salesOverview.allTime.eligibleOrders, 3);
   assert.equal(salesOverview.allTime.recordedPayments, 280);
+  assert.equal(salesOverview.allTime.returnedOrderValue, 0);
+  assert.equal(salesOverview.allTime.returnedDues, 0);
   assert.equal(salesOverview.allTime.outstanding, 20);
   assert.equal(salesOverview.allTime.orderValue, 300);
 });
@@ -4363,6 +4387,8 @@ test("daily/weekly/monthly/all-time sales reconcile with product report and veri
   }
   await Return.collection.insertMany([{ returnId: "RT1", orderId: "RETURNED", status: "COMPLETED", agentId: "A" }, { returnId: "RT2", orderId: "PARTIAL", status: "REFUND_PROCESSED", agentId: "A", refund: { amount: 10 } }]);
   const overview = await getSalesOverview(now);
+  assert.equal(overview.daily.returnedOrderValue, 60);
+  assert.equal(overview.daily.returnedDues, 0);
   assert.equal(overview.daily.collected, 165); assert.equal(overview.daily.awaitingVerification, 70); assert.equal(overview.daily.rejected, 80);
   const report = await productSales({ from: salesRanges(now).daily.start, to: now });
   assert.equal(overview.daily.collected, report.totals.collected); assert.equal(overview.daily.orderValue, report.totals.orderValue);

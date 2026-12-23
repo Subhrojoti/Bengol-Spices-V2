@@ -188,6 +188,9 @@ export default function CashVerification({ workspaceId, agentsOnly = false, team
   const to = teamFilters ? teamFilters.to || "" : localTo;
   const scopedAgent = teamFilters?.agentId;
   const agentId = teamFilters ? scopedAgent || "" : localAgent;
+  const queryKey = JSON.stringify([workspaceId, memberHistory, status, from, to, collectorRole, agentId]);
+  const invalidRange = Boolean(from && to && from > to);
+  const [filterError, setFilterError] = useState("");
   const [agentOptions, setAgentOptions] = useState([]);
   const [query, setQuery] = useState("");
 
@@ -202,7 +205,12 @@ export default function CashVerification({ workspaceId, agentsOnly = false, team
   const load = useCallback(
     async (isRefresh = false) => {
       const request = beginRequest();
-      if (collectorRole === "DUES") { setRefreshing(false); return; }
+      setFilterError("");
+      if (collectorRole === "DUES" || invalidRange) {
+        setRefreshing(false);
+        if (invalidRange) setPhase("ready");
+        return;
+      }
       setRefreshing(true);
       if (!isRefresh) setPhase((current) => current === "ready" ? "ready" : "loading");
 
@@ -218,14 +226,14 @@ export default function CashVerification({ workspaceId, agentsOnly = false, team
         if (!request.current()) return;
         setRows(res?.data || []);
         setAgentOptions(res?.agentOptions || []);
-        setLoadedQuery(`${status}|${from}|${to}|${collectorRole}|${agentId}`);
+        setLoadedQuery(queryKey);
         setSummary(res?.summary || null);
         setTruncated(Boolean(res?.truncated));
         setPhase("ready");
       } catch (error) {
         if (!request.current()) return;
         if (error?.response?.status === 400) {
-          toast.error(error.response.data?.message || "Check the dates");
+          setFilterError(error.response.data?.message || "Check the dates and agent filter.");
           setPhase("ready");
         } else {
           reportAdminError("Failed to load cash payments", error);
@@ -235,9 +243,9 @@ export default function CashVerification({ workspaceId, agentsOnly = false, team
         if (request.current()) setRefreshing(false);
       }
     },
-    [status, from, to, collectorRole, beginRequest, workspaceId, agentId, memberHistory],
+    [status, from, to, collectorRole, beginRequest, workspaceId, agentId, memberHistory, queryKey, invalidRange],
   );
-  const staleRows = loadedQuery !== `${status}|${from}|${to}|${collectorRole}|${agentId}`;
+  const staleRows = loadedQuery !== queryKey || Boolean(filterError);
 
   useEffect(() => {
     load();
@@ -305,9 +313,12 @@ export default function CashVerification({ workspaceId, agentsOnly = false, team
       return next;
     });
 
+  // A live refresh can remove or change a receipt while its confirmation is open.
+  const reviewKey = (kind, row) => JSON.stringify([queryKey,
+    (kind === "bulk" ? chosen : [row]).map(item => [item?.id, item?.status, item?.amount])]);
   const open = (kind, row = null) => {
     setText("");
-    setActing({ open: true, kind, row });
+    setActing({ open: true, kind, row, review: reviewKey(kind, row) });
   };
 
   const close = () => {
@@ -317,6 +328,13 @@ export default function CashVerification({ workspaceId, agentsOnly = false, team
 
   const confirm = async () => {
     const { kind, row } = acting;
+    if (busy || readOnly || memberHistory) return;
+    if (refreshing || staleRows || acting.review !== reviewKey(kind, rows.find(item => item.id === row?.id))) {
+      close();
+      setSelected(new Set());
+      toast.warning("Payments changed or are refreshing. Review the list and try again.");
+      return;
+    }
 
     if (kind === "reject" && !text.trim()) {
       toast.error("Give the reason this payment is being rejected");
@@ -402,7 +420,7 @@ export default function CashVerification({ workspaceId, agentsOnly = false, team
     <Page>
       {/* ===== HOW MUCH IS WHERE ===== */}
       {collectorTabs}
-      <div className="grid grid-cols-2 gap-4 xl:grid-cols-4">
+      {!staleRows && <div className="grid grid-cols-2 gap-4 xl:grid-cols-4">
         <Tile
           label="Waiting to be verified"
           value={inr(summary?.pending.amount)}
@@ -447,7 +465,7 @@ export default function CashVerification({ workspaceId, agentsOnly = false, team
           tint="#f1f3f7"
           ink="#5b6577"
         />
-      </div>
+      </div>}
 
       <Card className="overflow-hidden">
         {/* ===== FILTERS ===== */}
@@ -472,7 +490,7 @@ export default function CashVerification({ workspaceId, agentsOnly = false, team
                     : "text-slate-600 hover:text-slate-900"
                 }`}>
                 {s.label}
-                {s.key === "PENDING" && summary?.pending.count > 0 && (
+                {!staleRows && s.key === "PENDING" && summary?.pending.count > 0 && (
                   <span className="ml-1.5 rounded-full bg-amber-100 px-1.5 py-0.5 text-[11px] font-bold tabular-nums text-amber-800">
                     {summary.pending.count}
                   </span>
@@ -554,7 +572,7 @@ export default function CashVerification({ workspaceId, agentsOnly = false, team
         </p>
 
         {/* ===== A BATCH ===== */}
-        {chosen.length > 0 && (
+        {!staleRows && chosen.length > 0 && (
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-blue-100 bg-blue-50/70 px-5 py-2.5">
             <p className="text-[13.5px] font-medium text-slate-800">
               {plural(chosen.length, "payment", "payments")} selected ·{" "}
@@ -580,8 +598,11 @@ export default function CashVerification({ workspaceId, agentsOnly = false, team
         )}
 
         {/* ===== THE PAYMENTS ===== */}
-        {(refreshing || staleRows) && <p role="status" className="px-5 py-2 text-xs text-slate-500">{refreshing ? "Updating payments…" : "Showing last loaded results. Check the selected dates and retry."}</p>}
-        <div ref={pagerTop} aria-busy={refreshing || staleRows} inert={refreshing || staleRows ? true : undefined} className={`scroll-mt-24 overflow-x-auto ${refreshing || staleRows ? "opacity-50" : ""}`}>
+        {(refreshing || staleRows) && <p role="status" className="px-5 py-2 text-xs text-slate-500">
+          {invalidRange ? "The start date must be on or before the end date." : filterError || "Updating payments…"}
+        </p>}
+        {!staleRows && <>
+        <div ref={pagerTop} aria-busy={refreshing} inert={refreshing ? true : undefined} className={`scroll-mt-24 overflow-x-auto ${refreshing ? "opacity-50" : ""}`}>
           <table className="w-full min-w-[70rem] text-[13px]">
             <thead>
               <tr className="border-b border-slate-100 bg-slate-50/60 text-left text-[11.5px] font-bold uppercase tracking-wide text-slate-400">
@@ -795,6 +816,7 @@ export default function CashVerification({ workspaceId, agentsOnly = false, team
           label="payments"
           className="border-t border-slate-100 px-5 py-3"
         />
+        </>}
       </Card>
 
       {/* ===== APPROVE / REJECT ===== */}
