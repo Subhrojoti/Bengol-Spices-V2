@@ -30,7 +30,8 @@ const returnLookup = () => ({ $lookup: {
   ], as: "returned",
 } });
 const rangeFacet = (ranges, date, group) => Object.fromEntries(Object.entries(ranges).map(([key, range]) => [key, [
-  { $match: { [date]: { $gte: range.start, $lte: range.end } } }, { $group: { _id: null, ...group } },
+  { $match: { [date]: { $gte: range.start, $lte: range.end } } },
+  { $group: { _id: null, ...(typeof group === "function" ? group(range) : group) } },
 ]]));
 const round = (value) => Math.round((Number(value) || 0) * 100) / 100;
 
@@ -39,13 +40,14 @@ export const getSalesOverview = async (now = new Date(), warehouseId = null, { a
   const membership = { ...warehouseFilter(warehouseId), ...(agentId && { agentId }) };
   const scopeRelatedRecords = Boolean(warehouseId) || warehouseManagementEnabled();
   const activeAgentFilter = { status: "APPROVED", accessStatus: { $in: [null, "ACTIVE"] }, ...membership };
-  const activeStoreCount = scopeRelatedRecords ? Agent.distinct("agentId", activeAgentFilter).then(ids =>
-    Store.countDocuments({ status: "ACTIVE", ...assignmentFilter({ $in: ids }) })) : Store.countDocuments({ status: "ACTIVE" });
+  // Store status is independent of the current manager's login status.
+  const activeStoreCount = Agent.distinct("agentId", membership).then(ids =>
+    Store.countDocuments({ status: "ACTIVE", ...assignmentFilter({ $in: ids }) }));
   const [collected, unverified, ordered, activeAgents, activeStores] = await Promise.all([
     Payment.aggregate([
       { $match: { ...COUNTS_AS_COLLECTED, createdAt: { $lte: now } } },
       { $set: { countedOn: COUNTED_ON } },
-      { $lookup: { from: "orders", localField: "orderId", foreignField: "orderId", pipeline: [{ $match: membership }, { $project: { status: 1 } }], as: "order" } },
+      { $lookup: { from: "orders", localField: "orderId", foreignField: "orderId", pipeline: [{ $match: membership }, { $project: { status: 1, createdAt: 1 } }], as: "order" } },
       { $unwind: "$order" },
       { $match: { "order.status": { $ne: "CANCELLED" } } },
       returnLookup(),
@@ -59,7 +61,10 @@ export const getSalesOverview = async (now = new Date(), warehouseId = null, { a
         { $cond: [{ $gt: [{ $ifNull: [{ $arrayElemAt: ["$allPayments.total", 0] }, 0] }, 0] },
           { $max: [0, { $subtract: [1, { $divide: [{ $ifNull: [{ $arrayElemAt: ["$returned.refund.amount", 0] }, 0] }, { $arrayElemAt: ["$allPayments.total", 0] }] }] }] }, 0] },
       ] }] } } },
-      { $facet: rangeFacet(ranges, "countedOn", { collected: { $sum: "$eligible" } }) },
+      { $facet: rangeFacet(ranges, "countedOn", ({ start }) => ({
+        collected: { $sum: "$eligible" },
+        earlierCollections: { $sum: { $cond: [{ $lt: ["$order.createdAt", start] }, "$eligible", 0] } },
+      })) },
     ]),
     Payment.aggregate([
       { $match: { "verification.status": { $in: ["PENDING", "REJECTED"] }, createdAt: { $lte: now } } },
@@ -79,6 +84,8 @@ export const getSalesOverview = async (now = new Date(), warehouseId = null, { a
       ] } } },
       { $facet: rangeFacet(ranges, "createdAt", {
         ordersPlaced: { $sum: 1 },
+        eligibleOrders: { $sum: { $cond: ["$eligible", 1, 0] } },
+        recordedPayments: { $sum: { $cond: ["$eligible", "$paidAmount", 0] } },
         orderValue: { $sum: { $cond: ["$eligible", "$totalAmount", 0] } },
         outstanding: { $sum: { $cond: ["$eligible", "$dueAmount", 0] } },
       }) },
@@ -89,7 +96,7 @@ export const getSalesOverview = async (now = new Date(), warehouseId = null, { a
   const periods = Object.fromEntries(Object.entries(ranges).map(([key, range]) => {
     const rows = { ...(ordered[0]?.[key]?.[0] || {}), ...(unverified[0]?.[key]?.[0] || {}), ...(collected[0]?.[key]?.[0] || {}) };
     return [key, { from: range.start, to: range.end, ordersPlaced: rows.ordersPlaced || 0,
-      ...Object.fromEntries(["collected", "orderValue", "outstanding", "awaitingVerification", "rejected"].map((field) => [field, round(rows[field])])) }];
+      ...Object.fromEntries(["eligibleOrders", "recordedPayments", "earlierCollections", "collected", "orderValue", "outstanding", "awaitingVerification", "rejected"].map((field) => [field, round(rows[field])])) }];
   }));
   return { ...periods, activeAgents, activeStores, timezone: "Asia/Kolkata", weekStartsOn: "MONDAY", generatedAt: now };
 };

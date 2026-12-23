@@ -190,7 +190,7 @@ test("Admin maps an agent to an active partner and partner report opens collecti
   const partner = { ...partners[0], status: "ACTIVE" };
   let mappings = [];
   const network = await installFixtures(context, { overrides: {
-    "/admin/dispatch-mappings": (route, entry) => { if (entry.method === "PUT") { const value = JSON.parse(entry.body); expect(value).toEqual({ agentId: agents[1].agentId, partnerId: partner._id, enabled: true }); mappings = [value]; } return route.fulfill({ json: { success: true, mappings, agents: [agents[1]], partners: [partner] } }); },
+    "/admin/dispatch-mappings": (route, entry) => { if (entry.method === "PUT") { const value = JSON.parse(entry.body); expect(value).toEqual({ agentId: agents[1].agentId, partnerId: partner._id, enabled: true, expectedUpdatedAt: null }); mappings = [value]; } return route.fulfill({ json: { success: true, mappings, agents: [agents[1]], partners: [partner] } }); },
     "/admin/delivery-performance": json({ success: true, unassignedPending: 1, partners: [{ partnerId: partner._id, name: partner.name, status: "ACTIVE", pending: 2, delivered: 2, cancelled: 1, reassignedAway: 1, historicalOrders: 6, currentOrders: 5, failedAttempts: 3, distinctFailedOrders: 1, completionRate: 50, recordedAmount: 20, verifiedAmount: 0, pendingVerificationAmount: 20 }] }),
     [`/admin/delivery-performance/${partner._id}/collections`]: json({ success: true, page: 1, pages: 1, recordedAmount: 20, verifiedAmount: 0, pendingVerificationAmount: 20, payments: [{ id: "p1", orderId: orders[0].orderId, amount: 20, method: "CASH", collectedAt: "2026-10-31T05:00:00Z", verification: "PENDING", collector: { id: partner._id, name: partner.name } }] }),
   } });

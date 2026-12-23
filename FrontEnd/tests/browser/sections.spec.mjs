@@ -227,9 +227,16 @@ test("forbidden API responses stay within the section and never grant an action"
 });
 
 test("dashboard live refresh avoids duplicate attention requests", async ({ context, page }) => {
-  const network = await installFixtures(context);
+  let calls = 0;
+  const network = await installFixtures(context, { overrides: {
+    "/admin/attention": async route => {
+      if (++calls === 1) await new Promise(resolve => setTimeout(resolve, 600));
+      await route.fulfill({ json: fixtureResponse("/admin/attention") });
+    },
+  } });
   await page.goto("/admin/dashboard");
   await expect(page.getByText("Verified Collections", { exact: true })).toBeVisible();
+  await expect.poll(() => calls).toBe(1);
   await page.evaluate(() => window.dispatchEvent(new Event("live:cash-verification")));
   await expect.poll(() => network.requests.filter((r) => r.path === "/admin/attention").length).toBe(2);
   await page.waitForTimeout(150);

@@ -270,11 +270,13 @@ export default function NeedsAttention({ refreshKey = 0 }) {
   }, [panel]);
 
   useEffect(() => {
-    let cancelled = false;
+    // A live change can arrive before the initial request finishes. Always
+    // fetch a new snapshot instead of sharing the older in-flight response.
+    const controller = new AbortController();
 
-    getAttention()
+    getAttention({ signal: controller.signal })
       .then((res) => {
-        if (cancelled) return;
+        if (controller.signal.aborted) return;
         if (res?.success && res.data) {
           setData(res.data);
           setFailed(false);
@@ -283,16 +285,14 @@ export default function NeedsAttention({ refreshKey = 0 }) {
         }
       })
       .catch((error) => {
-        if (cancelled) return;
+        if (controller.signal.aborted) return;
         // The dashboard itself still loads; this block simply stays away
         reportAdminError("Could not load what needs attention:", error);
-        if (!cancelled) setFailed(true);
+        setFailed(true);
       });
 
     // An answer that arrives after a newer request started is ignored
-    return () => {
-      cancelled = true;
-    };
+    return () => controller.abort();
   }, [refreshKey, liveTick]);
 
   if (failed || !data) return null;

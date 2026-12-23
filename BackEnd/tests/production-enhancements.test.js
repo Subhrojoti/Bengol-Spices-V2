@@ -657,6 +657,7 @@ test("aggregate minimum is independently enforced in checkout, payment preflight
   assert.equal((await read(store)).data.requiredPackets, 0);
   assert.equal((await read(horeca)).data.requiredPackets, 40);
   assert.equal((await call(edit, agent, "PUT", change)).status, 200);
+  await waitForStoreRelease(store.consumerId);
   const storage = storageFixture();
   try {
     assert.equal((await save({ ...config, expectedRevision: 2 })).status, 200);
@@ -692,14 +693,8 @@ test("advance validation rejects malformed, negative and over-total amounts befo
   const p = await Product.create({ name: "Advance spice", title: "Spice", category: "Spice", sku: "INVALID", uom: "packet", price: 10, stock: 100, minOrderQty: 10, images: { front: { url: "f", publicId: "f" }, back: { url: "b", publicId: "b" } } });
   const body = { consumerId: s.consumerId, products: [{ productId: String(p._id), name: p.name, uom: p.uom, quantity: 10, unitPrice: 10 }], paymentMode: "CASH" };
   for (const paidAmount of [null, false, [], {}, "", "-1", 101, "1.234"]) {
-    // The HTTP reply can reach the test before the store lock's finish
-    // callback releases it. Retry only that transient admission conflict.
-    let refused;
-    for (let retry = 0; retry < 4; retry++) {
-      refused = await call("/agent/orders", token(a), "POST", { ...body, paidAmount });
-      if (refused.status !== 409) break;
-      await new Promise(resolve => setTimeout(resolve, 25));
-    }
+    await waitForStoreRelease(s.consumerId);
+    const refused = await call("/agent/orders", token(a), "POST", { ...body, paidAmount });
     assert.equal(refused.status, 400, JSON.stringify(paidAmount));
   }
   assert.equal(await Order.countDocuments(), 0); assert.equal(await Payment.countDocuments(), 0); assert.equal((await Product.findById(p._id)).stock, 100);
@@ -778,6 +773,7 @@ test("concurrent returns cannot reserve the same last quantities twice and legac
   await rawOrder("RACE-O", s, a, { products: [{ name: "Spice", quantity: 5, uom: "packet", unitPrice: 20, totalPrice: 100 }] });
   const results = await Promise.all([0, 1].map(() => call("/returns/RACE-O/initiate", token(a), "POST", { reason: "Damage", requestId: id(), items: [{ lineIndex: 0, quantity: 4 }] })));
   assert.equal(results.filter(r => r.status === 201).length, 1); assert.equal(await Return.countDocuments(), 1); assert(results.every(r => [201, 400, 409].includes(r.status)));
+  await waitForStoreRelease(s.consumerId);
   await Return.deleteMany({});
   await Return.collection.insertOne({ returnId: "LEGACY", orderId: "RACE-O", status: "COMPLETED" });
   assert.equal((await call("/returns/RACE-O/options", token(a))).data.items[0].remainingQuantity, 0);
@@ -2115,6 +2111,27 @@ test("bulk Bills ZIP and combined PDF preserve filtered invoice pages and report
   assert.equal(allSkipped.data.skipped, 1);
 });
 
+test("Main cash cards and row filters agree across collection dates, agents and warehouse boundaries", async () => {
+  const first = await person("FILTER-A"), other = await person("FILTER-B"), outside = await person("FILTER-W");
+  for (const [agent, amount, createdAt, warehouseId] of [
+    [first, 11, "2026-10-01T18:29:59Z"], [first, 12, "2026-10-01T18:30:00Z"],
+    [other, 13, "2026-10-02T18:29:59Z"], [outside, 14, "2026-10-02T10:00:00Z", "WH-0000000000000017"],
+  ]) {
+    const store = await shop("F-" + amount, agent);
+    const order = await rawOrder("CASH-" + amount, store, agent, { warehouseId: warehouseId || null });
+    await Payment.collection.insertOne({ orderId: order.orderId, consumerId: store.consumerId, agentId: agent.agentId,
+      amount, method: "CASH", verification: { status: "PENDING" }, createdAt: new Date(createdAt) });
+  }
+  const path = "/admin/cash-payments?from=2026-10-02&to=2026-10-02";
+  const all = await call(path, admin());
+  assert.equal(all.data.summary.pending.amount, 25);
+  const one = await call(path + "&agentId=FILTER-A", admin());
+  assert.deepEqual(one.data.data.map(row => row.amount), [12]);
+  assert.equal(one.data.summary.pending.amount, 12);
+  assert.equal(one.data.summary.pending.count, 1);
+  assert.deepEqual(one.data.agentOptions.map(row => row.agentId).sort(), ["FILTER-A", "FILTER-B"]);
+});
+
 test("cash verification collector scopes filter rows and summary together without changing sales ownership", async () => {
   const a = await person("COLLECT-A"), s = await shop("COLLECT-S", a); await rawOrder("COLLECT-O", s, a);
   for (const [amount, collectedBy] of [[10, { id: "COLLECT-A", role: "AGENT" }], [20, { id: "delivery-test", role: "DELIVERY_PARTNER" }], [5, undefined]]) await Payment.create({ orderId: "COLLECT-O", consumerId: s.consumerId, agentId: a.agentId, amount, method: "CASH", ...(collectedBy && { collectedBy }), verification: { status: "PENDING" } });
@@ -3292,6 +3309,8 @@ test("paid delivery QR after reassignment is tracked and refunded only once", as
   const gateway = stubDeliveryQr(t), a = await person("QR-A"), s = await shop("QR-S", a), p = await partner("QR-DP"), other = await partner("QR-OTHER");
   await rawOrder("QR-O", s, a, { status: "ASSIGNED", paidAmount: 0, dueAmount: 100, delivery: { partnerId: p._id } });
   const url = "/delivery-partner/orders/QR-O/payment-qr", auth = partnerToken(p), qr = (await call(url, auth, "POST", { amount: 20 })).data.qrCodeId;
+  // The response can arrive before the create request releases its store lock.
+  await waitForStoreRelease(s.consumerId);
   gateway.paid(); await Order.updateOne({ orderId: "QR-O" }, { "delivery.partnerId": other._id });
   const result = await call(`${url}/${qr}/verify`, auth, "POST", {});
   assert.equal(result.status, 400); assert.equal(result.data.refunded, true); assert.equal(gateway.refunds, 1);
@@ -4292,6 +4311,45 @@ test("warehouse product sales restrict quantities and financial rows to authoriz
   assert.equal(mine.data.data.totals.quantity, 3);
 });
 
+test("Main dashboard excludes team stores with warehouses disabled and counts returned deliveries once", async t => {
+  const previous = process.env.WAREHOUSE_MANAGEMENT_ENABLED;
+  process.env.WAREHOUSE_MANAGEMENT_ENABLED = "false";
+  t.after(() => {
+    if (previous === undefined) delete process.env.WAREHOUSE_MANAGEMENT_ENABLED;
+    else process.env.WAREHOUSE_MANAGEMENT_ENABLED = previous;
+  });
+  const team = "TM-0000000000000100";
+  const a = await person("BOARD-A"), b = await person("BOARD-B");
+  await Agent.updateOne({ agentId: b.agentId }, { warehouseId: team });
+  const s = await shop("BOARD-MAIN", b, { currentAgentId: a.agentId });
+  await shop("BOARD-MOVED", a, { currentAgentId: b.agentId });
+  await shop("BOARD-ARCHIVED", a, { status: "INACTIVE" });
+  await rawOrder("BOARD-DONE", s, a, { paymentStatus: "PENDING", dueAmount: 0 });
+  await rawOrder("BOARD-DONE2", s, a);
+  await rawOrder("BOARD-OPEN", s, a, { status: "ASSIGNED", paidAmount: 80, dueAmount: 20 });
+  await rawOrder("BOARD-CANCEL", s, a, { status: "CANCELLED", paidAmount: 0, dueAmount: 100 });
+  await rawOrder("BOARD-TEAM", s, b, { warehouseId: team });
+  for (const [index, [orderId, status]] of [
+    ["BOARD-DONE", "COMPLETED"], ["BOARD-DONE", "RECEIVED_AT_WAREHOUSE"],
+    ["BOARD-DONE2", "PICKED_UP"], ["BOARD-DONE2", "CANCELLED"],
+    ["BOARD-OPEN", "COMPLETED"], ["BOARD-TEAM", "COMPLETED"],
+  ].entries()) await Return.collection.insertOne({ returnId: "BOARD-" + index, orderId, status,
+    accountingPolicy: "OFFICE_REVIEW", createdAt: new Date() });
+  const response = await call("/admin/dashboard-summary", admin());
+  assert.equal(response.status, 200);
+  const { counts, orderStats, salesOverview } = response.data.data;
+  assert.equal(counts.stores, 2);
+  assert.equal(salesOverview.activeStores, 1);
+  assert.equal(orderStats.pendingPayments, 1);
+  assert.equal(orderStats.totalReturns, 1);
+  assert.equal(orderStats.returnRate, 50);
+  assert.equal(salesOverview.allTime.ordersPlaced, 4);
+  assert.equal(salesOverview.allTime.eligibleOrders, 3);
+  assert.equal(salesOverview.allTime.recordedPayments, 280);
+  assert.equal(salesOverview.allTime.outstanding, 20);
+  assert.equal(salesOverview.allTime.orderValue, 300);
+});
+
 test("daily/weekly/monthly/all-time sales reconcile with product report and verification/return rules", async () => {
   const now = new Date("2026-10-25T12:00:00Z"), today = new Date("2026-10-25T06:00:00Z");
   const a = await person("A"), s = await shop("S", a);
@@ -4322,6 +4380,12 @@ test("India-time boundaries and verified older collections land in the right per
   }
   const totals = await getSalesOverview(now);
   assert.equal(totals.daily.collected, 40); assert.equal(totals.weekly.collected, 40); assert.equal(totals.monthly.collected, 70); assert.equal(totals.allTime.collected, 100);
+  await Payment.collection.insertOne({ orderId: "OLD", agentId: "A", amount: 15, method: "RAZORPAY", createdAt: now });
+  const withDues = await getSalesOverview(now);
+  assert.equal(withDues.daily.earlierCollections, 15);
+  assert.equal(withDues.monthly.earlierCollections, 15);
+  assert.equal(withDues.allTime.earlierCollections, 0);
+  assert.equal(withDues.daily.collected, 55);
 });
 
 test("office dashboard periods preserve scoped recorded balances, true zeros and India-time boundaries", async t => {

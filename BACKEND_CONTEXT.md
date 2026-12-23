@@ -5,6 +5,21 @@ Reviewed: **25 October 2026 (Asia/Calcutta)**. Repository HEAD at review:
 
 ## Purpose and scope
 
+**Main dashboard (24 December 2026).** Stores follow the current manager's
+workspace even with named warehouses disabled. Active stores use store
+status independently of agent login access. The order card uses eligibleOrders
+and recordedPayments from the same placement cohort as orderValue. Verified
+collections retain their credit date and break out earlierCollections.
+Pending payments count positive balances on non-cancelled orders. Return rate
+counts distinct delivered orders with goods received or processed by the office.
+No stored amounts, ownership or transaction records change.
+
+**Cash Verification (23 December 2026, local).** Main and team summary
+cards follow the same collector, agent and India collection dates as the
+list. Without date filters the approved card still uses decisions this month.
+Agent options come from scoped payments before the list limit or the
+existing restricted team roster. Verification decisions are unchanged.
+
 **Delivery store photo preview.** Both the original assigned-order endpoint
 and mobile planning list/detail return store.image.url for released apps.
 For an active assignment shared between Main and teams, the partner may

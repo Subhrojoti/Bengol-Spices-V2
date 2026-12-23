@@ -161,12 +161,13 @@ const cashScope = ({ warehouseId, agentsOnly, memberHistoryIds } = {}) => {
   ];
 };
 
-export const verificationSummary = async (now = new Date(), collectorRole = "ALL", access, { agentId, from, to } = {}) => {
+export const verificationSummary = async (now = new Date(), collectorRole = "ALL", access, { agentId, from, to } = {}, includeAgents = false) => {
   const { start, end } = monthRange(monthKeyOf(now));
   const lateBefore = new Date(now.getTime() - LATE_AFTER_MS);
 
+  const agentFilter = typeof agentId === "string" && agentId.trim() ? { agentId: agentId.trim() } : {};
   const sum = (match) => [
-    { $match: match },
+    { $match: { ...match, ...agentFilter } },
     {
       $group: {
         _id: null,
@@ -179,12 +180,22 @@ export const verificationSummary = async (now = new Date(), collectorRole = "ALL
 
   const [row] = await Payment.aggregate([
     { $match: { "verification.status": { $in: VERIFICATION_STATUSES }, ...collectorFilter(collectorRole),
-      ...(typeof agentId === "string" && agentId.trim() && { agentId: agentId.trim() }),
+      ...(!includeAgents && agentFilter),
       ...((from || to) && { createdAt: { ...(from && { $gte: dayRange(from).start }), ...(to && { $lt: dayRange(to).end }) } }),
     } },
     ...cashScope(access),
     {
       $facet: {
+        // Keep the picker independent of the selected agent and the 1,000-row
+        // display limit. Restricted team callers use their authorised roster.
+        ...(includeAgents && { agentOptions: [
+          { $match: { agentId: { $type: "string", $ne: "" } } },
+          { $group: { _id: "$agentId" } },
+          { $lookup: { from: Agent.collection.name, localField: "_id", foreignField: "agentId",
+            pipeline: [{ $project: { _id: 0, name: 1 } }], as: "agent" } },
+          { $project: { _id: 0, agentId: "$_id", name: { $ifNull: [{ $first: "$agent.name" }, "$_id"] } } },
+          { $sort: { name: 1, agentId: 1 } },
+        ] }),
         pending: sum({ "verification.status": PENDING }),
         late: sum({
           "verification.status": PENDING,
@@ -206,6 +217,7 @@ export const verificationSummary = async (now = new Date(), collectorRole = "ALL
   });
 
   return {
+    ...(includeAgents && { agentOptions: row?.agentOptions || [] }),
     pending: part(row?.pending),
     late: part(row?.late),
     rejected: part(row?.rejected),

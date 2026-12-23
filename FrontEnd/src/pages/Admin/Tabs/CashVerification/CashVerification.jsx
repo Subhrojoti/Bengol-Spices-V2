@@ -213,16 +213,12 @@ export default function CashVerification({ workspaceId, agentsOnly = false, team
           ...(collectorRole !== "ALL" ? { collectorRole } : {}),
           ...(from ? { from } : {}),
           ...(to ? { to } : {}),
-          ...(scopedAgent && { agentId: scopedAgent }),
+          ...(agentId && { agentId }),
         }, { signal: request.signal }, workspaceId);
         if (!request.current()) return;
         setRows(res?.data || []);
-        if (agentsOnly) {
-          const available = res?.agentOptions || [];
-          setAgentOptions(available);
-          setAgentId(previous => previous && !available.some(agent => agent.agentId === previous) ? "" : previous);
-        }
-        setLoadedQuery(`${status}|${from}|${to}|${collectorRole}|${scopedAgent || ""}`);
+        setAgentOptions(res?.agentOptions || []);
+        setLoadedQuery(`${status}|${from}|${to}|${collectorRole}|${agentId}`);
         setSummary(res?.summary || null);
         setTruncated(Boolean(res?.truncated));
         setPhase("ready");
@@ -239,9 +235,9 @@ export default function CashVerification({ workspaceId, agentsOnly = false, team
         if (request.current()) setRefreshing(false);
       }
     },
-    [status, from, to, collectorRole, beginRequest, workspaceId, agentsOnly, scopedAgent, memberHistory],
+    [status, from, to, collectorRole, beginRequest, workspaceId, agentId, memberHistory],
   );
-  const staleRows = loadedQuery !== `${status}|${from}|${to}|${collectorRole}|${scopedAgent || ""}`;
+  const staleRows = loadedQuery !== `${status}|${from}|${to}|${collectorRole}|${agentId}`;
 
   useEffect(() => {
     load();
@@ -255,13 +251,14 @@ export default function CashVerification({ workspaceId, agentsOnly = false, team
   }, [load]);
 
   const agents = useMemo(() => {
-    if (agentsOnly) return agentOptions.map(agent => [agent.agentId, agent.name || agent.agentId]);
-    const seen = new Map();
-    rows.forEach((row) => {
+    const seen = new Map(agentOptions.map(agent => [agent.agentId, agent.name || agent.agentId]));
+    if (!agentsOnly && !seen.size) rows.forEach((row) => {
       if (!seen.has(row.agentId)) seen.set(row.agentId, row.agentName || row.agentId);
     });
+    // Keep a filtered agent visible even if the new dates have no payments.
+    if (!agentsOnly && agentId && !seen.has(agentId)) seen.set(agentId, agentId);
     return [...seen.entries()].sort((a, b) => a[1].localeCompare(b[1]));
-  }, [rows, agentsOnly, agentOptions]);
+  }, [rows, agentsOnly, agentOptions, agentId]);
   const teamAgentIds = useMemo(() => new Set(agentOptions.map(agent => agent.agentId)), [agentOptions]);
 
   const visible = useMemo(() => {
@@ -431,7 +428,7 @@ export default function CashVerification({ workspaceId, agentsOnly = false, team
           ink="#c02f2f"
         />
         <Tile
-          label={teamFilters && (from || to) ? "Approved in selected collections" : "Approved this month"}
+          label={from || to ? "Approved in selected collections" : "Approved this month"}
           value={inr(summary?.approvedThisMonth.amount)}
           hint={plural(summary?.approvedThisMonth.count ?? 0, "payment", "payments")}
           icon={<CheckCircle2 size={17} />}
@@ -492,7 +489,7 @@ export default function CashVerification({ workspaceId, agentsOnly = false, team
                 type="date"
                 value={from}
                 max={to || undefined}
-                onChange={(e) => setFrom(e.target.value)}
+                onChange={(e) => { setFrom(e.target.value); setSelected(new Set()); }}
                 aria-label="Collected from"
                 className="bg-transparent text-slate-800 outline-none"
               />
@@ -501,7 +498,7 @@ export default function CashVerification({ workspaceId, agentsOnly = false, team
                 type="date"
                 value={to}
                 min={from || undefined}
-                onChange={(e) => setTo(e.target.value)}
+                onChange={(e) => { setTo(e.target.value); setSelected(new Set()); }}
                 aria-label="Collected to"
                 className="bg-transparent text-slate-800 outline-none"
               />
@@ -509,7 +506,7 @@ export default function CashVerification({ workspaceId, agentsOnly = false, team
 
             <select
               value={agentId}
-              onChange={(e) => setAgentId(e.target.value)}
+              onChange={(e) => { setAgentId(e.target.value); setSelected(new Set()); }}
               aria-label="Agent"
               className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-[13.5px] text-slate-800 outline-none transition focus:border-blue-400 focus:ring-2 focus:ring-blue-100">
               <option value="">All agents</option>

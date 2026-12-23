@@ -52,6 +52,27 @@ test("Team dashboard date and member filters update its cards and chart together
     request.query.includes("agentId=CHART-A") && request.query.includes("from=2026-10-20&to=2026-10-20"))).toBe(true);
 });
 
+test("dashboard separates included orders, recorded receipts and earlier dues when switching periods", async ({ context, page }) => {
+  await installFixtures(context, { overrides: {
+    [dashboard]: route => {
+      const response = fixtureResponse(dashboard);
+      response.data.charts.activity = activity;
+      response.data.salesOverview.monthly = { ...response.data.salesOverview.daily, ordersPlaced: 12,
+        eligibleOrders: 10, earlierCollections: 500, recordedPayments: 8000, outstanding: 2000 };
+      return route.fulfill({ json: response });
+    },
+  } });
+  await page.goto("/admin/dashboard");
+  const periods = page.getByRole("group", { name: "Sales period" });
+  await periods.getByRole("button", { name: "Monthly" }).click();
+  await expect(page.getByText("10 orders included · 2 excluded")).toBeVisible();
+  await expect(page.getByText("Includes ₹500 from earlier orders")).toBeVisible();
+  await expect(page.getByText("₹8,000 recorded against these orders")).toBeVisible();
+  await periods.getByRole("button", { name: "All time" }).click();
+  await expect(page.getByText("Includes ₹500 from earlier orders")).toHaveCount(0);
+  await expect(page.getByText(/All time\. Collections use/)).toBeVisible();
+});
+
 test("office dashboard shows exact grouped bar data, MTD, date controls and an independently retryable chart", async ({ context, page }, testInfo) => {
   let customReads = 0;
   const network = await installFixtures(context, { overrides: {

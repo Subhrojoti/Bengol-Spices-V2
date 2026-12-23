@@ -52,12 +52,15 @@ export const getCashPayments = async (req, res) => {
 
     if (list.error) return refuse(res, list.error);
 
+    const { agentOptions, ...summary } = await verificationSummary(
+      new Date(), req.query.collectorRole || "ALL", access, req.query, !roster,
+    );
     return res.json({
       success: true,
       count: list.rows.length,
       truncated: list.truncated,
-      ...(roster && { agentOptions: roster }),
-      summary: await verificationSummary(new Date(), req.query.collectorRole || "ALL", access, access ? req.query : undefined),
+      agentOptions: roster ?? agentOptions,
+      summary,
       data: list.rows,
     });
   } catch (error) {

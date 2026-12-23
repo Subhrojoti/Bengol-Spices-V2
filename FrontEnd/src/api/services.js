@@ -348,8 +348,8 @@ export const getDashboardSummary = async (options) => {
 
 /** What is waiting on the office: orders to confirm, overdue dues,
  *  applications to review. Only the parts the caller may act on. */
-export const getAttention = async () => {
-  const response = await get("/admin/attention");
+export const getAttention = async (options) => {
+  const response = await get("/admin/attention", options);
   return response.data;
 };
 

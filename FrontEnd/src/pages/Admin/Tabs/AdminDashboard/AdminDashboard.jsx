@@ -239,6 +239,8 @@ export default function AdminDashboard() {
   const financials = data?.financials || {};
   const salesOverview = data?.salesOverview;
   const periodSales = salesOverview?.[salesPeriod] || {};
+  const included = n(periodSales.eligibleOrders ?? periodSales.ordersPlaced);
+  const excluded = n(periodSales.ordersPlaced) - included;
 
 
   const yearLabel = meta?.year || "Reporting year";
@@ -325,12 +327,12 @@ export default function AdminDashboard() {
         </div>
         <p className="text-xs text-slate-500">India time · Weeks start Monday · {n(salesOverview?.activeAgents)} active agents · {n(salesOverview?.activeStores)} active stores</p>
       </div>
-      <p className="text-xs text-slate-500">{periodSales.from ? `${new Date(periodSales.from).toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata" })} to now. ` : ""}Collections include verified payments after cancellations and returns. Order value is shown separately.</p>
+      <p className="text-xs text-slate-500">{salesPeriod === "allTime" ? "All time. " : periodSales.from ? `${new Date(periodSales.from).toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata" })} to now. ` : ""}Collections use the date credited. Order value and dues use the order placement date.</p>
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
         <StatCard
           label="Verified Collections"
           value={periodSales.collected}
-          hint="Cash counts only after office verification"
+          hint={periodSales.earlierCollections > 0 ? `Includes ${inr(periodSales.earlierCollections)} from earlier orders` : "Cash counts only after office verification"}
           icon={<IndianRupee size={17} />}
           tint="#eaf1fc"
           ink="#2a78d6"
@@ -338,7 +340,7 @@ export default function AdminDashboard() {
         <StatCard
           label="Order Value"
           value={periodSales.orderValue}
-          hint={`${n(periodSales.ordersPlaced).toLocaleString("en-IN")} orders placed in this period`}
+          hint={`${included.toLocaleString("en-IN")} ${included === 1 ? "order" : "orders"} included${excluded > 0 ? ` · ${excluded} excluded` : ""}`}
           icon={<TrendingUp size={17} />}
           tint="#e6f7f0"
           ink="#12805a"
@@ -346,7 +348,7 @@ export default function AdminDashboard() {
         <StatCard
           label="Outstanding Due"
           value={periodSales.outstanding}
-          hint="Still owed on this period's eligible orders"
+          hint={periodSales.recordedPayments != null ? `${inr(periodSales.recordedPayments)} recorded against these orders` : "Still owed on this period's eligible orders"}
           icon={<AlertCircle size={17} />}
           tint="#fdf3e0"
           ink="#a06c00"
@@ -360,7 +362,7 @@ export default function AdminDashboard() {
           ink="#c02f2f"
         />
       </div>
-      <p className="text-xs text-slate-500">Recorded refunds ({meta?.year}): {inr(financials.totalRefund)} · Return rate: {n(orderStats.returnRate)}%.</p>
+      <p className="text-xs text-slate-500">Recorded refunds on returns requested in {meta?.year}: {inr(financials.totalRefund)} · All-time return rate: {n(orderStats.returnRate)}%.</p>
 
       {/* ===== COUNTS ===== */}
       <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-4">
@@ -445,7 +447,7 @@ export default function AdminDashboard() {
               </span>
             </div>
             <p className="text-xs text-slate-400">
-              Return requests as a share of delivered orders.
+              Delivered orders with goods received back by the office. Each order counts once.
             </p>
           </div>
         </Panel>

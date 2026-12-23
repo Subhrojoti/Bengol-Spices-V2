@@ -9,7 +9,8 @@ import DeliveryPartner from "../models/DeliveryPartner.js";
 import AgentIncentiveLedger from "../models/AgentIncentiveLedger.js";
 import { dateKeyOf, monthRange } from "../utils/salesTarget.js";
 import { orderValueSums } from "./dashboardActivity.service.js";
-import { mainOrderLink, warehouseFilter, warehouseManagementEnabled } from "./warehouseAccess.service.js";
+import { mainOrderLink, warehouseFilter } from "./warehouseAccess.service.js";
+import { RETURNED_STATUSES } from "./sales.service.js";
 import { assignmentFilter } from "./storeAccess.service.js";
 
 export const getAgentDashboard = async ({ agentId, from, to, window }) => {
@@ -314,10 +315,10 @@ export const getAdminDashboard = async ({ year, now = new Date() }) => {
   const orderScope = warehouseFilter(null);
   const yearDates = { createdAt: { $gte: startOfYear, $lte: endOfYear } };
   const calendarMonth = { $month: { date: "$createdAt", timezone: "Asia/Kolkata" } };
-  const warehousesEnabled = warehouseManagementEnabled();
   const mainReturns = mainOrderLink();
-  const storeCount = warehousesEnabled ? Agent.distinct("agentId", orderScope).then(ids =>
-    Store.countDocuments(assignmentFilter({ $in: ids }))) : Store.countDocuments();
+  // Teams can own stores even when named warehouse management is disabled.
+  const storeCount = Agent.distinct("agentId", orderScope).then(ids =>
+    Store.countDocuments(assignmentFilter({ $in: ids })));
 
   const months = [
     "Jan",
@@ -374,11 +375,17 @@ export const getAdminDashboard = async ({ year, now = new Date() }) => {
     Order.countDocuments({ ...orderScope, status: "DELIVERED" }),
     Order.countDocuments({ ...orderScope, status: "CANCELLED" }),
     // A cancelled order keeps its due, but nobody will collect it
-    Order.countDocuments({ ...orderScope, paymentStatus: "PENDING", status: { $ne: "CANCELLED" } }),
-    /* All time, like the other order counts beside it on the dashboard; a
-       cancelled return request is not a return. This counted only this
-       year, while every other figure on the card covered all time. */
-    Return.aggregate([{ $match: { status: { $ne: "CANCELLED" } } }, ...mainReturns, { $count: "total" }]),
+    Order.countDocuments({ ...orderScope, dueAmount: { $gt: 0 }, status: { $ne: "CANCELLED" } }),
+    // One delivered order can have multiple item returns. Pending requests
+    // and goods still in transit are not completed returns.
+    Return.aggregate([
+      { $match: { status: { $in: RETURNED_STATUSES } } },
+      { $group: { _id: "$orderId" } },
+      { $lookup: { from: Order.collection.name, localField: "_id", foreignField: "orderId",
+        pipeline: [{ $match: { ...orderScope, status: "DELIVERED" } }, { $project: { _id: 1 } }], as: "delivered" } },
+      { $match: { "delivered.0": { $exists: true } } },
+      { $count: "total" },
+    ]),
 
     // ================= REVENUE =================
     // Cancelled orders excluded here and below: their totals and dues were
@@ -403,7 +410,7 @@ export const getAdminDashboard = async ({ year, now = new Date() }) => {
 
     // ================= RETURNS =================
     Return.aggregate([
-      { $match: yearDates }, ...mainReturns,
+      { $match: { ...yearDates, status: { $ne: "CANCELLED" } } }, ...mainReturns,
       {
         $group: {
           _id: calendarMonth,
@@ -509,7 +516,7 @@ export const getAdminDashboard = async ({ year, now = new Date() }) => {
 
     // ================= REFUNDS =================
     Return.aggregate([
-      { $match: yearDates }, ...mainReturns,
+      { $match: { ...yearDates, status: { $in: RETURNED_STATUSES } } }, ...mainReturns,
       {
         $group: {
           _id: null,
